@@ -41,7 +41,35 @@ if [ -r /scripts/functions ]; then
     . /scripts/functions
 fi
 
-DEV="${CCA80_OTA_DEV:-/dev/mmcblk2}"
+# eMMC device name is not stable across boots (mmcblk1 / mmcblk2 depending on
+# which MMC controllers probed). Unless explicitly overridden for tests,
+# discover the eMMC by its sysfs type == "MMC" (SD cards report "SD").
+DEV="${CCA80_OTA_DEV:-}"
+if [ -z "$DEV" ]; then
+    i=0
+    while [ -z "$DEV" ] && [ "$i" -lt 30 ]; do
+        for d in /sys/block/mmcblk*; do
+            [ -d "$d" ] || continue
+            name="${d##*/}"
+            case "$name" in
+                *boot*) continue ;;
+            esac
+            t="$(cat "$d/device/type" 2>/dev/null)"
+            if [ "$t" = "MMC" ] && [ -b "/dev/$name" ]; then
+                DEV="/dev/$name"
+                break
+            fi
+        done
+        [ -n "$DEV" ] && break
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if [ -z "$DEV" ]; then
+        log_failure_msg "CCA80 OTA: eMMC block device not found, skip"
+        exit 0
+    fi
+    log_begin_msg "CCA80 OTA: detected eMMC device $DEV"
+fi
 PART="${DEV}p1"
 SRC_DIR="${CCA80_OTA_SRC_DIR:-/mnt/cca80-ota-src}"
 RAM_FILE="${CCA80_OTA_RAM_FILE:-/cca80-ota-firmware.img.gz}"

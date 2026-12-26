@@ -1,6 +1,8 @@
 package helper
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -47,6 +49,30 @@ func parsePositiveInt64(s string, max int64) (int64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+// otaFindEMMCDevice 扫描 sysBlockDir（生产为 /sys/block），返回 device/type 为
+// "MMC" 的整盘块设备名（如 mmcblk1 / mmcblk2）。eMMC 编号随内核 MMC 控制器
+// 探测顺序变化，不能写死 mmcblk2；SD 卡 type 为 "SD"，boot 分区名含 "boot" 均排除。
+func otaFindEMMCDevice(sysBlockDir string) string {
+	entries, err := os.ReadDir(sysBlockDir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "mmcblk") || strings.Contains(name, "boot") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(sysBlockDir, name, "device", "type"))
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(string(raw)) == "MMC" {
+			return name
+		}
+	}
+	return ""
 }
 
 // formatOtaPending 生成 initramfs 读取的 key=value 待写入标记内容。

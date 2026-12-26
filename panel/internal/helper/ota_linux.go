@@ -45,9 +45,14 @@ func otaFreeBytes() int64 {
 	return int64(st.Bavail) * int64(st.Bsize)
 }
 
-// otaDiskBytes 返回 eMMC 整盘字节数（/sys/block/mmcblk2/size 单位 512B 扇区）。
+// otaDiskBytes 返回 eMMC 整盘字节数（动态识别 sysfs 中 type=MMC 的 mmcblk*，
+// /sys/block/<dev>/size 单位为 512B 扇区；设备名可能是 mmcblk1 或 mmcblk2）。
 func otaDiskBytes() int64 {
-	raw, err := os.ReadFile("/sys/block/mmcblk2/size")
+	name := otaFindEMMCDevice("/sys/block")
+	if name == "" {
+		return 0
+	}
+	raw, err := os.ReadFile("/sys/block/" + name + "/size")
 	if err != nil {
 		return 0
 	}
