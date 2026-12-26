@@ -143,6 +143,7 @@ const nav = [
     key: 'settings', icon: '🛠', label: '系统设置',
     children: [
       { to: '/setup', icon: '✨', label: '初始化向导' },
+      { to: '/ota', icon: '⤴', label: '固件升级' },
       { to: '/network', icon: '🌐', label: '网络与 WiFi' },
       { to: '/bluetooth', icon: '✱', label: '蓝牙' }
     ]

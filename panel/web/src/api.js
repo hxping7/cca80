@@ -85,6 +85,55 @@ export const setupApi = {
   complete: () => request('POST', '/api/setup/complete', {})
 }
 
+// 固件升级（OTA）：上传走 XMLHttpRequest 以获得大文件上传进度。
+export const otaApi = {
+  status: () => request('GET', '/api/ota/status'),
+  upload: (file, sha256, onProgress, onXhr) => new Promise((resolve, reject) => {
+    const fd = new FormData()
+    fd.append('file', file, file.name)
+    const qs = sha256 ? '?sha256=' + encodeURIComponent(sha256) : ''
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/ota/upload' + qs)
+    xhr.withCredentials = true
+    if (authState.token) xhr.setRequestHeader('Authorization', 'Bearer ' + authState.token)
+    if (typeof onXhr === 'function') onXhr(xhr)
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && typeof onProgress === 'function') {
+        onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)))
+      }
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'network', '上传失败：无法连接面板服务，请确认网络可达。'))
+    xhr.onabort = () => reject(new ApiError(0, 'aborted', '上传已取消'))
+    xhr.onload = () => {
+      let data = null
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null } catch (_) { data = null }
+      if (xhr.status === 401) {
+        authState.token = ''
+        authState.username = ''
+        authState.loggedIn = false
+        window.dispatchEvent(new CustomEvent('auth-401'))
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (typeof onProgress === 'function') onProgress(100)
+        resolve(data)
+        return
+      }
+      const err = data && data.error
+      reject(new ApiError(
+        xhr.status,
+        err && err.code ? err.code : 'http_' + xhr.status,
+        err && err.message ? err.message : '上传失败（HTTP ' + xhr.status + '）',
+        data
+      ))
+    }
+    xhr.send(fd)
+  }),
+  flash: (sha256, img_sha256) =>
+    request('POST', '/api/ota/flash', { sha256, img_sha256, confirm: 'UPGRADE' }),
+  disarm: () => request('POST', '/api/ota/disarm', {}),
+  deleteFirmware: () => request('DELETE', '/api/ota/firmware')
+}
+
 // 网络
 export const networkApi = {
   overview: () => request('GET', '/api/network/overview'),

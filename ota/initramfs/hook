@@ -1,0 +1,21 @@
+#!/bin/sh
+# CC-A80 OTA: copy gzip/sha256sum into the initramfs so the early
+# flashing script can verify and decompress the staged image.
+PREREQ=""
+prereqs() {
+    echo "$PREREQ"
+}
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# /bin/gzip supports -dc; the stock initramfs only bundles gunzip.
+copy_exec /usr/bin/gzip /bin
+copy_exec /usr/bin/sha256sum /bin
+
+exit 0

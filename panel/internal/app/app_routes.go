@@ -41,6 +41,13 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/bluetooth/remove", a.handleBTRemove)
 	m.HandleFunc("GET /api/bluetooth/devices", a.handleBTDevices)
 
+	// 固件升级（OTA）
+	m.HandleFunc("GET /api/ota/status", a.handleOtaStatus)
+	m.HandleFunc("POST /api/ota/upload", a.handleOtaUpload)
+	m.HandleFunc("POST /api/ota/flash", a.handleOtaFlash)
+	m.HandleFunc("POST /api/ota/disarm", a.handleOtaDisarm)
+	m.HandleFunc("DELETE /api/ota/firmware", a.handleOtaDeleteFirmware)
+
 	// NatHub
 	m.HandleFunc("GET /api/nathub", a.handleNathubGet)
 	m.HandleFunc("PUT /api/nathub", a.handleNathubPut)

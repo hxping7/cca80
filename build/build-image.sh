@@ -3,9 +3,11 @@
 # CC-A80 (Cubieboard4 / 全志 A80) Armbian 功能完整烧录镜像 —— 一键构建脚本
 #
 # 产物: CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img (+ .sha256)
-#       镜像内已预装 firerouter panel、firerouterIoT 网关与 relayd，默认使用不含
-#       WiFi 凭据的通用首启配置：首次经网口（br0 192.168.1.253）登录面板，
+#       CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img.gz (+ .gz.sha256)  ← 面板「固件升级（OTA）」上传包
+#       镜像内已预装 firerouter panel、firerouterIoT 网关、relayd 与 OTA initramfs 写盘钩子，
+#       默认使用不含 WiFi 凭据的通用首启配置：首次经网口（br0 192.168.1.253）登录面板，
 #       按初始化向导连接 WiFi；也可用 CCA80_WIFI_SSID/PASSWORD 或 WIFI_NETPLAN 预置。
+#       CCA80_SKIP_OTA_GZ=1 可跳过生成 .img.gz。
 # 流程:
 #   1) 确保 Armbian build 框架 / cubieboard4 legacy 目标 / 内核源码树就绪
 #      (基线 minimal.img 不存在或指定 --rebuild-base 时自动调用 ./compile.sh)
@@ -15,6 +17,7 @@
 #      systemctl enable bluetooth; 调用 bake-apps.sh 预装 panel / firerouterIoT / relayd;
 #      清理 apt 缓存/日志
 #   5) 卸载 → e2fsck → resize2fs -M → 收缩分区 → 截断镜像 → 生成 sha256 → 拷贝输出
+#      → 生成 .img.gz 与 .img.gz.sha256（OTA 上传包）
 #
 # 用法 (WSL2 Ubuntu-22.04, root；在项目根目录执行):
 #   bash build/build-image.sh
@@ -420,6 +423,24 @@ deliver_image() {
     md5="$(md5sum "$OUT_DIR/$OUT_NAME" | awk '{print $1}')"
     local fsize; fsize="$(stat -c %s "$OUT_DIR/$OUT_NAME")"
 
+    # 同时生成供面板「固件升级（OTA）」上传的压缩包 .img.gz + .sha256。
+    local gz_name="${OUT_NAME}.gz" gz_sha="" gz_size=""
+    if [ "${CCA80_SKIP_OTA_GZ:-0}" = "1" ]; then
+        warn "CCA80_SKIP_OTA_GZ=1：跳过生成 ${gz_name}"
+    else
+        log "[7/7] 生成 OTA 固件包 $gz_name（gzip -1，约 1–2 分钟）"
+        local gz_tmp="$OUT_DIR/.${gz_name}.tmp.$$"
+        if gzip -1 -c "$OUT_DIR/$OUT_NAME" > "$gz_tmp"; then
+            mv -f "$gz_tmp" "$OUT_DIR/$gz_name"
+            ( cd "$OUT_DIR" && sha256sum "$gz_name" > "$gz_name.sha256" )
+            gz_sha="$(awk '{print $1}' "$OUT_DIR/$gz_name.sha256")"
+            gz_size="$(stat -c %s "$OUT_DIR/$gz_name")"
+        else
+            rm -f "$gz_tmp"
+            warn "生成 ${gz_name} 失败（可手动执行 gzip -1 -c ${OUT_NAME} > ${gz_name}）"
+        fi
+    fi
+
     echo
     echo "=================================================================="
     echo " CC-A80 Armbian 烧录镜像构建完成"
@@ -433,6 +454,13 @@ deliver_image() {
     echo " 内核    : $(basename "$BASE_IMG" | sed -E 's/.*legacy_([0-9.]+)_minimal\.img/\1/') (基线 $(basename "$BASE_IMG"))"
     echo " 软件包  : ${PACKAGES[*]}"
     echo " 应用    : firerouter panel + firerouterIoT + relayd（已预装并设为开机自启）"
+    echo " OTA     : initramfs 写入钩子 + /ota 面板页已内置（支持网页上传 .img.gz 升级）"
+    if [ -n "$gz_sha" ]; then
+        echo " OTA包   : $OUT_DIR/$gz_name"
+        echo " OTA大小 : $gz_size 字节 ($(awk -v s="$gz_size" 'BEGIN{printf "%.2f GiB", s/1073741824}'))"
+        echo " OTA sha : $gz_sha"
+        echo "           可在面板「系统设置 → 固件升级」直接上传该 .img.gz"
+    fi
     echo "------------------------------------------------------------------"
     echo " 下一步  : bash build/flash-final.sh 刷入 eMMC 后，必须【断电冷启动】！"
     echo "           切勿 telinit 6 / reboot / poweroff（旧 ext4 会回写旧超级块覆盖新镜像）"

@@ -1,0 +1,205 @@
+#!/bin/sh
+# CC-A80 OTA: offline eMMC image writer (runs early in initramfs).
+#
+# When the root filesystem carries /etc/cca80-ota/pending (written by the
+# panel helper only after an image was fully uploaded and verified), this
+# script:
+#   1. mounts p1 read-only,
+#   2. copies the staged firmware.img.gz into RAM (ramfs) so that p1 can be
+#      overwritten without reading and writing the same partition,
+#   3. verifies the gzip sha256 against the pending file,
+#   4. streams the decompressed image onto the whole eMMC device,
+#   5. reboots into the new system.
+#
+# On any failure the pending flag is renamed aside (when the old rootfs is
+# still intact) and boot continues into the existing system so the panel/SSH
+# stays reachable with the error visible in dmesg/console.
+#
+# NOTE: This script runs in the stock Ubuntu initramfs where only klibc
+# utilities are available: there is NO rm/tr/chmod, and klibc dd supports
+# neither bs=4M nor conv=fsync. Keep to: sh builtins, cat, mkdir, mount,
+# umount, dd with numeric bs, sync, sleep, mv, plus copied gzip/sha256sum.
+#
+# Environment overrides exist only to make the script testable on a loop
+# device in a development VM; the initramfs never sets them.
+
+PREREQ=""
+prereqs() {
+    echo "$PREREQ"
+}
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+log_begin_msg() { echo "cca80-ota: $*"; }
+log_end_msg() { :; }
+log_failure_msg() { echo "cca80-ota: ERROR: $*" >&2; }
+if [ -r /scripts/functions ]; then
+    . /scripts/functions
+fi
+
+DEV="${CCA80_OTA_DEV:-/dev/mmcblk2}"
+PART="${DEV}p1"
+SRC_DIR="${CCA80_OTA_SRC_DIR:-/mnt/cca80-ota-src}"
+RAM_FILE="${CCA80_OTA_RAM_FILE:-/cca80-ota-firmware.img.gz}"
+RC_FILE="${CCA80_OTA_RC_FILE:-/run/cca80-ota-gzip.rc}"
+FLAG_REL="/etc/cca80-ota/pending"
+IMG_REL="/var/lib/cca80-ota/firmware.img.gz"
+
+if [ -n "${CCA80_OTA_GZIP:-}" ]; then
+    GZIP="$CCA80_OTA_GZIP"
+elif [ -x /bin/gzip ]; then
+    GZIP=/bin/gzip
+elif [ -x /usr/bin/gzip ]; then
+    GZIP=/usr/bin/gzip
+else
+    GZIP=/usr/bin/gunzip
+fi
+if [ -n "${CCA80_OTA_SHA256SUM:-}" ]; then
+    SHA256SUM="$CCA80_OTA_SHA256SUM"
+elif [ -x /bin/sha256sum ]; then
+    SHA256SUM=/bin/sha256sum
+else
+    SHA256SUM=/usr/bin/sha256sum
+fi
+if [ -x /bin/dd ]; then DD=/bin/dd; else DD=/usr/bin/dd; fi
+if [ -x /bin/mount ]; then MOUNT=/bin/mount; else MOUNT=/usr/bin/mount; fi
+if [ -x /bin/umount ]; then UMOUNT=/bin/umount; else UMOUNT=/usr/bin/umount; fi
+if [ -x /bin/mv ]; then MV=/bin/mv; else MV=/usr/bin/mv; fi
+
+# Remove the pending flag without rm(1): rename it aside on the old rootfs,
+# falling back to truncating it (which the next boot treats as no pending).
+remove_flag() {
+    : > "$RAM_FILE" 2>/dev/null
+    mkdir -p "$SRC_DIR" 2>/dev/null
+    if "$MOUNT" -o rw,noload "$PART" "$SRC_DIR" 2>/dev/null; then
+        "$MV" -f "$SRC_DIR$FLAG_REL" "$SRC_DIR${FLAG_REL}.failed" 2>/dev/null || : > "$SRC_DIR$FLAG_REL" 2>/dev/null
+        sync
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    fi
+}
+
+log_begin_msg "CCA80 OTA: checking for pending firmware"
+
+# Wait up to ~15s for the eMMC partition to appear (udev settle).
+i=0
+while [ ! -b "$PART" ] && [ "$i" -lt 30 ]; do
+    sleep 0.5
+    i=$((i + 1))
+done
+if [ ! -b "$PART" ]; then
+    log_failure_msg "CCA80 OTA: partition $PART not found, skip"
+    exit 0
+fi
+
+mkdir -p "$SRC_DIR"
+if ! "$MOUNT" -o ro,noload "$PART" "$SRC_DIR" 2>/dev/null; then
+    log_failure_msg "CCA80 OTA: cannot mount $PART read-only, skip"
+    exit 0
+fi
+
+if [ ! -f "$SRC_DIR$FLAG_REL" ]; then
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    exit 0
+fi
+if [ ! -s "$SRC_DIR$FLAG_REL" ]; then
+    # Truncated flag from a previous failed cleanup -> treat as disarmed.
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    exit 0
+fi
+
+log_begin_msg "CCA80 OTA: pending flag found"
+
+EXP_SHA=""
+EXP_SIZE=""
+EXP_IMG_SHA=""
+EXP_IMG_SIZE=""
+while IFS='=' read -r k v; do
+    case "$k" in
+        sha256) EXP_SHA="$v" ;;
+        size) EXP_SIZE="$v" ;;
+        img_sha256) EXP_IMG_SHA="$v" ;;
+        img_size) EXP_IMG_SIZE="$v" ;;
+    esac
+done < "$SRC_DIR$FLAG_REL"
+
+# sha256 must be 64 hex chars; size fields must be decimal digits.
+case "$EXP_SHA" in
+    *[!0-9a-fA-F]*|"") EXP_SHA="" ;;
+esac
+case "$EXP_IMG_SHA" in
+    *[!0-9a-fA-F]*|"") EXP_IMG_SHA="" ;;
+esac
+case "$EXP_IMG_SIZE" in
+    *[!0-9]*|"") EXP_IMG_SIZE="" ;;
+esac
+if [ "${#EXP_SHA}" -ne 64 ] || [ "${#EXP_IMG_SHA}" -ne 64 ] || [ -z "$EXP_IMG_SIZE" ] || [ -z "$EXP_SIZE" ]; then
+    log_failure_msg "CCA80 OTA: invalid pending file, removing flag"
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    remove_flag
+    exit 0
+fi
+
+if [ ! -f "$SRC_DIR$IMG_REL" ]; then
+    log_failure_msg "CCA80 OTA: staged image missing, removing flag"
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    remove_flag
+    exit 0
+fi
+
+log_begin_msg "CCA80 OTA: copying staged image to RAM"
+: > "$RAM_FILE"
+if ! cat "$SRC_DIR$IMG_REL" > "$RAM_FILE"; then
+    log_failure_msg "CCA80 OTA: failed to copy image to RAM, removing flag"
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    remove_flag
+    exit 0
+fi
+"$UMOUNT" "$SRC_DIR" 2>/dev/null
+
+set -- $("$SHA256SUM" "$RAM_FILE" 2>/dev/null)
+GOT_SHA="${1:-}"
+if [ "$GOT_SHA" != "$EXP_SHA" ]; then
+    log_failure_msg "CCA80 OTA: gzip sha256 mismatch (got $GOT_SHA, want $EXP_SHA), removing flag"
+    remove_flag
+    exit 0
+fi
+
+log_begin_msg "CCA80 OTA: writing image to $DEV (do NOT power off)"
+sync
+: > "$RC_FILE" 2>/dev/null
+(
+    "$GZIP" -dc "$RAM_FILE"
+    echo $? > "$RC_FILE"
+) | "$DD" of="$DEV" bs=1048576 2>/dev/null
+DD_RC=$?
+sync
+GZ_RC="$(cat "$RC_FILE" 2>/dev/null)"
+GZ_RC="${GZ_RC:-1}"
+: > "$RAM_FILE" 2>/dev/null
+: > "$RC_FILE" 2>/dev/null
+
+if [ "$DD_RC" -ne 0 ] || [ "$GZ_RC" -ne 0 ]; then
+    log_failure_msg "CCA80 OTA: flash failed (dd=$DD_RC gzip=$GZ_RC). System may need re-flashing via FEL/serial."
+    echo "cca80-ota: FLASH FAILED dd=$DD_RC gzip=$GZ_RC" > /dev/console 2>/dev/null
+    sleep 2
+    # Keep the shell available on serial console; do not reboot into a
+    # possibly partial image. User can power-cycle or recover via FEL.
+    exec /bin/sh
+fi
+
+log_end_msg 0
+echo "cca80-ota: flash complete, rebooting" > /dev/console 2>/dev/null
+sync
+
+if [ "${CCA80_OTA_TEST_MODE:-0}" = "1" ]; then
+    echo "CCA80_OTA_TEST_DONE"
+    exit 0
+fi
+
+# reboot -f: the old rootfs is gone; skip init scripts that would try to
+# sync/remount it and immediately boot the freshly written image.
+reboot -f

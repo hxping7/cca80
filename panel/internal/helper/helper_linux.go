@@ -78,6 +78,14 @@ func runLinux(cmd string, args []string) int {
 		return cmdProxyStatus()
 	case "audio-status":
 		return cmdAudioStatus()
+	case "ota-status":
+		return cmdOtaStatus()
+	case "ota-arm":
+		return cmdOtaArm(args)
+	case "ota-disarm":
+		return cmdOtaDisarm()
+	case "ota-reboot":
+		return cmdOtaReboot()
 	}
 	return writeErr("unknown_command", cmd)
 }

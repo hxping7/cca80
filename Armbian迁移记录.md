@@ -181,10 +181,10 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 6. chroot（qemu-arm，临时写 `policy-rc.d`、在镜像 `/run/systemd/resolve/stub-resolv.conf` 放宿主 DNS）：
    `apt-get install -y --no-install-recommends bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`
    → `systemctl enable bluetooth`（bluez postinst 实际已建好 `dbus-org.bluez.service` 与 `bluetooth.target.wants/bluetooth.service` 两个 symlink）→
-   `bash build/bake-apps.sh "$MNT"` 预装 panel / firerouterIoT / relayd / 通用首启模板 / `cca80-setup-dhcp.service`（用户/组、SSO key、sudoers、systemd、netplan、管理 IP 配置；镜像内 `netplan generate` 校验）→
+   `bash build/bake-apps.sh "$MNT"` 预装 panel / firerouterIoT / relayd / 通用首启模板 / `cca80-setup-dhcp.service` / OTA initramfs 钩子与写盘脚本（用户/组、SSO key、sudoers、systemd、netplan、管理 IP 配置；重建 initramfs 并校验 OTA 组件、镜像内 `ota-status`、`netplan generate` 校验）→
    清理 apt lists/archives、`/var/log/{btmp,lastlog,wtmp}`、`/root/.cache`、`/tmp/*`、`/run/adduser`、`/run/systemd`。
 7. 卸载 → `e2fsck -f -y` → `resize2fs -M` → 分离 loop → `parted resizepart 1 <8192+blocks*8-1>s` → `truncate` 到 `(end+1)*512` →
-   只读 loop `e2fsck -fn` + block 数/文件大小校验 → 原子拷贝到 `armbian/<name>` 并生成 `<name>.sha256`。
+   只读 loop `e2fsck -fn` + block 数/文件大小校验 → 原子拷贝到 `armbian/<name>` 并生成 `<name>.sha256` → 默认再生成 `<name>.gz`（`gzip -1`，`.img.gz` OTA 上传包）与 `<name>.gz.sha256`。
 
 **注意**
 
@@ -197,5 +197,14 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
   - 镜像内关键二进制 sha256：`cca80-panel fd4dc70367f7749656fc9df30dd28af0d98816b8fc32a5a72bd2456e278c3426`、`cca80-panel-helper e927e3d19719974235ba7ffd47236ad689d029daa456444aeb2bd9ba99a485d4`、`cca80-iot de8b2d707c33f3e092136bc8d1bceb5b499be2afef57df49a418b029848084bf`、`cca80-iot-helper d1d5ca736f10b57f08bbd1f5c032078c0a9538cd364b8fbea308f5532417cb14`、`relayd f4edc77d09b16f0a291f1a1833ccaed249ef520689a7187dc60f87b7c3e6fa31`。
   - **未刷机、未真机冷启动/首启向导/网口 DHCP/WiFi 实连验证**；开发板当前仍运行上一版二进制（SSH 密钥本轮无法登录，COM4 被 MobaXterm 占用，未部署新面板）。
   - 注意：镜像内 `/root/.ssh/authorized_keys` 仍保留仓库 `build/overlay/root/.ssh/authorized_keys` 的 `cca80` 公钥（1 行，基线既有行为；公开分发前建议移除或用户自行删除）。
+- 固件升级 OTA 版镜像（2026-12-26 晚，当前仓库最新产物）：
+  - 构建命令不变：`powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1`（日志 `logs/build-image-20261226-191808.log`，`BUILD OK`）。`bake-apps.sh` 在 chroot 中额外安装 `/etc/initramfs-tools/hooks/cca80-ota` 与 `scripts/local-top/cca80-ota`（拷入 `gzip`/`sha256sum`）、执行 `update-initramfs -u -k all`、用内嵌 Python 解析 `/boot/uInitrd` 的 gzip+newc cpio 校验 OTA 组件、写 `/etc/cca80-ota/initrd-ready`，并在 chroot 跑 helper `ota-status` 断言 `"supported":true`；`deliver_image()` 在生成 `.img` + `.img.sha256` 后默认用 `gzip -1` 生成 `.img.gz` + `.img.gz.sha256`（`CCA80_SKIP_OTA_GZ=1` 可跳过，压缩约 1–2 分钟）。
+  - 新产物：
+    - `armbian/CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`：**2,128,318,464 B**（518585 blocks），sha256 `f8786061df7388fe23c2fa522c234052d5987723a40fdb133aadbd099cae9cb3`，md5 `214757964ef8422c7ecb121d3ccfea0f`。
+    - `armbian/CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img.gz`（**OTA 上传包**）：**745,311,586 B（0.69 GiB）**，sha256 `e8c76518846726ced2d551f0e44a071513abe9e394599b899a1d79ed2c40d20c`；解压后 sha256 与 `.img` 完全一致，`gzip -t` 通过，MBR p1 类型 0x83 起始扇区 8192，ext4 魔数 0xEF53 卷标 `armbi_root`、518585 blocks×4096 = 2,124,124,160 B 在分区内。
+  - 镜像内二进制 sha256：`cca80-panel 7c95b28fd2d8c8d4edb59a61735e2f6ef86a5a39ac9341f6b0bbe4e931551ef9`、`cca80-panel-helper 0652dd5b8130625c9602cfef839276c54038a9815f2c7afcac88debe4f56c8ea`（与本地 `panel/dist` 一致）；本地 Windows 测试二进制 `cca80-panel.exe B17D4C72DC486966BE9461C9E44301EBD2D1385FCE1EA42EFC60F39A02A8CD06`。
+  - 离线校验（`logs/verify-image-ota.sh` → `logs/verify-image-ota.log`，`VERIFY_OTA_RESULT fail=0`）：`/etc/cca80-ota/initrd-ready` 存在、无 pending、`/var/lib/cca80-ota` 为 `cca80:cca80 0750`；chroot helper `ota-status` 返回 `{"supported":true,"pending_armed":false,...}`；`/boot/uInitrd`（14,605,778 B，gzip 偏移 64，416 个 cpio 条目）含 `scripts/local-top/cca80-ota` 以及 `gzip/sha256sum/umount/dd/mount/sync/sleep/mv/cat`；解包 initrd 后以 chroot/qemu 实跑 `gzip 1.13` 与 `sha256sum` 成功、klibc `/bin/sh -n` 解析 OTA 脚本通过；initrd 无 `rm/tr/chmod` 且脚本不依赖；镜像内 panel 含 `/ota` 页面字符串，README 已含 OTA 章节。
+  - **OTA 工作方式与限制**：网页 `/ota` 上传 `.img.gz`（最大 1.5GiB，流式解压校验 MBR/p1/ext4/卷标与双 sha256）→ 写 `/var/lib/cca80-ota/firmware.img.gz` + `meta.json` → 用户输入 `UPGRADE` 确认 → helper `ota-arm` 校验并写 `/etc/cca80-ota/pending` → 约 1.5s 后 `ota-reboot` 重启 → initramfs `local-top` 把 gz 复制到 RAM、校验 sha256 后 `gzip -dc | dd of=/dev/mmcblk2 bs=1048576` 写整盘、`sync`、`reboot -f`；sha 不符则把 pending 改名为 `.failed` 并继续启动旧系统。**单分区无 A/B 回滚**，写入中断电/镜像异常将无法启动需 FEL 重刷；旧镜像（无 initrd-ready）页面显示 `supported=false` 禁用上传。
+  - **未刷机、未真机 OTA、未部署新面板到板端**：本轮仅构建新镜像并离线校验；真实 OTA（上传→arm→重启→initramfs 写盘→进入新系统）与首次冷启动/首启向导需用户先刷入新镜像后实测。首次刷入仍按 §5（`flash-final.sh` 或同法 dd 到 `/dev/mmcblk2` 后断电冷启动；禁止 `telinit 6`/`reboot` 触发旧内核回写 ext4 超级块）。
 - Windows 包装脚本对 Windows PowerShell 5.1 有兼容处理（临时把 `$ErrorActionPreference` 调为 Continue 避免 native stderr 触发 NativeCommandError；按 `$LASTEXITCODE` 判成败）；日志 UTF-8 写入 `logs\build-image-<yyyyMMdd-HHmmss>.log`。
 - 拿到成品后刷写仍按 §5：`flash-final.sh`（或同法 gzip 流式 dd）→ 回读 md5 → **断电冷启动**。

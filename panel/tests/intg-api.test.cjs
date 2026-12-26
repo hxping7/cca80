@@ -16,7 +16,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
 const h = require('./helpers/harness.cjs');
 
 let panel = null;
@@ -1135,6 +1138,239 @@ test('setup: preconfigured WiFi is not setup_required even without setup-done ma
   assert.equal(r.json.wifi_configured, true);
   assert.equal(r.json.setup_required, false);
   assert.equal(r.json.setup_completed, false);
+});
+
+/* =======================================================================
+ * 9.6 Firmware OTA API (upload / validate / flash / disarm / delete)
+ * ===================================================================== */
+
+function makeTestOtaImage() {
+  const total = 8 * 1024 * 1024;
+  const img = Buffer.alloc(total);
+  img[510] = 0x55; img[511] = 0xaa;
+  const pe = 446;
+  img[pe + 4] = 0x83;
+  img.writeUInt32LE(8192, pe + 8);
+  const count = total / 512 - 8192;
+  img.writeUInt32LE(count, pe + 12);
+  const sb = 8192 * 512 + 1024;
+  img.writeUInt32LE(count / 8, sb + 0x04);
+  img.writeUInt32LE(2, sb + 0x18);
+  img.writeUInt16LE(0xef53, sb + 0x38);
+  img.write('armbi_root', sb + 0x78, 'ascii');
+  const gz = zlib.gzipSync(img, { level: 1 });
+  return {
+    gz,
+    gzSha: crypto.createHash('sha256').update(gz).digest('hex'),
+    imgSha: crypto.createHash('sha256').update(img).digest('hex'),
+    imgSize: total,
+  };
+}
+
+function otaForm(fileBuf, filename) {
+  const fd = new FormData();
+  fd.append('file', new Blob([fileBuf]), filename);
+  return fd;
+}
+
+test('ota: unauthenticated endpoints return 401', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  for (const [method, p] of [
+    ['GET', '/api/ota/status'],
+    ['POST', '/api/ota/upload'],
+    ['POST', '/api/ota/flash'],
+    ['POST', '/api/ota/disarm'],
+    ['DELETE', '/api/ota/firmware'],
+  ]) {
+    const r = await h.request(panel, { method, p, body: method === 'GET' ? undefined : {} });
+    assert.equal(r.status, 401, `${method} ${p} requires auth`);
+  }
+});
+
+test('ota: upload validation, flash/disarm/delete happy path with helper args', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ota-intg-'));
+  const p = await h.startPanel({
+    extraEnv: {
+      CCA80_OTA_DIR: otaDir,
+      CCA80_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
+      CCA80_OTA_REBOOT_DELAY_MS: '120',
+    },
+  });
+  try {
+    assert.ok(p.healthy, 'ota test panel healthy');
+    const good = await h.login(p, 'admin', p.adminPassword);
+    assert.ok(good.token, 'login token');
+    const tok = good.token;
+
+    const st0 = await h.request(p, { p: '/api/ota/status', token: tok });
+    assert.equal(st0.status, 200, st0.text);
+    assert.equal(st0.json.helper_available, true);
+    assert.equal(st0.json.supported, true);
+    assert.equal(st0.json.pending_armed, false);
+    assert.equal(st0.json.free_bytes, 5 * 1024 * 1024 * 1024);
+    assert.equal(st0.json.disk_bytes, 7818182656);
+    assert.equal(st0.json.max_upload_bytes, 1536 * 1024 * 1024);
+    assert.equal(st0.json.staged, null);
+
+    // 非 multipart
+    const badCT = await h.request(p, {
+      method: 'POST', p: '/api/ota/upload', token: tok, body: { file: 'x' },
+    });
+    assert.equal(badCT.status, 400, badCT.text);
+    assert.equal(badCT.json.error.code, 'bad_request');
+
+    // 非 .img.gz 扩展名
+    const badExt = await h.request(p, {
+      method: 'POST', p: '/api/ota/upload', token: tok, body: otaForm(Buffer.from('abc'), 'firmware.img'),
+    });
+    assert.equal(badExt.status, 400, badExt.text);
+    assert.equal(badExt.json.error.code, 'invalid_filename');
+
+    // 非 gzip 内容
+    const badGz = await h.request(p, {
+      method: 'POST', p: '/api/ota/upload', token: tok, body: otaForm(Buffer.from('not a gzip'), 'bad.img.gz'),
+    });
+    assert.equal(badGz.status, 400, badGz.text);
+    assert.equal(badGz.json.error.code, 'invalid_image');
+
+    const image = makeTestOtaImage();
+    // 期望 sha 不匹配
+    const badSha = await h.request(p, {
+      method: 'POST',
+      p: '/api/ota/upload?sha256=' + 'a'.repeat(64),
+      token: tok,
+      body: otaForm(image.gz, 'CCA80_test.img.gz'),
+    });
+    assert.equal(badSha.status, 400, badSha.text);
+    assert.equal(badSha.json.error.code, 'sha256_mismatch');
+    let st1 = await h.request(p, { p: '/api/ota/status', token: tok });
+    assert.equal(st1.json.staged, null, 'failed uploads leave no staged firmware');
+
+    // 正确上传（带期望 sha）
+    const up = await h.request(p, {
+      method: 'POST',
+      p: '/api/ota/upload?sha256=' + image.gzSha,
+      token: tok,
+      body: otaForm(image.gz, 'C:\\fakepath\\CCA80_test.img.gz'),
+    });
+    assert.equal(up.status, 200, up.text);
+    assert.equal(up.json.ok, true);
+    assert.equal(up.json.staged.filename, 'CCA80_test.img.gz');
+    assert.equal(up.json.staged.size, image.gz.length);
+    assert.equal(up.json.staged.sha256, image.gzSha);
+    assert.equal(up.json.staged.img_size, image.imgSize);
+    assert.equal(up.json.staged.img_sha256, image.imgSha);
+    assert.ok(up.json.staged.uploaded_at, 'uploaded_at present');
+
+    st1 = await h.request(p, { p: '/api/ota/status', token: tok });
+    assert.equal(st1.json.staged.sha256, image.gzSha);
+    assert.ok(fs.existsSync(path.join(otaDir, 'firmware.img.gz')), 'staged file saved');
+    assert.ok(fs.existsSync(path.join(otaDir, 'meta.json')), 'meta saved');
+
+    // 确认口令错误 / sha 不匹配 / 缺确认字段
+    const noConfirm = await h.request(p, {
+      method: 'POST', p: '/api/ota/flash', token: tok,
+      body: { sha256: image.gzSha, img_sha256: image.imgSha },
+    });
+    assert.equal(noConfirm.status, 400, noConfirm.text);
+    assert.equal(noConfirm.json.error.code, 'invalid_argument');
+    const wrongSha = await h.request(p, {
+      method: 'POST', p: '/api/ota/flash', token: tok,
+      body: { sha256: 'b'.repeat(64), img_sha256: image.imgSha, confirm: 'UPGRADE' },
+    });
+    assert.equal(wrongSha.status, 409, wrongSha.text);
+    assert.equal(wrongSha.json.error.code, 'sha256_mismatch');
+    assert.equal(p.helperRecords().filter((r) => r.argv[0] === 'ota-arm').length, 0, 'failed confirmations do not arm');
+
+    // 缺确认字段不能触发 helper
+    // 正确确认 → ota-arm → 延迟 ota-reboot
+    const flash = await h.request(p, {
+      method: 'POST', p: '/api/ota/flash', token: tok,
+      body: { sha256: image.gzSha, img_sha256: image.imgSha, confirm: 'UPGRADE' },
+    });
+    assert.equal(flash.status, 200, flash.text);
+    assert.equal(flash.json.armed, true);
+    assert.equal(flash.json.rebooting, true);
+    let recs = [];
+    const rebootDeadline = Date.now() + 5000;
+    let rebootRecord = null;
+    while (Date.now() < rebootDeadline) {
+      recs = p.helperRecords();
+      rebootRecord = recs.find((r) => r.argv[0] === 'ota-reboot');
+      if (rebootRecord) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const arm = recs.find((r) => r.argv[0] === 'ota-arm');
+    assert.ok(arm, 'ota-arm called');
+    assert.deepEqual(arm.argv.slice(1), [
+      '--sha256', image.gzSha,
+      '--size', String(image.gz.length),
+      '--img-sha256', image.imgSha,
+      '--img-size', String(image.imgSize),
+    ]);
+    assert.ok(rebootRecord, 'ota-reboot called after arm; log=' + JSON.stringify(recs.map((r) => r.argv)));
+    assert.ok(recs.indexOf(rebootRecord) > recs.indexOf(arm), 'reboot called after arm');
+
+    // 解除写入标记
+    const dis = await h.request(p, { method: 'POST', p: '/api/ota/disarm', token: tok, body: {} });
+    assert.equal(dis.status, 200, dis.text);
+    assert.equal(dis.json.pending_armed, false);
+    assert.ok(p.helperRecords().some((r) => r.argv[0] === 'ota-disarm'), 'ota-disarm called');
+
+    // 删除已上传固件
+    const del = await h.request(p, { method: 'DELETE', p: '/api/ota/firmware', token: tok });
+    assert.equal(del.status, 200, del.text);
+    const st2 = await h.request(p, { p: '/api/ota/status', token: tok });
+    assert.equal(st2.json.staged, null);
+    assert.ok(!fs.existsSync(path.join(otaDir, 'firmware.img.gz')), 'staged file removed');
+
+    const flashMissing = await h.request(p, {
+      method: 'POST', p: '/api/ota/flash', token: tok,
+      body: { sha256: image.gzSha, img_sha256: image.imgSha, confirm: 'UPGRADE' },
+    });
+    assert.equal(flashMissing.status, 409, flashMissing.text);
+    assert.equal(flashMissing.json.error.code, 'ota_staged_missing');
+  } finally {
+    await p.stop();
+    try { fs.rmSync(otaDir, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('ota: unsupported image rejects upload; armed flag blocks delete', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ota-intg2-'));
+  const p = await h.startPanel({
+    extraEnv: {
+      CCA80_OTA_DIR: otaDir,
+      CCA80_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
+      CCA80_FAKE_OTA_SUPPORTED: '0',
+      CCA80_FAKE_OTA_ARMED: '1',
+    },
+  });
+  try {
+    assert.ok(p.healthy, 'ota flags test panel healthy');
+    const good = await h.login(p, 'admin', p.adminPassword);
+    const tok = good.token;
+    const st = await h.request(p, { p: '/api/ota/status', token: tok });
+    assert.equal(st.status, 200, st.text);
+    assert.equal(st.json.supported, false);
+    assert.equal(st.json.pending_armed, true);
+
+    const image = makeTestOtaImage();
+    const up = await h.request(p, {
+      method: 'POST', p: '/api/ota/upload', token: tok, body: otaForm(image.gz, 'x.img.gz'),
+    });
+    assert.equal(up.status, 409, up.text);
+    assert.equal(up.json.error.code, 'ota_not_supported');
+
+    const del = await h.request(p, { method: 'DELETE', p: '/api/ota/firmware', token: tok });
+    assert.equal(del.status, 409, del.text);
+    assert.equal(del.json.error.code, 'ota_pending_armed');
+  } finally {
+    await p.stop();
+    try { fs.rmSync(otaDir, { recursive: true, force: true }); } catch (_) {}
+  }
 });
 
 /* =======================================================================

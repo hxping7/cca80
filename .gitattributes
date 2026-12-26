@@ -1,0 +1,17 @@
+# 统一文本文件为 LF（仓库在 Windows 上开发、在 WSL/Linux 中构建与运行）
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.3mf binary
+*.stl binary
+*.zip binary
+*.gz binary
+*.img binary

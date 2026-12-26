@@ -23,11 +23,12 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web 磁贴桌面 / 鉴权 | 登录、HttpOnly Cookie 会话（12h）、Bearer 兼容、改密、按 IP 登录限速；登录页用户名 `type="text"` 与密码框统一盒模型（同宽高/字号/内边距/边框/圆角/背景/focus），标签左对齐、按钮同宽，桌面与 390px 移动端不溢出；登录成功后（默认 redirect `/`）先探测 `GET /api/setup/status`，`setup_required` 时跳 `/setup` 首启向导（探测异常不阻塞登录）；磁贴桌面聚合系统/网络/蓝牙/NatHub/代理/站点/音乐关键状态，并提供 **firerouterIoT** 磁贴（`/iot/devices`，同源 `GET /iot/api/healthz` 展示运行中/离线与版本号，失败优雅降级）；侧栏提供 `firerouterIoT` 分组（设备/规则/日志/设置/系统 5 个 SPA 入口）；「系统设置」作为可折叠分组，含子菜单「网络与 WiFi」「蓝牙」「✨ 初始化向导」 |
+| Web 磁贴桌面 / 鉴权 | 登录、HttpOnly Cookie 会话（12h）、Bearer 兼容、改密、按 IP 登录限速；登录页用户名 `type="text"` 与密码框统一盒模型（同宽高/字号/内边距/边框/圆角/背景/focus），标签左对齐、按钮同宽，桌面与 390px 移动端不溢出；登录成功后（默认 redirect `/`）先探测 `GET /api/setup/status`，`setup_required` 时跳 `/setup` 首启向导（探测异常不阻塞登录）；磁贴桌面聚合系统/网络/蓝牙/NatHub/代理/站点/音乐关键状态，并提供 **firerouterIoT** 磁贴（`/iot/devices`，同源 `GET /iot/api/healthz` 展示运行中/离线与版本号，失败优雅降级）；侧栏提供 `firerouterIoT` 分组（设备/规则/日志/设置/系统 5 个 SPA 入口）；「系统设置」作为可折叠分组，含子菜单「网络与 WiFi」「蓝牙」「✨ 初始化向导」「⤴ 固件升级」 |
 | 首启初始化向导（`/setup`） | 通用镜像首次启动（WiFi 未配置）时自动进入的三步向导：① 管理员密码（提示默认 `admin / cca80-admin`，可立即改密或跳过）；② 连接 WiFi（WiFi 状态卡 / 扫描 / 选择或手填 SSID+密码 / 隐藏网络 / 「连接并验证 WiFi」；复用 pending 横幅「确认保持 / 立即回滚」及 3s 倒计时刷新；首启向导模式提示电脑接网口可自动获得 `192.168.1.200-240` 地址）；③ 完成页核对 WiFi/SSID/IP/管理地址/setup DHCP/relayd，需 `wifi_configured && wifi_connected` 才能完成，支持重新检查/暂时跳过。`GET /api/setup/status`（鉴权）合并 helper `setup-status` 与 `setup-done` 标记返回 `helper_available/setup_required/setup_completed/wifi_configured/wifi_connected/ssid/wifi_ip/management_ip/management_cidr/setup_dhcp_active/relayd_active`；`POST /api/setup/complete`（鉴权+CSRF）幂等原子写 `<data>/setup-done`，返回 `{ok:true, setup_completed:true}`。已配置 WiFi 的旧板 `setup_required:false` 不弹向导 |
 | 系统状态 | 主机、系统、内核、架构、uptime、负载、温度、内存/交换/磁盘、面板版本/PID、relayd/networkd/bluetooth/proxy 服务状态 |
 | 设备配置 · WiFi | 状态（SSID/BSSID/信号/频段/IP/网关/DNS）；`iw` 扫描周边（扫描前自动 `ip link set wlan0 up`，通用首启下 wlan0 可能为 DOWN）；连接表单（支持隐藏 SSID）；两阶段确认/回滚；支持无 `wifis` 的通用首启 netplan 模板（保留 br0 静态管理 IP，自动补全 `wifis.wlan0` dhcp4/CN/DNS）；连接时先 `netplan generate` 候选校验 → 停 `cca80-setup-dhcp.service` → `netplan apply` → 重置并后台重启 `relayd.service` → 最长约 30s 轮询 SSID+管理面（br0 CIDR/relayd/rules）校验；失败回滚，若回滚后仍无 WiFi 则停 relayd 并重启首启 DHCP；WiFi 未配置时 `extra-set`/`mgmt-set` 返回 `wifi_not_configured` |
 | 设备配置 · 蓝牙 | 控制器状态、电源开关、扫描周边设备、已配对/已连接标记；**设备表操作列**：未配对显示「配对」，已配对未连接显示「连接」+「移除配对」，已连接显示「断开」+「移除配对」；按钮在控制器不可用/未开启/扫描中/操作中禁用，当前设备显示「处理中…」防重复点击；成功 toast 并用返回 `devices/status` 刷新，失败 `errToast` 展示后端原因；移除配对前 `confirm()` 确认。`POST /api/bluetooth/{pair,connect,disconnect,remove}`（body `{mac}`，auth/CSRF 同 power/scan）：MAC 必须 6 组十六进制（大小写兼容规范大写，拒绝空/非法/广播），非法 400 `invalid_argument`、控制器不可用/配对/连接/断开/移除失败 409 可读错误（不存在/未扫描 MAC 预检直接 409，不等 12s 超时）；helper `bt-pair` 先 `pairable on` 再 `bluetoothctl --agent NoInputNoOutput --timeout 12 pair`，不仅看退出码，解析输出 + `bluetoothctl info` 的 `Paired/Connected/Trusted` 判定成功，配对成功自动 `trust` 并返回 `status.paired:true`；需要输入配对码/人工确认的设备失败后按提示用 SSH `bluetoothctl` 交互配对；`Service.opMu` 串行化 Power/Scan/Pair/Connect/Disconnect/Remove。真实配对需用户用真实蓝牙设备在页面点击验证（自动化只用 mock 设备验证按钮，不配对未知设备） |
+| 固件升级 · OTA（`/ota`） | 通过 Web 上传 `.img.gz` 固件包写入 eMMC：① 流式上传（最大 1.5 GiB，XHR 上传进度）到 `/var/lib/cca80-ota/firmware.img.gz`，服务端流式 gunzip 校验大小（解压后 1–4 GiB）、MBR 0x55AA、p1 起点 8192/类型 0x83、ext4 魔数 0xEF53 + 卷标 `armbi_root`、gzip sha256 与解压后镜像 sha256/大小，失败保留旧暂存文件；② 页面展示暂存固件压缩包/镜像 sha256、大小与可用空间；③ 二次确认输入 `UPGRADE` 后调用 helper `ota-arm` 校验暂存文件 sha256 并写 `/etc/cca80-ota/pending`，约 1.5 秒后 helper `ota-reboot` 触发 `systemctl reboot --no-block`；④ initramfs `scripts/local-top/cca80-ota` 在挂载根前挂 p1 只读、把 gzip 复制到 RAM、校验 sha256、用 `gzip -dc | dd of=/dev/mmcblk2 bs=1048576` 流式写整盘并 `reboot -f` 进入新系统；失败时把 pending 改名 `.failed` 并继续启动旧系统。API：`GET /api/ota/status`（合并 helper `ota-status` 的 `supported/pending_armed/free_bytes/disk_bytes` 与本地 staged meta）、`POST /api/ota/upload`（multipart 字段 `file`，可选 `?sha256=`）、`POST /api/ota/flash`（body `{sha256,img_sha256,confirm:"UPGRADE"}`；有未确认网络变更 409 `network_pending`）、`POST /api/ota/disarm`、`DELETE /api/ota/firmware`（已 arm 时 409 `ota_pending_armed`）。**单分区无 A/B 回滚**，页面明示断电/镜像异常风险；`supported=false`（旧镜像缺 initramfs 钩子）时显示提示并禁用上传。构建脚本自动生成 `.img.gz` 与 `.img.gz.sha256` 供上传 |
 | 设备配置 · 网卡/IP | 接口/地址/路由/DNS/relayd 健康展示；**管理 IP（`br0` 主地址）独立配置卡**：显示当前管理 CIDR、可输入裸 IPv4（默认 `/24`）或跨网段 CIDR（如 `192.168.10.253/24`），保存后 180 秒两阶段确认（需从新地址访问面板登录并点击「确认保持」，否则自动回滚到原管理 IP）；`br0` 额外 IPv4 静态地址（0–4 个 CIDR，不能与当前管理 IP 重复、不重复）安全配置；两阶段确认 + 自动回滚 |
 | NatHub 管理入口 | 配置 NatHub Web/API 地址、3s 连通性检测（状态/延迟/错误）、新窗口打开、可达时 iframe 内嵌 |
 | 代理管理（类 v2rayN） | 订阅 URL 拉取 + 文本/base64 导入；vmess/vless/trojan/shadowsocks 必需、hysteria2/tuic 可选解析；节点增删改/激活/TCP 测速；分流规则（domain/domain_suffix/ip_cidr/port × direct/proxy/block）；生成 sing-box 与 xray 配置预览/落盘；启动/停止/重启（经受限 helper 写 systemd 单元）。**空库空状态安全**：`GET /api/proxy/overview` 的 `subscriptions`/`nodes`/`rules` 始终返回 `[]` 而非 `null`，前端 `Proxy.vue`/`Dashboard.vue` 再做数组归一化，空数据不会白屏；板端已安装 `sing-box 1.14.11` 与 `Xray 26.12.22`（armv7 单文件，见“代理核心”节） |
@@ -49,13 +50,14 @@ cca80-panel (Go, user=cca80, systemd AmbientCapabilities=CAP_NET_BIND_SERVICE, �
   ├── internal/proxy      分享链接解析、订阅/节点/规则、sing-box/xray 配置生成、测速
   ├── internal/music      曲库扫描/ID3、上传落盘、Range 流、播放列表、自建电台调度/MP3 探测/连续流、公网电台反代（兼容）、输出探测
   ├── internal/site       页面/文件校验与存储
-  ├── internal/netcfg / bluetooth / nathub / sysinfo
+  ├── internal/netcfg / bluetooth / nathub / sysinfo / ota
   └── helperclient ── sudo -n ──► /usr/local/libexec/cca80-panel-helper (root, 受限子命令)
                                       ├── netplan 校验/两阶段 apply/自动回滚（wifi/extra 120s，mgmt 180s；systemd-run AccuracySec=1s）
                                       ├── 管理 IP（mgmt-set）：动态读写 10-mgmt-label.conf + /etc/default/cca80-relayd，networkctl reload + 重启 relayd 并校验
                                       ├── networkd 额外地址 drop-in（通用校验 + 与当前管理 IP 冲突检查）+ 校验回滚
                                       ├── iw / wpa_cli / bluetoothctl
-                                      └── proxy systemd 单元管理
+                                      ├── proxy systemd 单元管理
+                                      └── OTA（ota-status/ota-arm/ota-disarm/ota-reboot）：校验暂存固件 sha256、写 /etc/cca80-ota/pending、解除标记、触发重启
 ```
 
 - **数据目录**：`/var/lib/cca80-panel`（属主 `cca80:cca80`）：
@@ -145,9 +147,14 @@ powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\accept-live
 # 首启向导专项本地 UI 验收（9/9；自动起隔离 panel.exe + fake helper，CCA80_FAKE_WIFI_CONFIGURED=0 模拟首启无 WiFi；真实无头 Chrome 从 /login 提交 → 自动跳 /setup：第 1 步改密/跳过、第 2 步 WiFi 表单/首启 DHCP 提示、390px 无页面溢出、直接刷新仍留在向导；输出 dist/ui-setup-step1.png、ui-setup-step2.png）
 $env:CCA80_BIN = "E:\work\cca80\panel\dist\cca80-panel.exe"
 & "C:\Program Files\nodejs\node.exe" E:\work\cca80\panel\scripts\ui-setup-smoke.mjs
+
+# 固件升级 OTA 专项本地 UI 验收（10/10；隔离 panel.exe + 临时 OTA 目录 + fake helper；真实无头 Chrome：/ota 渲染支持状态/空间/风险提示、非法 .img.gz 上传报错、合法合成 .img.gz 上传后展示暂存 sha 并可点写入、确认弹窗 UPGRADE 门禁/取消不触发 ota-arm、390px 弹窗与页面不溢出、不支持状态警告并禁用上传；输出 dist/ui-ota.png、ui-ota-mobile.png）
+& "C:\Program Files\nodejs\node.exe" E:\work\cca80\panel\scripts\ui-ota-smoke.mjs
 ```
 
 首启向导/通用镜像一轮（2026-12-26 晚）：`go vet ./...` 0 告警；`go test -count=1 ./...` 全包通过（含新增 `TestSetupStatusDispatchAllowed` 回归 helper 白名单）；黑盒集成 `tests/intg-api.test.cjs` **19/19**（setup 首启状态/幂等 complete/已配置 WiFi 不触发向导，以及既有 wifi/蓝牙/代理等）；本地首启向导 UI 专项 `scripts/ui-setup-smoke.mjs` **9/9**（发现并修复两处真实问题：① `helper.go` 外层白名单漏 `setup-status` 导致实机 `/api/setup/status` 必然 502；② Setup 首屏在较慢的 `wifiStatus` 返回后把用户已点的“跳过”重置回第 1 步）；`scripts/ui-smoke.mjs` 已新增 `/setup` 首启 mock 用例（1 条路由渲染 + 1 条向导步骤/390px），但本轮未在开发板重跑（开发板上仍是旧二进制，且 WSL 当前 SSH 密钥被板端拒绝，未部署），历史 42/42 为上一轮结果。新镜像离线校验与 sha256 见 `../Armbian迁移记录.md` §8；未刷机、未真机冷启动/首启向导验证。
+
+固件升级 OTA 一轮（2026-12-26 晚，未部署到开发板、未刷机）：`go vet ./...` 0 告警；`go test -count=1 ./...` 全包通过（新增 `internal/ota/ota_test.go` 与 helper OTA 白名单/参数校验单测）；黑盒集成 `tests/intg-api.test.cjs` **22/22**（含 OTA 未登录 5 端点 401、上传校验/flash 口令与 helper 参数/延迟 `ota-reboot`/disarm/delete、不支持与 armed 拒绝）；本地 OTA UI 专项 `scripts/ui-ota-smoke.mjs` **10/10**（真实无头 Chrome：/ota 渲染、非法与合法 `.img.gz` 上传、暂存 sha 展示、确认弹窗必须输入 `UPGRADE`/取消不 arm、390px 不溢出、不支持状态禁用上传）；首启向导回归 `scripts/ui-setup-smoke.mjs` **9/9**；`scripts/format.test.mjs` 2/2；initramfs `scripts/local-top/cca80-ota` 在 WSL loop 设备模拟 3 场景（正常流式写整盘+新 rootfs 标记+ram 文件截断、gz sha 不符移除 pending 不改盘、无 pending no-op）通过；`panel/scripts/build.ps1` 成功（ARM panel 10,879,136B / helper 3,604,640B / Windows exe 11,466,752B）；新镜像 `build-image.ps1` 成功并在 chroot 校验 `helper ota-status` 为 `supported=true`，离线校验 `/boot/uInitrd` 包含 `scripts/local-top/cca80-ota` 与 `gzip/sha256sum/umount/dd`、initrd 内 gzip/sha256sum 经 qemu 实跑通过、initrd 无 `rm/tr/chmod` 而脚本不依赖它们；镜像内 `/var/lib/cca80-ota` 为 `cca80:cca80 0750`、无 pending；自动生成的 `.img.gz` 745,311,586B（sha256 `e8c76518…`，解压后 sha256 与 `.img` `f8786061…` 一致）；新镜像 sha256 见 `../Armbian迁移记录.md`。**未在真机执行 OTA 升级**（板端仍运行旧镜像/旧面板，单分区无 A/B，需用户刷入新镜像后通过页面实际上传升级验证；断电风险已写入页面与文档）。
 
 ## 部署到 CC-A80
 
@@ -244,6 +251,7 @@ ss -lntp | grep -E ':(80|8080|8090|1883)\b'   # 仅 0.0.0.0:80、127.0.0.1:8090�
 | 项 | 现状 | 说明 |
 |---|---|---|
 | 代理核心 | 已安装并识别，未真机启动代理 | 板端已安装 `sing-box 1.14.11` 与 `Xray 26.12.22`（armv7 静态单文件，位于 `/usr/local/bin/`，版本/哈希见“代理核心”节）；`/api/proxy/overview` 实时探测两者 `installed:true`；当前无订阅/节点/规则，未启动真实代理，避免外部流量泄漏；配置生成由 Go 单测、黑盒集成与临时测试节点验证，helper 启停逻辑经代码审查与 fake-helper 测试 |
+| 固件升级 OTA（`/ota`） | **代码、测试与新镜像构建完成；未真机 OTA、未部署板端** | 后端 `internal/ota` 流式校验（gzip/MBR/p1 起点 8192+类型 0x83/ext4 魔数+卷标 `armbi_root`/解压大小与双 sha256）、helper `ota-status/ota-arm/ota-disarm/ota-reboot`、前端 `/ota` 页面、initramfs 钩子与 `local-top` 脚本已落地；测试：`go test`、`intg 22/22`、`ui-ota-smoke 10/10`、WSL loop 设备模拟 3 场景、新镜像离线校验（uInitrd 含脚本与 gzip/sha256sum 且可运行、helper `ota-status supported=true`）均通过。**未在开发板真实执行 Web 上传→重启→initramfs 写 eMMC→进入新系统全链路**；当前单分区无 A/B 回滚，写入中断电/镜像错误会导致系统不可启动需 FEL 重刷，页面与文档已明确风险；新镜像需先通过烧录或 FEL 冷启动后再做真实 OTA 验证 |
 | 管理 IP 可配置（`mgmt-set`） | **已真机验证（同网段 A/B + 跨网段校验）** | 2026-12-26 真机完成流程 A（`.253 → .252/24 → 确认 → .253/24 → 确认`，客户端 1.5s 断开后 helper 仍完成写 pending、`br0` 仅新地址、relayd `-L` 新 IP active、rules/routes `src` 新 IP）、流程 B（提交 `.252/24` 不确认，systemd timer `AccuracySec=1s` 按 `expires_at` 在 180s 自动回滚恢复 `.253/24`，pending/timer 清空，relayd/panel/iot 全 active）；`overview` 动态 `management_ip/management_cidr/extra_addresses`、`PUT /api/network/mgmt-ip` 非法输入 400、helper 冲突 502、同值幂等 200、额外 `.253` 冲突拒均实测；跨网段 `192.168.10.253/24`、`192.168.11.253/24` 仅单测/校验通过，未做真实跨网段等待回滚（避免失联窗口，按用户允许豁免）；最终已恢复 `192.168.1.253/24` 且无 pending |
 | 真实 WiFi 切换 / 非空额外 IP apply | 未在管理链路真机执行 | 按安全约束仅做临时 root-dir `netplan generate` 校验、参数拒绝与单测/fake-helper 集成测试；真机上已实际触发 `extra-set` 空列表清空 + `rollback` 路径并通过（管理 IP/规则/relayd 保持正常）；非空额外地址和 WiFi 切换需在可接受断网时由用户验证 |
 | 蓝牙控制器 | 当前 `hci0 UP RUNNING` | 2026-12-24 冷启动曾 `DOWN`，2026-12-25 最终复核已恢复可用（`bluetooth.service active`、`hciconfig` UP RUNNING）；面板按真实状态展示。`accept-live.ps1` 已按 `available` 状态自适应（可用时校验幂等电源 200，不可用时校验 409 `bluetooth_unavailable`），当前真机 48/48 通过 |

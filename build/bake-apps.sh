@@ -34,6 +34,8 @@ WIFI_NETPLAN_EXPLICIT="${WIFI_NETPLAN:-}"
 PANEL_DEPLOY="$PROJECT_DIR/panel/deploy"
 IOT_DEPLOY="$PROJECT_DIR/iot-gateway/deploy"
 RELAYD_DIR="$PROJECT_DIR/relayd"
+OTA_HOOK="$PROJECT_DIR/ota/initramfs/hook"
+OTA_SCRIPT="$PROJECT_DIR/ota/initramfs/cca80-ota"
 
 log()  { echo "[bake-apps] $*"; }
 warn() { echo "[bake-apps][WARN] $*" >&2; }
@@ -66,7 +68,8 @@ for f in \
     "$RELAYD_DIR/cca80-relayd-guard.service" "$RELAYD_DIR/cca80-relayd-guard.timer" \
     "$RELAYD_DIR/rollback-relayd.sh" "$RELAYD_DIR/99-cca80-relayd.conf" "$RELAYD_DIR/10-wlan0-promisc.conf" \
     "$RELAYD_DIR/20-br0-cca80.yaml" "$RELAYD_DIR/cca80-wifi-configured.sh" \
-    "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$RELAYD_DIR/cca80-setup-dhcp.service" "$RELAYD_DIR/setup-dnsmasq.conf"; do
+    "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$RELAYD_DIR/cca80-setup-dhcp.service" "$RELAYD_DIR/setup-dnsmasq.conf" \
+    "$OTA_HOOK" "$OTA_SCRIPT"; do
     [ -f "$f" ] || die "缺少部署文件: $f"
 done
 
@@ -153,13 +156,14 @@ fi
 # 3. 目录结构
 # ---------------------------------------------------------------------------
 log "创建应用目录"
-ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /etc/cca80 /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d
+ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /etc/cca80 /etc/cca80-ota /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d \
+    /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/local-top
 ce install -d -m 0750 -o cca80-iot -g cca80-iot /opt/cca80-iot /var/lib/cca80-iot
 ce install -d -m 0755 -o root -g root /etc/cca80-iot
 ce install -d -m 0750 -o cca80 -g cca80 \
     /var/lib/cca80-panel /var/lib/cca80-panel/site /var/lib/cca80-panel/site/files \
     /var/lib/cca80-panel/music /var/lib/cca80-panel/proxy /var/lib/cca80-panel/proxy/configs \
-    /var/lib/cca80-panel/proxy/runtime /var/lib/cca80-panel/backups
+    /var/lib/cca80-panel/proxy/runtime /var/lib/cca80-panel/backups /var/lib/cca80-ota
 
 # ---------------------------------------------------------------------------
 # 4. 安装 fireRouter 面板（panel）
@@ -229,6 +233,73 @@ EOF
 chmod 0644 "$MNT/etc/default/cca80-relayd"
 
 # ---------------------------------------------------------------------------
+# 6.5 安装 OTA（initramfs 写入钩子 + local-top 刷写脚本）并重建 initramfs
+# ---------------------------------------------------------------------------
+log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum）"
+install -m 0755 "$OTA_HOOK" "$MNT/etc/initramfs-tools/hooks/cca80-ota"
+install -m 0755 "$OTA_SCRIPT" "$MNT/etc/initramfs-tools/scripts/local-top/cca80-ota"
+rm -f "$MNT/etc/cca80-ota/initrd-ready"
+if ! ce update-initramfs -u -k all >"$MNT/tmp/cca80-bake-update-initramfs.log" 2>&1; then
+    cat "$MNT/tmp/cca80-bake-update-initramfs.log" >&2 || true
+    rm -f "$MNT/tmp/cca80-bake-update-initramfs.log"
+    die "镜像内 update-initramfs 失败（OTA initramfs 构建失败）"
+fi
+rm -f "$MNT/tmp/cca80-bake-update-initramfs.log"
+[ -e "$MNT/boot/uInitrd" ] || die "update-initramfs 后未找到 /boot/uInitrd"
+if [ -L "$MNT/boot/uInitrd" ]; then
+    uinitrd_target="$(readlink "$MNT/boot/uInitrd")"
+    [ -f "$MNT/boot/$uinitrd_target" ] || die "/boot/uInitrd 指向不存在的文件: $uinitrd_target"
+fi
+# 验证已生成的 uInitrd（64 字节 uImage 头 + gzip cpio）中确实带上了 OTA 脚本和所需工具。
+python3 - "$MNT/boot/uInitrd" <<'PY'
+import gzip, sys
+raw_file = open(sys.argv[1], 'rb').read()
+idx = raw_file.find(b'\x1f\x8b')
+if idx < 0:
+    sys.exit('uInitrd: gzip magic not found')
+raw = gzip.decompress(raw_file[idx:])
+off = 0
+names = set()
+while off + 110 <= len(raw):
+    hdr = raw[off:off + 110]
+    if not hdr.startswith(b'070701'):
+        break
+    try:
+        filesize = int(hdr[54:62], 16)
+        namesize = int(hdr[94:102], 16)
+    except ValueError:
+        sys.exit('uInitrd: malformed cpio header')
+    off += 110
+    name = raw[off:off + namesize - 1].decode('utf-8', 'replace').lstrip('./')
+    off = (off + namesize + 3) & ~3
+    off = (off + filesize + 3) & ~3
+    if name:
+        names.add(name)
+def has_tool(base):
+    for n in names:
+        parts = n.split('/')
+        if parts and parts[-1] == base and len(parts) >= 2 and parts[-2] in ('bin', 'sbin'):
+            return True
+    return False
+missing = []
+if 'scripts/local-top/cca80-ota' not in names:
+    missing.append('scripts/local-top/cca80-ota')
+for tool in ('gzip', 'sha256sum', 'umount', 'dd'):
+    if not has_tool(tool):
+        missing.append(tool)
+if missing:
+    sys.exit('uInitrd missing OTA components: ' + ','.join(sorted(missing)))
+print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd (entries=%d)' % len(names))
+PY
+# 确保脚本可执行（hook 由 initramfs-tools 执行；local-top 由 init 脚本执行）。
+chmod 0755 "$MNT/etc/initramfs-tools/hooks/cca80-ota" "$MNT/etc/initramfs-tools/scripts/local-top/cca80-ota"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$MNT/etc/cca80-ota/initrd-ready"
+chmod 0644 "$MNT/etc/cca80-ota/initrd-ready"
+ota_helper_out="$(ce /usr/local/libexec/cca80-panel-helper ota-status 2>/dev/null || true)"
+printf '%s\n' "$ota_helper_out" | grep -q '"supported":true' || die "镜像内 helper ota-status 未报告 supported=true: $ota_helper_out"
+log "helper ota-status: ${ota_helper_out}"
+
+# ---------------------------------------------------------------------------
 # 7. 启用服务并做镜像内校验
 # ---------------------------------------------------------------------------
 log "启用 cca80-panel / cca80-iot / relayd / cca80-setup-dhcp / cca80-relayd-guard.timer"
@@ -265,6 +336,11 @@ done
 ce test -x /usr/local/sbin/cca80-wifi-configured || die "镜像内缺少 cca80-wifi-configured"
 ce test -x /usr/local/sbin/cca80-setup-dhcp-pre || die "镜像内缺少 cca80-setup-dhcp-pre"
 ce test -f /etc/cca80/setup-dnsmasq.conf || die "镜像内缺少 setup-dnsmasq.conf"
+ce test -f /etc/initramfs-tools/hooks/cca80-ota || die "镜像内缺少 OTA initramfs hook"
+ce test -x /etc/initramfs-tools/scripts/local-top/cca80-ota || die "镜像内缺少 OTA local-top 脚本"
+ce test -f /etc/cca80-ota/initrd-ready || die "镜像内缺少 OTA initrd-ready 标记"
+ota_expect_owner="$(ce id -u cca80):$(ce id -g cca80)"
+[ "$(stat -c '%u:%g %a' "$MNT/var/lib/cca80-ota")" = "$ota_expect_owner 750" ] || die "/var/lib/cca80-ota 属主/权限不正确（需 cca80:cca80 0750，实际 $(stat -c '%u:%g %a' "$MNT/var/lib/cca80-ota")，期望 $ota_expect_owner 750）"
 if [ "$WIFI_PRECONFIGURED" = "1" ]; then
     ce sh /usr/local/sbin/cca80-wifi-configured || die "预置 WiFi netplan 未被识别为已配置"
 else

@@ -205,6 +205,47 @@ function main() {
     case 'net-rollback':
       return emit(0, { ok: true, skipped: true });
 
+    case 'ota-status': {
+      const supported = process.env.CCA80_FAKE_OTA_SUPPORTED !== '0';
+      return emit(0, {
+        ok: true,
+        supported,
+        pending_armed: process.env.CCA80_FAKE_OTA_ARMED === '1',
+        free_bytes: Number(process.env.CCA80_FAKE_OTA_FREE_BYTES || String(5 * 1024 * 1024 * 1024)),
+        disk_bytes: Number(process.env.CCA80_FAKE_OTA_DISK_BYTES || '7818182656'),
+      });
+    }
+
+    case 'ota-arm': {
+      const sha = (opt('--sha256') || '').toLowerCase();
+      const size = Number(opt('--size') || '0');
+      const imgSha = (opt('--img-sha256') || '').toLowerCase();
+      const imgSize = Number(opt('--img-size') || '0');
+      const hex64 = (v) => /^[0-9a-f]{64}$/.test(v);
+      if (!hex64(sha)) {
+        return emit(1, { ok: false, error: { code: 'invalid_argument', message: '--sha256 需为 64 位十六进制字符串' } });
+      }
+      if (!(size > 0) || !hex64(imgSha) || !(imgSize > 0)) {
+        return emit(1, { ok: false, error: { code: 'invalid_argument', message: '--size/--img-sha256/--img-size 参数非法' } });
+      }
+      if (sha === 'f'.repeat(64)) {
+        return emit(1, { ok: false, error: { code: 'ota_pending_exists', message: '已存在待执行的固件写入标记' } });
+      }
+      if (sha === '0'.repeat(64)) {
+        return emit(1, { ok: false, error: { code: 'ota_sha_mismatch', message: '暂存固件 sha256 与声明不一致' } });
+      }
+      return emit(0, {
+        ok: true, sha256: sha, size, img_sha256: imgSha, img_size: imgSize,
+        message: '已写入升级标记；重启后将由 initramfs 校验并写入 eMMC',
+      });
+    }
+
+    case 'ota-disarm':
+      return emit(0, { ok: true, pending_armed: false, message: '已解除固件写入标记' });
+
+    case 'ota-reboot':
+      return emit(0, { ok: true, rebooting: true, message: '系统即将重启' });
+
     case 'proxy-status':
       return emit(0, {
         ok: true,

@@ -7,6 +7,7 @@ import Dashboard from '../views/Dashboard.vue'
 import System from '../views/System.vue'
 import Network from '../views/Network.vue'
 import Setup from '../views/Setup.vue'
+import Ota from '../views/Ota.vue'
 import Bluetooth from '../views/Bluetooth.vue'
 import Nathub from '../views/Nathub.vue'
 import Proxy from '../views/Proxy.vue'
@@ -39,6 +40,7 @@ const routes = [
       { path: '', name: 'dashboard', component: Dashboard, meta: { title: '磁贴桌面' } },
       { path: 'system', name: 'system', component: System, meta: { title: '系统状态' } },
       { path: 'setup', name: 'setup', component: Setup, meta: { title: '初始化向导' } },
+      { path: 'ota', name: 'ota', component: Ota, meta: { title: '固件升级' } },
       { path: 'network', name: 'network', component: Network, meta: { title: '网络与 WiFi' } },
       { path: 'bluetooth', name: 'bluetooth', component: Bluetooth, meta: { title: '蓝牙' } },
       { path: 'nathub', name: 'nathub', component: Nathub, meta: { title: 'NatHub' } },

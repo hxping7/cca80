@@ -102,7 +102,8 @@ fi
 log "preparing directories"
 install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /usr/local/libexec
 install -d -m 0750 -o cca80 -g cca80 "$DATA_DIR" "$DATA_DIR/site" "$DATA_DIR/site/files" "$DATA_DIR/music" \
-  "$DATA_DIR/proxy" "$DATA_DIR/proxy/configs" "$DATA_DIR/proxy/runtime" "$DATA_DIR/backups"
+  "$DATA_DIR/proxy" "$DATA_DIR/proxy/configs" "$DATA_DIR/proxy/runtime" "$DATA_DIR/backups" \
+  /var/lib/cca80-ota
 
 log "backing up existing binaries (if any)"
 [ -f /opt/cca80-panel/cca80-panel ] && cp -a /opt/cca80-panel/cca80-panel "$BACKUP_DIR/cca80-panel" || true
