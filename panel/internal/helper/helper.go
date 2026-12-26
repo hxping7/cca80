@@ -18,7 +18,7 @@ func Run(argv []string) int {
 	cmd := argv[0]
 	args := argv[1:]
 	switch cmd {
-	case "wifi-scan", "wifi-status", "bt-status", "bt-power", "bt-scan",
+	case "wifi-scan", "wifi-status", "setup-status", "bt-status", "bt-power", "bt-scan",
 		"bt-pair", "bt-connect", "bt-disconnect", "bt-remove",
 		"wifi-connect", "extra-set", "mgmt-set", "net-confirm", "net-rollback",
 		"proxy-start", "proxy-stop", "proxy-status", "audio-status":

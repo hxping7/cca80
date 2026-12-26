@@ -112,7 +112,7 @@
             <tbody>
               <tr v-for="n in scanList" :key="n.bssid + n.ssid">
                 <td>{{ n.ssid || '(隐藏网络)' }}</td>
-                <td>{{ n.signal != null ? n.signal + ' dBm' : '—' }}</td>
+                <td>{{ n.signal_dbm != null ? n.signal_dbm + ' dBm' : '—' }}</td>
                 <td>{{ n.channel || '—' }} · {{ n.freq_mhz ? n.freq_mhz + ' MHz' : '—' }}</td>
                 <td>{{ n.security || '开放' }}</td>
                 <td>

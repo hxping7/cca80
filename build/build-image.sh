@@ -3,7 +3,9 @@
 # CC-A80 (Cubieboard4 / 全志 A80) Armbian 功能完整烧录镜像 —— 一键构建脚本
 #
 # 产物: CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img (+ .sha256)
-#       镜像内已预装 firerouter panel、firerouterIoT 网关与 relayd
+#       镜像内已预装 firerouter panel、firerouterIoT 网关与 relayd，默认使用不含
+#       WiFi 凭据的通用首启配置：首次经网口（br0 192.168.1.253）登录面板，
+#       按初始化向导连接 WiFi；也可用 CCA80_WIFI_SSID/PASSWORD 或 WIFI_NETPLAN 预置。
 # 流程:
 #   1) 确保 Armbian build 框架 / cubieboard4 legacy 目标 / 内核源码树就绪
 #      (基线 minimal.img 不存在或指定 --rebuild-base 时自动调用 ./compile.sh)
@@ -43,7 +45,7 @@ WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
 WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
 MNT="${MNT:-/mnt/cca80-build-root}"
 
-PACKAGES=(bluez vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace)
+PACKAGES=(bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace)
 DTS_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dts"
 DTB_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dtb"
 DTB_NAME="sun9i-a80-cubieboard4.dtb"
@@ -75,6 +77,8 @@ usage() {
   --work-img <file>   中间工作镜像（默认 $HOME/.cache/cca80/final/cca80-build.img，不会动已验收的 cca80-work.img）
   -h, --help          显示帮助
 环境变量: ARMBIAN_DIR / WORKTREE / PATCH_FILE / WORK_DIR / OUT_DIR / CCA80_BUILD_CACHE
+          WIFI_NETPLAN（可选，指定预置 WiFi 的完整 netplan 文件）
+          CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD（可选，预置 WiFi；不设则生成通用首启镜像）
 EOF
 }
 

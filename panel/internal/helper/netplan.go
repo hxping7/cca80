@@ -24,87 +24,7 @@ func containsControlChar(s string) bool {
 
 func netplanIndent(n int) string { return strings.Repeat(" ", n) }
 
-// RenderNetplan 读取原始 netplan 文本，仅替换 wifis.wlan0.access-points 块，
-// 其余内容（含注释、缩进、dhcp4/routes/nameservers/bridge 配置）逐字节保留。
-// ssid/password 含控制字符或换行时返回错误。
-func RenderNetplan(original, ssid, password string, hidden bool) (string, error) {
-	if ssid == "" || containsControlChar(ssid) {
-		return "", fmt.Errorf("SSID 非法（含控制字符或换行）")
-	}
-	if containsControlChar(password) {
-		return "", fmt.Errorf("密码非法（含控制字符或换行）")
-	}
-	lines := strings.SplitAfter(original, "\n")
-
-	wifisIdx := -1
-	wifisIndent := -1
-	for i, l := range lines {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == "wifis:" {
-			wifisIdx = i
-			wifisIndent = len(l) - len(strings.TrimLeft(l, " "))
-			break
-		}
-	}
-	if wifisIdx < 0 {
-		return "", fmt.Errorf("netplan: 未找到 wifis 块")
-	}
-
-	wlanIdx := -1
-	wlanIndent := -1
-	for i := wifisIdx + 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			continue
-		}
-		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
-		if ind <= wifisIndent {
-			break
-		}
-		if trimmed == "wlan0:" {
-			wlanIdx = i
-			wlanIndent = ind
-			break
-		}
-	}
-	if wlanIdx < 0 {
-		return "", fmt.Errorf("netplan: 未找到 wlan0 块")
-	}
-
-	apIdx := -1
-	apIndent := -1
-	for i := wlanIdx + 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			continue
-		}
-		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
-		if ind <= wlanIndent {
-			break
-		}
-		if strings.HasPrefix(trimmed, "access-points:") {
-			apIdx = i
-			apIndent = ind
-			break
-		}
-	}
-	if apIdx < 0 {
-		return "", fmt.Errorf("netplan: 未找到 access-points 块")
-	}
-
-	endIdx := len(lines)
-	for i := apIdx + 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			continue
-		}
-		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
-		if ind <= apIndent {
-			endIdx = i
-			break
-		}
-	}
-
+func renderAccessPointBlock(apIndent int, ssid, password string, hidden bool) string {
 	var b strings.Builder
 	b.WriteString(netplanIndent(apIndent) + "access-points:\n")
 	b.WriteString(netplanIndent(apIndent+2) + escapeYAMLString(ssid) + ":\n")
@@ -116,9 +36,218 @@ func RenderNetplan(original, ssid, password string, hidden bool) (string, error)
 			b.WriteString(netplanIndent(apIndent+4) + "hidden: true\n")
 		}
 	}
+	return b.String()
+}
 
-	out := append(append(lines[:apIdx], b.String()), lines[endIdx:]...)
+// generatedWifisBlock 为通用首启 netplan（无 wifis 块）生成完整的 wifis.wlan0 配置：
+// DHCP + 默认路由 + DNS + access-points，与 relayd 的 192.168.1.0/24 上游拓扑一致。
+func generatedWifisBlock(netIndent int, ssid, password string, hidden bool) string {
+	top := netIndent + 2
+	w := top + 2
+	p := w + 2
+	var b strings.Builder
+	b.WriteString(netplanIndent(top) + "wifis:\n")
+	b.WriteString(netplanIndent(w) + "wlan0:\n")
+	b.WriteString(netplanIndent(p) + "dhcp4: true\n")
+	b.WriteString(netplanIndent(p) + "dhcp6: no\n")
+	b.WriteString(netplanIndent(p) + "optional: true\n")
+	b.WriteString(netplanIndent(p) + "regulatory-domain: CN\n")
+	b.WriteString(renderAccessPointBlock(p, ssid, password, hidden))
+	b.WriteString(netplanIndent(p) + "routes:\n")
+	b.WriteString(netplanIndent(p+2) + "- to: default\n")
+	b.WriteString(netplanIndent(p+4) + "via: 192.168.1.254\n")
+	b.WriteString(netplanIndent(p+4) + "metric: 600\n")
+	b.WriteString(netplanIndent(p) + "nameservers:\n")
+	b.WriteString(netplanIndent(p+2) + "addresses: [223.5.5.5, 114.114.114.114]\n")
+	return b.String()
+}
+
+// RenderNetplan 读取原始 netplan 文本并写入 wifis.wlan0.access-points：
+//   - 已有 wifis.wlan0.access-points 块（预置 WiFi 的镜像/开发板）时仅替换该块，
+//     其余内容（含注释、缩进、dhcp4/routes/nameservers/bridge 配置）逐字节保留；
+//   - 通用首启 netplan 没有 wifis 块（或只有 wifis: {}）时，在 network 块内生成完整
+//     的 wifis.wlan0（DHCP/默认路由/DNS/access-points），供首次向导配置 WiFi。
+//
+// ssid/password 含控制字符或换行时返回错误。
+func RenderNetplan(original, ssid, password string, hidden bool) (string, error) {
+	if ssid == "" || containsControlChar(ssid) {
+		return "", fmt.Errorf("SSID 非法（含控制字符或换行）")
+	}
+	if containsControlChar(password) {
+		return "", fmt.Errorf("密码非法（含控制字符或换行）")
+	}
+	lines := strings.SplitAfter(original, "\n")
+
+	networkIdx := -1
+	networkIndent := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "network:" {
+			networkIdx = i
+			networkIndent = len(l) - len(strings.TrimLeft(l, " "))
+			break
+		}
+	}
+	if networkIdx < 0 {
+		return "", fmt.Errorf("netplan: 未找到 network 块")
+	}
+
+	wifisIdx := -1
+	wifisIndent := -1
+	wifisInline := ""
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "wifis:" || strings.HasPrefix(trimmed, "wifis:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "wifis:"))
+			// 忽略注释掉的 wifis 行
+			if !strings.HasPrefix(trimmed, "#") && (rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, "{")) {
+				wifisIdx = i
+				wifisIndent = len(l) - len(strings.TrimLeft(l, " "))
+				if rest != "" && !strings.HasPrefix(rest, "#") {
+					wifisInline = rest
+				}
+				break
+			}
+		}
+	}
+
+	// 已有完整 wifis.wlan0.access-points：沿用“只替换 access-points 块”的最小改动路径。
+	if wifisIdx >= 0 && wifisInline == "" {
+		wlanIdx := -1
+		wlanIndent := -1
+		for i := wifisIdx + 1; i < len(lines); i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" {
+				continue
+			}
+			ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+			if ind <= wifisIndent {
+				break
+			}
+			if trimmed == "wlan0:" {
+				wlanIdx = i
+				wlanIndent = ind
+				break
+			}
+		}
+		if wlanIdx >= 0 {
+			apIdx := -1
+			apIndent := -1
+			for i := wlanIdx + 1; i < len(lines); i++ {
+				trimmed := strings.TrimSpace(lines[i])
+				if trimmed == "" {
+					continue
+				}
+				ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+				if ind <= wlanIndent {
+					break
+				}
+				if strings.HasPrefix(trimmed, "access-points:") {
+					apIdx = i
+					apIndent = ind
+					break
+				}
+			}
+			if apIdx >= 0 {
+				endIdx := len(lines)
+				for i := apIdx + 1; i < len(lines); i++ {
+					trimmed := strings.TrimSpace(lines[i])
+					if trimmed == "" {
+						continue
+					}
+					ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+					if ind <= apIndent {
+						endIdx = i
+						break
+					}
+				}
+				out := append(append(lines[:apIdx], renderAccessPointBlock(apIndent, ssid, password, hidden)), lines[endIdx:]...)
+				return strings.Join(out, ""), nil
+			}
+		}
+	}
+
+	// 通用首启 netplan：生成完整 wifis 块。
+	gen := generatedWifisBlock(networkIndent, ssid, password, hidden)
+	if wifisIdx >= 0 {
+		endIdx := len(lines)
+		for i := wifisIdx + 1; i < len(lines); i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" {
+				continue
+			}
+			ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+			if ind <= wifisIndent {
+				endIdx = i
+				break
+			}
+		}
+		out := append(append(lines[:wifisIdx], gen), lines[endIdx:]...)
+		return strings.Join(out, ""), nil
+	}
+
+	// 没有 wifis 块：插入到 network 块末尾。
+	endIdx := len(lines)
+	for i := networkIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+		if ind <= networkIndent {
+			endIdx = i
+			break
+		}
+	}
+	if endIdx > 0 && !strings.HasSuffix(lines[endIdx-1], "\n") {
+		lines[endIdx-1] += "\n"
+	}
+	out := append(append(lines[:endIdx], gen), lines[endIdx:]...)
 	return strings.Join(out, ""), nil
+}
+
+// NetplanWiFiConfigured 判断 netplan 文本中是否配置了真实 WiFi access-points
+// （空/{}、占位符 YOUR_WIFI_*、或没有 access-points 时均返回 false）。
+func NetplanWiFiConfigured(original string) bool {
+	lines := strings.Split(original, "\n")
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if !strings.HasPrefix(trimmed, "access-points:") || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		apIndent := len(l) - len(strings.TrimLeft(l, " "))
+		inline := strings.TrimSpace(strings.TrimPrefix(trimmed, "access-points:"))
+		if idx := strings.Index(inline, "#"); idx >= 0 {
+			inline = strings.TrimSpace(inline[:idx])
+		}
+		if inline == "{}" || inline == "" {
+			// 单行空 map 或块形式，继续看子行
+		} else if strings.Contains(inline, "YOUR_WIFI_") {
+			continue
+		} else {
+			return !strings.Contains(inline, "YOUR_WIFI_")
+		}
+		for j := i + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			ind := len(lines[j]) - len(strings.TrimLeft(lines[j], " "))
+			if ind <= apIndent {
+				break
+			}
+			if t == "{}" {
+				break
+			}
+			if strings.Contains(t, "YOUR_WIFI_") {
+				break
+			}
+			if idx := strings.Index(t, ":"); idx > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // ValidateExtraCIDR 校验单个额外地址：IPv4、前缀 1–32、非网络/广播地址。

@@ -97,6 +97,18 @@ function main() {
         },
       });
 
+    case 'setup-status':
+      return emit(0, {
+        ok: true,
+        wifi_configured: process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0',
+        wifi_connected: process.env.CCA80_FAKE_WIFI_CONNECTED !== '0',
+        ssid: process.env.CCA80_FAKE_WIFI_CONFIGURED === '0' ? '' : 'PHICOMM_9F',
+        management_cidr: '192.168.1.253/24',
+        management_ip: '192.168.1.253',
+        setup_dhcp_active: process.env.CCA80_FAKE_WIFI_CONFIGURED === '0',
+        relayd_active: process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0',
+      });
+
     case 'bt-status':
       return emit(0, { ok: true, status: btStatus() });
 

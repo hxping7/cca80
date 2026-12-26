@@ -17,6 +17,10 @@ func (a *App) registerRoutes() {
 	// 系统
 	m.HandleFunc("GET /api/system/status", a.handleSystemStatus)
 
+	// 首启初始化向导
+	m.HandleFunc("GET /api/setup/status", a.handleSetupStatus)
+	m.HandleFunc("POST /api/setup/complete", a.handleSetupComplete)
+
 	// 网络 / WiFi
 	m.HandleFunc("GET /api/network/overview", a.handleNetOverview)
 	m.HandleFunc("GET /api/network/wifi/status", a.handleWifiStatus)

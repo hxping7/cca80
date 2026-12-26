@@ -27,6 +27,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login } from '../state/auth.js'
+import { setupApi } from '../api.js'
 import { errToast } from '../utils/toast.js'
 
 const route = useRoute()
@@ -58,7 +59,16 @@ async function submit() {
   error.value = ''
   try {
     await login(username.value.trim(), password.value)
-    const redirect = safeRedirect(typeof route.query.redirect === 'string' ? route.query.redirect : '/')
+    let redirect = safeRedirect(typeof route.query.redirect === 'string' ? route.query.redirect : '/')
+    // 通用首启镜像尚未配置 WiFi 时，首次登录默认落到初始化向导。
+    if (redirect === '/') {
+      try {
+        const st = await setupApi.status()
+        if (st && st.setup_required) redirect = '/setup'
+      } catch (e) {
+        // 状态接口异常不阻塞登录，用户仍可进入面板手动打开初始化向导
+      }
+    }
     // 面板内所有站内页面（含 /iot/*）统一走 Vue Router，不再整页跳转独立 IoT 页面。
     router.push(redirect || '/')
   } catch (e) {

@@ -79,6 +79,12 @@ export const systemApi = {
   status: () => request('GET', '/api/system/status')
 }
 
+// 首启初始化向导
+export const setupApi = {
+  status: () => request('GET', '/api/setup/status'),
+  complete: () => request('POST', '/api/setup/complete', {})
+}
+
 // 网络
 export const networkApi = {
   overview: () => request('GET', '/api/network/overview'),

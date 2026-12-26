@@ -59,6 +59,7 @@ const ws = new WebSocket(wsUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
 let seq = 0; const pending = new Map(); const errors = []; const expectedAuthProbes = []; const expectedLegacyProbes = []; const netLog = []; const netReq = new Map();
 let btMockDevices = null;
+let setupMock = null;
 ws.onmessage = (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result); return; }
@@ -66,6 +67,12 @@ ws.onmessage = (ev) => {
     const url = msg.params.request?.url || '';
     if (btMockDevices && /\/api\/bluetooth\/devices(?:\?|$)/.test(url)) {
       const body = Buffer.from(JSON.stringify({ devices: btMockDevices }), 'utf8').toString('base64');
+      void send('Fetch.fulfillRequest', {
+        requestId: msg.params.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'application/json; charset=utf-8' }], body
+      }).catch(() => {});
+    } else if (setupMock && /\/api\/setup\/status(?:\?|$)/.test(url)) {
+      const body = Buffer.from(JSON.stringify(setupMock), 'utf8').toString('base64');
       void send('Fetch.fulfillRequest', {
         requestId: msg.params.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'application/json; charset=utf-8' }], body
@@ -230,6 +237,7 @@ let bluetoothMobileUi = null;
 for (const [path, expect, pageTitle] of [
   ['/', ['firerouter', 'Armbian 设备管理控制台', 'firerouter 设备总览', '系统', '网络', '蓝牙', 'NatHub', '代理', '个人站点', '音乐', NEW_BRAND], '磁贴桌面'],
   ['/system', ['系统状态', '内存', '服务'], '系统状态'],
+  ['/setup', ['初始化向导', '管理员密码', '连接 WiFi', '完成', 'WiFi 状态（wlan0）', '当前 SSID', '连接并验证 WiFi', '扫描周边 WiFi'], '初始化向导'],
   ['/network', ['WiFi', '管理 IP（br0 主地址）', '192.168.1.253/24', '保存管理 IP（待确认）', 'br0 额外静态 IP', '不能与当前管理 IP', '最多 4 个'], '网络与 WiFi'],
   ['/bluetooth', ['蓝牙', '控制器状态', '配对 / 连接 / 断开 / 移除配对', '自动信任', 'bluetoothctl', '交互配对', '操作'], '蓝牙'],
   ['/nathub', ['NatHub'], 'NatHub'],
@@ -271,6 +279,83 @@ for (const [path, expect, pageTitle] of [
   if (docTitle !== `firerouter · ${pageTitle}`) missing.push(`title=${docTitle}`);
   if (text.includes(OLD_BRAND)) missing.push('oldBrand in body');
   results.push({ path, ok: missing.length === 0, missing, textLen: text.length, sample: `title="${docTitle}" ` + text.replace(/\s+/g, ' ').slice(0, 140) });
+  if (path === '/setup') {
+    // 用 CDP Fetch 仅拦截 GET /api/setup/status，模拟首启无 WiFi 配置，验证向导第 1 步与第 2 步渲染及 390px 无溢出；不执行真实 WiFi 连接。
+    setupMock = {
+      ok: true, helper_available: true, wifi_configured: false, wifi_connected: false,
+      setup_required: true, setup_completed: false, setup_dhcp_active: true, relayd_active: false,
+      ssid: '', wifi_ip: '', management_ip: '192.168.1.253', management_cidr: '192.168.1.253/24'
+    };
+    let setupUi = null;
+    try {
+      await send('Fetch.enable', { patterns: [{ urlPattern: '*://*/api/setup/status*', requestStage: 'Request' }] });
+      await send('Page.navigate', { url: base + '/setup' });
+      await waitFor(`(() => !!document.querySelector('[data-setup-step="password"]'))()`, 9000);
+      await sleep(250);
+      const step1 = await evalJs(`(() => {
+        const txt = document.body ? document.body.innerText : '';
+        const btn = document.querySelector('[data-setup-pwd-skip]');
+        return {
+          hasStep1: !!document.querySelector('[data-setup-step="password"]'),
+          skipBtn: !!btn && btn.innerText.includes('跳过'),
+          defaultHint: txt.includes('cca80-admin'),
+          guide: txt.includes('首次使用只需三步'),
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1
+        };
+      })()`);
+      await evalJs(`document.querySelector('[data-setup-pwd-skip]')?.click()`);
+      await sleep(350);
+      const step2 = await evalJs(`(() => {
+        const txt = document.body ? document.body.innerText : '';
+        const connect = document.querySelector('[data-setup-connect]');
+        const scan = document.querySelector('[data-setup-scan]');
+        return {
+          hasWifi: !!document.querySelector('[data-setup-step="wifi"]'),
+          connectBtn: !!connect && connect.innerText.includes('连接并验证 WiFi'),
+          scanBtn: !!scan,
+          setupDhcp: txt.includes('首启向导模式') && txt.includes('192.168.1.200-240'),
+          dhcpBadge: Array.from(document.querySelectorAll('.badge')).some((b) => (b.innerText || '').replace(/\s+/g, '').includes('运行中（192.168.1.200-240）')),
+          step2Active: !!document.querySelector('[data-setup-step-tab="2"].active'),
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          vw: window.innerWidth, sw: document.documentElement.scrollWidth
+        };
+      })()`);
+      await shot('ui-setup.png');
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await sleep(350);
+      const mobile = await evalJs(`(() => ({
+        vw: window.innerWidth, sw: document.documentElement.scrollWidth,
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        hasWifi: !!document.querySelector('[data-setup-step="wifi"]')
+      }))()`);
+      setupUi = { step1, step2, mobile };
+      const ok = step1.hasStep1 && step1.skipBtn && step1.defaultHint && step1.guide && !step1.overflow
+        && step2.hasWifi && step2.connectBtn && step2.scanBtn && step2.setupDhcp && step2.dhcpBadge && step2.step2Active && !step2.overflow
+        && mobile.hasWifi && !mobile.overflow;
+      const missing = [];
+      if (!step1.hasStep1) missing.push('step1 missing');
+      if (!step1.skipBtn) missing.push('skip btn');
+      if (!step1.defaultHint) missing.push('default password hint');
+      if (!step1.guide) missing.push('guide intro');
+      if (step1.overflow) missing.push('step1 overflow');
+      if (!step2.hasWifi) missing.push('wifi step missing');
+      if (!step2.connectBtn) missing.push('connect btn');
+      if (!step2.scanBtn) missing.push('scan btn');
+      if (!step2.setupDhcp || !step2.dhcpBadge) missing.push('setup dhcp hint/badge');
+      if (!step2.step2Active) missing.push('step2 not active');
+      if (step2.overflow) missing.push(`step2 overflow ${step2.vw}/${step2.sw}`);
+      if (!mobile.hasWifi || mobile.overflow) missing.push(`mobile ${JSON.stringify(mobile)}`);
+      results.push({
+        path: '/setup 首启向导（mock setup-status 无 WiFi：第 1 步改密可跳过 → 第 2 步 WiFi 扫描/连接表单/首启 DHCP 提示；桌面与 390px 不溢出）',
+        ok, missing, textLen: 2,
+        sample: `step1=${JSON.stringify(step1)} step2=${JSON.stringify(step2)} mobile=${JSON.stringify(mobile)}`
+      });
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await send('Fetch.disable').catch(() => {});
+      setupMock = null;
+    }
+  }
   if (path === '/network') {
     networkUi = await evalJs(`(() => {
       const txt = document.body ? document.body.innerText : '';

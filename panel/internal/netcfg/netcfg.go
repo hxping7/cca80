@@ -247,6 +247,15 @@ func (s *Service) WifiStatus(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+// SetupStatus 调用 helper 查询首启初始化状态（WiFi 是否已配置/连接、setup DHCP、relayd 等）。
+func (s *Service) SetupStatus(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	if err := s.helper.Call(ctx, &out, "setup-status"); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WifiScan 调用 helper 扫描周边 WiFi。
 func (s *Service) WifiScan(ctx context.Context) ([]map[string]any, error) {
 	var out struct {

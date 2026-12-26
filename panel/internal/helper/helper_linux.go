@@ -25,6 +25,7 @@ const (
 	extraConf        = "/etc/systemd/network/10-netplan-br0.network.d/20-panel-extra.conf"
 	mgmtLabelConf    = "/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
 	relaydEnvFile    = "/etc/default/cca80-relayd"
+	setupDhcpUnit    = "cca80-setup-dhcp.service"
 	rollbackSecs     = 120
 	mgmtRollbackSecs = 180
 )
@@ -43,6 +44,8 @@ func runLinux(cmd string, args []string) int {
 		return cmdWifiScan()
 	case "wifi-status":
 		return cmdWifiStatus()
+	case "setup-status":
+		return cmdSetupStatus()
 	case "bt-status":
 		return cmdBTStatus()
 	case "bt-power":
@@ -82,6 +85,8 @@ func runLinux(cmd string, args []string) int {
 // --- WiFi 扫描 / 状态 ---
 
 func cmdWifiScan() int {
+	// 首启通用镜像尚未配置 wlan0，接口可能处于 DOWN，先置 UP 再扫描。
+	_, _ = runCmd("ip", "link", "set", "wlan0", "up")
 	// 先触发一次扫描；EBUSY 时再 dump 缓存
 	_, _ = runCmd("iw", "dev", "wlan0", "scan", "trigger")
 	time.Sleep(3 * time.Second)
@@ -182,7 +187,7 @@ func parseIwScan(out string) []map[string]any {
 	return filtered
 }
 
-func cmdWifiStatus() int {
+func collectWifiStatus() map[string]any {
 	status := map[string]any{"interface": "wlan0", "connected": false}
 	link, err := runCmd("iw", "dev", "wlan0", "link")
 	if err == nil && !strings.Contains(link, "Not connected") {
@@ -245,7 +250,47 @@ func cmdWifiStatus() int {
 			status["dns"] = dns
 		}
 	}
-	writeOK(map[string]any{"status": status})
+	return status
+}
+
+func cmdWifiStatus() int {
+	writeOK(map[string]any{"status": collectWifiStatus()})
+	return 0
+}
+
+// netplanWiFiConfigured 读取当前 netplan 判断是否已配置真实 WiFi SSID。
+func netplanWiFiConfigured() bool {
+	raw, err := os.ReadFile(filepath.Join(netplanDir, netplanFile))
+	if err != nil {
+		return false
+	}
+	return NetplanWiFiConfigured(string(raw))
+}
+
+func unitActive(unit string) bool {
+	out, err := runCmd("systemctl", "is-active", unit)
+	return err == nil && strings.TrimSpace(out) == "active"
+}
+
+// cmdSetupStatus 供面板初始化向导判断首启状态与网络就绪情况。
+func cmdSetupStatus() int {
+	ws := collectWifiStatus()
+	cidr, ip, _ := readMgmtInfo()
+	out := map[string]any{
+		"wifi_configured":   netplanWiFiConfigured(),
+		"wifi_connected":    ws["connected"],
+		"management_cidr":   cidr,
+		"management_ip":     ip,
+		"setup_dhcp_active": unitActive(setupDhcpUnit),
+		"relayd_active":     unitActive("relayd.service"),
+	}
+	if ssid, ok := ws["ssid"]; ok {
+		out["ssid"] = ssid
+	}
+	if wifiIP, ok := ws["ip"]; ok {
+		out["wifi_ip"] = wifiIP
+	}
+	writeOK(out)
 	return 0
 }
 
@@ -608,7 +653,6 @@ func cmdWifiConnect(args []string) int {
 	}
 	_ = os.WriteFile(filepath.Join(tmpNetplan, netplanFile), []byte(candidate), 0o600)
 	if _, err := runCmd("netplan", "generate", "--root-dir", tmpRoot); err != nil {
-		restoreBackup("wifi", backupDir)
 		return writeErr("netplan_invalid", "候选配置校验失败: "+err.Error())
 	}
 
@@ -621,11 +665,19 @@ func cmdWifiConnect(args []string) int {
 		restoreBackup("wifi", backupDir)
 		return writeErr("rollback_timer_failed", err.Error())
 	}
+	// 首启向导模式下 cca80-setup-dhcp.service 正在 br0 上提供临时 DHCP；
+	// 应用 WiFi 配置前先停掉，避免与上游路由器 DHCP 冲突；若后续回滚到空配置，
+	// restoreBackup 会重新启动它。
+	stopSetupDhcp()
 	if _, err := runCmd("netplan", "apply"); err != nil {
 		restoreBackup("wifi", backupDir)
 		stopTimer(pendingID)
 		return writeErr("netplan_apply_failed", err.Error())
 	}
+	// 未配置 WiFi 时 relayd.service 会被 ExecCondition 跳过；显式 reset-failed 并
+	// 非阻塞重启，waitForWifiConnect 轮询等待 relayd 规则与 wlan0 就绪。
+	_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
+	_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
 	if !waitForWifiConnect(string(ssid)) {
 		restoreBackup("wifi", backupDir)
 		stopTimer(pendingID)
@@ -639,24 +691,41 @@ func cmdWifiConnect(args []string) int {
 }
 
 func waitForWifiConnect(ssid string) bool {
-	for i := 0; i < 20; i++ {
-		time.Sleep(500 * time.Millisecond)
+	// 最多等待约 30s：涵盖 wlan0 关联、DHCP、relayd ExecStartPre（等待 wlan0 IPv4）
+	// 与策略规则/路由建立。处于 activating 的 relayd 不重启，避免打断 precheck。
+	for i := 0; i < 60; i++ {
+		if i > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
 		link, err := runCmd("iw", "dev", "wlan0", "link")
 		linked := err == nil && !strings.Contains(link, "Not connected") &&
 			strings.Contains(link, "SSID: "+ssid)
+		if !linked {
+			continue
+		}
 		addrOK, rulesOK, relaydOK := checkMgmt()
-		if linked && addrOK && relaydOK {
-			if !rulesOK {
-				_, _ = runCmd("systemctl", "restart", "relayd.service")
-				time.Sleep(500 * time.Millisecond)
-				_, rulesOK, relaydOK = checkMgmt()
-			}
-			if addrOK && rulesOK && relaydOK {
-				return true
-			}
+		if addrOK && rulesOK && relaydOK {
+			return true
+		}
+		act, _ := runCmd("systemctl", "is-active", "relayd.service")
+		state := strings.TrimSpace(act)
+		if !relaydOK && state != "activating" && i%4 == 2 {
+			_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
+			_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
+		} else if relaydOK && !rulesOK && i%4 == 3 {
+			_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
 		}
 	}
 	return false
+}
+
+func stopSetupDhcp() {
+	_, _ = runCmd("systemctl", "stop", setupDhcpUnit)
+}
+
+func restartSetupDhcp() {
+	_, _ = runCmd("systemctl", "reset-failed", setupDhcpUnit)
+	_, _ = runCmd("systemctl", "restart", setupDhcpUnit)
 }
 
 func cmdExtraSet(args []string) int {
@@ -666,6 +735,9 @@ func cmdExtraSet(args []string) int {
 	}
 	if p := readPending(); p != nil {
 		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
+	}
+	if !netplanWiFiConfigured() {
+		return writeErr("wifi_not_configured", "WiFi 尚未配置，请先完成 WiFi 配置后再设置额外地址")
 	}
 	_, curMgmtIP, err := readMgmtInfo()
 	if err != nil {
@@ -774,6 +846,9 @@ func cmdMgmtSet(args []string) int {
 		writeOK(map[string]any{"ok": true, "unchanged": true, "target": cidr,
 			"message": "管理 IP 未变化（" + cidr + "）"})
 		return 0
+	}
+	if !netplanWiFiConfigured() {
+		return writeErr("wifi_not_configured", "WiFi 尚未配置，请先完成 WiFi 配置后再修改管理 IP")
 	}
 	extras := existingExtras
 
@@ -1206,6 +1281,16 @@ func restoreBackup(action, backupDir string) {
 			_ = os.WriteFile(filepath.Join(netplanDir, e.Name()), data, 0o600)
 		}
 		_, _ = runCmd("netplan", "apply")
+		if netplanWiFiConfigured() {
+			stopSetupDhcp()
+			_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
+			_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
+		} else {
+			// 恢复到尚未配置 WiFi 的首启状态：停 relayd，恢复网口 setup DHCP。
+			_, _ = runCmd("systemctl", "stop", "relayd.service")
+			restartSetupDhcp()
+		}
+		return
 	case "extra":
 		restored := false
 		for _, e := range entries {

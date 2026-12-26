@@ -1,0 +1,31 @@
+# CC-A80 通用首启 netplan（不含任何 WiFi 凭据，可安全进入公开仓库）
+#
+# 首次启动时 wlan0 未配置：eth0 + ccadummy0 组成 br0，管理 IP 固定为
+# 192.168.1.253/24（由 10-mgmt-label.conf 添加）。cca80-setup-dhcp.service 会在
+# WiFi 未配置时给网口电脑分配 192.168.1.200-240 的临时地址，打开
+# http://192.168.1.253/ 登录后按初始化向导配置 WiFi。
+#
+# 向导通过 panel helper（wifi-connect）在应用时自动追加 wifis.wlan0
+# （DHCP、默认路由、DNS、access-points），之后 relayd 与网口业务转发恢复正常。
+# 如需构建预置 WiFi 的镜像，可在构建时设置 CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD
+# 或显式指定 WIFI_NETPLAN。
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: no
+      dhcp6: no
+      optional: true
+  dummy-devices:
+    ccadummy0:
+      dhcp4: no
+      dhcp6: no
+  bridges:
+    br0:
+      interfaces:
+        - eth0
+        - ccadummy0
+      macaddress: "04:e6:76:32:f7:75"
+      dhcp4: no
+      dhcp6: no

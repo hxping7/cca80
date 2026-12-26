@@ -161,7 +161,11 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 
 路径约定：脚本根据自身位置定位项目目录，输出默认写到 `<项目目录>/armbian/`；Armbian 框架、内核源码树和中间镜像默认放在 WSL 原生缓存目录 `$HOME/.cache/cca80/`（可通过 `CCA80_BUILD_CACHE`、`ARMBIAN_DIR`、`WORK_DIR`、`OUT_DIR` 覆盖），不再写死 `/home/hxp/...`。
 
-应用预装（`build/bake-apps.sh`，由 `build-image.sh` 自动调用）：镜像内预装并 enable `cca80-panel`、`cca80-iot`（firerouterIoT）与 `relayd`，写入用户/组、sudoers、SSO 密钥、systemd 单元、`/etc/default/cca80-relayd`、管理 IP 标签及 relayd netplan（替换基线镜像原来的 `20-wifi-cca80.yaml` / `10-dhcp-all-interfaces.yaml`）。WiFi 配置默认读取本机 `relayd/20-relayd-cca80.yaml`（已被 `.gitignore` 排除，不随仓库发布）；若该文件不存在，可设置 `CCA80_WIFI_SSID` 和 `CCA80_WIFI_PASSWORD` 让脚本从 `.example` 模板生成。首次启动时面板 `admin / cca80-admin` 可用；IoT 网关通过面板 `/iot/` 单登录访问，不再单独设置默认管理密码（如需直连密码，首次启动后见 `/var/lib/cca80-iot/initial-admin-password.txt`）。
+应用预装（`build/bake-apps.sh`，由 `build-image.sh` 自动调用）：镜像内预装并 enable `cca80-panel`、`cca80-iot`（firerouterIoT）与 `relayd`，写入用户/组、sudoers、SSO 密钥、systemd 单元、`/etc/default/cca80-relayd`、管理 IP 标签及 netplan（替换基线镜像原来的 `20-wifi-cca80.yaml` / `10-dhcp-all-interfaces.yaml`）。
+
+**通用首启（推荐，不依赖任何构建者的真实 WiFi 凭据）**：默认安装公开模板 `relayd/20-br0-cca80.yaml`（无 `wifis` 块，`br0 = eth0 + ccadummy0`，管理 IP `192.168.1.253/24`），并安装/enable `cca80-setup-dhcp.service`（首启无 WiFi 时在 eth0/br0 上给下游电脑分 `192.168.1.200-240/24` 临时 DHCP，`relayd.service` 由 `ExecCondition=/usr/local/sbin/cca80-wifi-configured` 跳过启动、不循环重启）。首次启动流程：电脑接网口拿到临时地址 → 浏览器打开 `http://192.168.1.253/` → `admin / cca80-admin` 登录 → 自动进入 `/setup` 初始化向导（可改管理员密码 → 扫描并连接 WiFi 并做 120s 确认 → 核对状态完成）；连接成功后 helper 停用 setup DHCP、应用 netplan 并启动 relayd。已配置 WiFi 的旧板/预置 WiFi 镜像启动后直接正常工作，不触发向导。
+
+如需预置默认 WiFi（可选，适合自用批量镜像）：显式设置 `WIFI_NETPLAN=<带真实 SSID 的完整 yaml>`，或同时设置 `CCA80_WIFI_SSID` 和 `CCA80_WIFI_PASSWORD`（只设其一会报错，占位符会拒绝）。公开仓库只含 `.example`/通用模板，真实 WiFi 配置（`relayd/20-relayd-cca80.yaml`、`relayd/20-br0-cca80.yaml` 若含凭据的本地版）已被 `.gitignore` 排除，不会随仓库发布。首次启动时面板 `admin / cca80-admin` 可用；IoT 网关通过面板 `/iot/` 单登录访问，不再单独设置默认管理密码（如需直连密码，首次启动后见 `/var/lib/cca80-iot/initial-admin-password.txt`）。
 
 **流程（默认走已有基线 + 内核源码树，约 3 分钟）**
 
@@ -175,9 +179,9 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
    → 36642 B，md5 `1ac821e4b672ada7a97bf71bed18e961`。
 5. 复制基线 → `truncate -s 2G` → `parted resizepart` → loop 挂载 → `resize2fs` 扩到 523008 blocks → 覆盖镜像内 `/boot/dtb/sun9i-a80-cubieboard4.dtb`（校验 md5）。
 6. chroot（qemu-arm，临时写 `policy-rc.d`、在镜像 `/run/systemd/resolve/stub-resolv.conf` 放宿主 DNS）：
-   `apt-get install -y --no-install-recommends bluez vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`
+   `apt-get install -y --no-install-recommends bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`
    → `systemctl enable bluetooth`（bluez postinst 实际已建好 `dbus-org.bluez.service` 与 `bluetooth.target.wants/bluetooth.service` 两个 symlink）→
-   `bash build/bake-apps.sh "$MNT"` 预装 panel / firerouterIoT / relayd（用户/组、SSO key、sudoers、systemd、netplan、管理 IP 配置；镜像内 `netplan generate` 校验）→
+   `bash build/bake-apps.sh "$MNT"` 预装 panel / firerouterIoT / relayd / 通用首启模板 / `cca80-setup-dhcp.service`（用户/组、SSO key、sudoers、systemd、netplan、管理 IP 配置；镜像内 `netplan generate` 校验）→
    清理 apt lists/archives、`/var/log/{btmp,lastlog,wtmp}`、`/root/.cache`、`/tmp/*`、`/run/adduser`、`/run/systemd`。
 7. 卸载 → `e2fsck -f -y` → `resize2fs -M` → 分离 loop → `parted resizepart 1 <8192+blocks*8-1>s` → `truncate` 到 `(end+1)*512` →
    只读 loop `e2fsck -fn` + block 数/文件大小校验 → 原子拷贝到 `armbian/<name>` 并生成 `<name>.sha256`。
@@ -187,6 +191,11 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 - 中间工作镜像默认 `$HOME/.cache/cca80/final/cca80-build.img`（每次重建覆盖），**不会碰已验收的 `cca80-work.img`**；`--work-img` 可改。
 - 输出默认覆盖 `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`（先写隐藏临时文件再 mv），测试时用 `-OutDir` 另指目录。
 - 自测（2026-12-23，`--out-dir` 临时目录）：仅系统/蓝牙基线阶段一次跑通，~2.5 分钟。
-- 预装应用后重建（2026-12-26）：产物 `CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img` 为 **2,125,635,584 B（1.98 GiB，517930 blocks）**，sha256 `407aef5724b233144c53e7b48d677fa10ab2a6a557b133886502705d4466b49f`，md5 `d3eb9cd24543bca85c75c254eca69174`；镜像内 `cca80-panel` / `cca80-panel-helper` / `cca80-iot` / `cca80-iot-helper` / `relayd` 哈希与开发板当前部署一致，四个服务/定时器已 enable，`netplan generate` 通过；未刷机，首次启动需断电冷启动验证。
+- 预装应用后重建（2026-12-26 首启向导版，最终产物 `CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`）：**2,128,039,936 B（1.98 GiB，518517 blocks）**，sha256 `ed29ef549b93baf4ed1b95cd144ef21b10b16ac0ee28a288a9f50715181f68ca`，md5 `4fc10d6a2d66da4cb2c4c11683456a7d`；DTB md5 `1ac821e4b672ada7a97bf71bed18e961`（36642 B）。
+  - 镜像内默认是**通用首启模板**：`/etc/netplan/20-br0-cca80.yaml` 无 `access-points`/`wifis`、无 `@PHICOMM_9F` 等真实凭据；`br0=eth0+ccadummy0`，管理 IP `192.168.1.253/24`（`10-mgmt-label.conf`）。
+  - 已离线挂载只读校验（`logs/verify-image-firstboot.log`，`VERIFY_RESULT fail=0`）：`cca80-wifi-configured` 在 chroot 返回 1（识别为未配置 WiFi）；`dnsmasq --test --conf-file=/etc/cca80/setup-dnsmasq.conf` → `syntax check OK`；chroot 直接运行镜像内 `cca80-panel-helper setup-status` 返回 `{"ok":true,"wifi_configured":false,"wifi_connected":false,"management_cidr":"192.168.1.253/24",...}`；`cca80-panel / cca80-iot / relayd / cca80-setup-dhcp` 及 `cca80-relayd-guard.timer` 均已 enable，`relayd.service` 的 `ExecCondition=/usr/local/sbin/cca80-wifi-configured` 与 `cca80-setup-dhcp.service` 的 `ExecCondition=/usr/local/sbin/cca80-setup-dhcp-pre` 目标均存在可执行；`panel.service` 的 `After=` 不再依赖 relayd；镜像内 `cca80-panel` 已嵌入最新 Setup.vue，helper 含 `setup-status`/`wifi_not_configured`。
+  - 镜像内关键二进制 sha256：`cca80-panel fd4dc70367f7749656fc9df30dd28af0d98816b8fc32a5a72bd2456e278c3426`、`cca80-panel-helper e927e3d19719974235ba7ffd47236ad689d029daa456444aeb2bd9ba99a485d4`、`cca80-iot de8b2d707c33f3e092136bc8d1bceb5b499be2afef57df49a418b029848084bf`、`cca80-iot-helper d1d5ca736f10b57f08bbd1f5c032078c0a9538cd364b8fbea308f5532417cb14`、`relayd f4edc77d09b16f0a291f1a1833ccaed249ef520689a7187dc60f87b7c3e6fa31`。
+  - **未刷机、未真机冷启动/首启向导/网口 DHCP/WiFi 实连验证**；开发板当前仍运行上一版二进制（SSH 密钥本轮无法登录，COM4 被 MobaXterm 占用，未部署新面板）。
+  - 注意：镜像内 `/root/.ssh/authorized_keys` 仍保留仓库 `build/overlay/root/.ssh/authorized_keys` 的 `cca80` 公钥（1 行，基线既有行为；公开分发前建议移除或用户自行删除）。
 - Windows 包装脚本对 Windows PowerShell 5.1 有兼容处理（临时把 `$ErrorActionPreference` 调为 Continue 避免 native stderr 触发 NativeCommandError；按 `$LASTEXITCODE` 判成败）；日志 UTF-8 写入 `logs\build-image-<yyyyMMdd-HHmmss>.log`。
 - 拿到成品后刷写仍按 §5：`flash-final.sh`（或同法 gzip 流式 dd）→ 回读 md5 → **断电冷启动**。

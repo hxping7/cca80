@@ -23,9 +23,10 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web 磁贴桌面 / 鉴权 | 登录、HttpOnly Cookie 会话（12h）、Bearer 兼容、改密、按 IP 登录限速；登录页用户名 `type="text"` 与密码框统一盒模型（同宽高/字号/内边距/边框/圆角/背景/focus），标签左对齐、按钮同宽，桌面与 390px 移动端不溢出；磁贴桌面聚合系统/网络/蓝牙/NatHub/代理/站点/音乐关键状态，并提供 **firerouterIoT** 磁贴（`/iot/devices`，同源 `GET /iot/api/healthz` 展示运行中/离线与版本号，失败优雅降级）；侧栏提供 `firerouterIoT` 分组（设备/规则/日志/设置/系统 5 个 SPA 入口）；「系统设置」作为可折叠分组，含子菜单「网络与 WiFi」「蓝牙」 |
+| Web 磁贴桌面 / 鉴权 | 登录、HttpOnly Cookie 会话（12h）、Bearer 兼容、改密、按 IP 登录限速；登录页用户名 `type="text"` 与密码框统一盒模型（同宽高/字号/内边距/边框/圆角/背景/focus），标签左对齐、按钮同宽，桌面与 390px 移动端不溢出；登录成功后（默认 redirect `/`）先探测 `GET /api/setup/status`，`setup_required` 时跳 `/setup` 首启向导（探测异常不阻塞登录）；磁贴桌面聚合系统/网络/蓝牙/NatHub/代理/站点/音乐关键状态，并提供 **firerouterIoT** 磁贴（`/iot/devices`，同源 `GET /iot/api/healthz` 展示运行中/离线与版本号，失败优雅降级）；侧栏提供 `firerouterIoT` 分组（设备/规则/日志/设置/系统 5 个 SPA 入口）；「系统设置」作为可折叠分组，含子菜单「网络与 WiFi」「蓝牙」「✨ 初始化向导」 |
+| 首启初始化向导（`/setup`） | 通用镜像首次启动（WiFi 未配置）时自动进入的三步向导：① 管理员密码（提示默认 `admin / cca80-admin`，可立即改密或跳过）；② 连接 WiFi（WiFi 状态卡 / 扫描 / 选择或手填 SSID+密码 / 隐藏网络 / 「连接并验证 WiFi」；复用 pending 横幅「确认保持 / 立即回滚」及 3s 倒计时刷新；首启向导模式提示电脑接网口可自动获得 `192.168.1.200-240` 地址）；③ 完成页核对 WiFi/SSID/IP/管理地址/setup DHCP/relayd，需 `wifi_configured && wifi_connected` 才能完成，支持重新检查/暂时跳过。`GET /api/setup/status`（鉴权）合并 helper `setup-status` 与 `setup-done` 标记返回 `helper_available/setup_required/setup_completed/wifi_configured/wifi_connected/ssid/wifi_ip/management_ip/management_cidr/setup_dhcp_active/relayd_active`；`POST /api/setup/complete`（鉴权+CSRF）幂等原子写 `<data>/setup-done`，返回 `{ok:true, setup_completed:true}`。已配置 WiFi 的旧板 `setup_required:false` 不弹向导 |
 | 系统状态 | 主机、系统、内核、架构、uptime、负载、温度、内存/交换/磁盘、面板版本/PID、relayd/networkd/bluetooth/proxy 服务状态 |
-| 设备配置 · WiFi | 状态（SSID/BSSID/信号/频段/IP/网关/DNS）；`iw` 扫描周边；连接表单（支持隐藏 SSID）；两阶段确认/回滚；保留 relayd 关键 netplan 配置 |
+| 设备配置 · WiFi | 状态（SSID/BSSID/信号/频段/IP/网关/DNS）；`iw` 扫描周边（扫描前自动 `ip link set wlan0 up`，通用首启下 wlan0 可能为 DOWN）；连接表单（支持隐藏 SSID）；两阶段确认/回滚；支持无 `wifis` 的通用首启 netplan 模板（保留 br0 静态管理 IP，自动补全 `wifis.wlan0` dhcp4/CN/DNS）；连接时先 `netplan generate` 候选校验 → 停 `cca80-setup-dhcp.service` → `netplan apply` → 重置并后台重启 `relayd.service` → 最长约 30s 轮询 SSID+管理面（br0 CIDR/relayd/rules）校验；失败回滚，若回滚后仍无 WiFi 则停 relayd 并重启首启 DHCP；WiFi 未配置时 `extra-set`/`mgmt-set` 返回 `wifi_not_configured` |
 | 设备配置 · 蓝牙 | 控制器状态、电源开关、扫描周边设备、已配对/已连接标记；**设备表操作列**：未配对显示「配对」，已配对未连接显示「连接」+「移除配对」，已连接显示「断开」+「移除配对」；按钮在控制器不可用/未开启/扫描中/操作中禁用，当前设备显示「处理中…」防重复点击；成功 toast 并用返回 `devices/status` 刷新，失败 `errToast` 展示后端原因；移除配对前 `confirm()` 确认。`POST /api/bluetooth/{pair,connect,disconnect,remove}`（body `{mac}`，auth/CSRF 同 power/scan）：MAC 必须 6 组十六进制（大小写兼容规范大写，拒绝空/非法/广播），非法 400 `invalid_argument`、控制器不可用/配对/连接/断开/移除失败 409 可读错误（不存在/未扫描 MAC 预检直接 409，不等 12s 超时）；helper `bt-pair` 先 `pairable on` 再 `bluetoothctl --agent NoInputNoOutput --timeout 12 pair`，不仅看退出码，解析输出 + `bluetoothctl info` 的 `Paired/Connected/Trusted` 判定成功，配对成功自动 `trust` 并返回 `status.paired:true`；需要输入配对码/人工确认的设备失败后按提示用 SSH `bluetoothctl` 交互配对；`Service.opMu` 串行化 Power/Scan/Pair/Connect/Disconnect/Remove。真实配对需用户用真实蓝牙设备在页面点击验证（自动化只用 mock 设备验证按钮，不配对未知设备） |
 | 设备配置 · 网卡/IP | 接口/地址/路由/DNS/relayd 健康展示；**管理 IP（`br0` 主地址）独立配置卡**：显示当前管理 CIDR、可输入裸 IPv4（默认 `/24`）或跨网段 CIDR（如 `192.168.10.253/24`），保存后 180 秒两阶段确认（需从新地址访问面板登录并点击「确认保持」，否则自动回滚到原管理 IP）；`br0` 额外 IPv4 静态地址（0–4 个 CIDR，不能与当前管理 IP 重复、不重复）安全配置；两阶段确认 + 自动回滚 |
 | NatHub 管理入口 | 配置 NatHub Web/API 地址、3s 连通性检测（状态/延迟/错误）、新窗口打开、可达时 iframe 内嵌 |
@@ -140,7 +141,13 @@ powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\accept-live
 
 # 无头 Chrome UI 验收（当前 42/42：面板 7 路由 + 内嵌 /iot 设备/规则/日志/设置/系统 视图 + 品牌/登录/退出/SSE 连接池回归 + 管理 IP 配置卡/额外 IP 新提示/旧“受保护不可填写”消失断言 + 匿名与已登录旧 IoT 静态 URL 404 JSON/面板 manifest 200 JSON + 蓝牙设备操作列（CDP mock 三态设备断言 配对/连接/断开/移除配对 按钮与说明文案、390px 页面不溢出）；输出 docs/ui-dashboard.png、ui-login.png、ui-login-mobile.png、ui-network.png、ui-iot-devices.png、ui-iot-devices-mobile.png、ui-iot-rules.png、ui-iot-settings.png）
 & "C:\Program Files\nodejs\node.exe" E:\work\cca80\panel\scripts\ui-smoke.mjs
+
+# 首启向导专项本地 UI 验收（9/9；自动起隔离 panel.exe + fake helper，CCA80_FAKE_WIFI_CONFIGURED=0 模拟首启无 WiFi；真实无头 Chrome 从 /login 提交 → 自动跳 /setup：第 1 步改密/跳过、第 2 步 WiFi 表单/首启 DHCP 提示、390px 无页面溢出、直接刷新仍留在向导；输出 dist/ui-setup-step1.png、ui-setup-step2.png）
+$env:CCA80_BIN = "E:\work\cca80\panel\dist\cca80-panel.exe"
+& "C:\Program Files\nodejs\node.exe" E:\work\cca80\panel\scripts\ui-setup-smoke.mjs
 ```
+
+首启向导/通用镜像一轮（2026-12-26 晚）：`go vet ./...` 0 告警；`go test -count=1 ./...` 全包通过（含新增 `TestSetupStatusDispatchAllowed` 回归 helper 白名单）；黑盒集成 `tests/intg-api.test.cjs` **19/19**（setup 首启状态/幂等 complete/已配置 WiFi 不触发向导，以及既有 wifi/蓝牙/代理等）；本地首启向导 UI 专项 `scripts/ui-setup-smoke.mjs` **9/9**（发现并修复两处真实问题：① `helper.go` 外层白名单漏 `setup-status` 导致实机 `/api/setup/status` 必然 502；② Setup 首屏在较慢的 `wifiStatus` 返回后把用户已点的“跳过”重置回第 1 步）；`scripts/ui-smoke.mjs` 已新增 `/setup` 首启 mock 用例（1 条路由渲染 + 1 条向导步骤/390px），但本轮未在开发板重跑（开发板上仍是旧二进制，且 WSL 当前 SSH 密钥被板端拒绝，未部署），历史 42/42 为上一轮结果。新镜像离线校验与 sha256 见 `../Armbian迁移记录.md` §8；未刷机、未真机冷启动/首启向导验证。
 
 ## 部署到 CC-A80
 

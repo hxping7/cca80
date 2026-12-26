@@ -11,9 +11,13 @@
 #   relayd/relayd
 # 可用 PANEL_BIN / PANEL_HELPER_BIN / IOT_BIN / RELAYD_BIN 环境变量覆盖。
 #
-# WiFi netplan：默认读取本机 relayd/20-relayd-cca80.yaml（含真实 WiFi 凭据、已被
-# .gitignore 排除）；文件不存在时可设置 CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD，
-# 由 relayd/20-relayd-cca80.yaml.example 生成（占位符未替换会拒绝构建）。
+# WiFi netplan（不再强制依赖构建者的真实 WiFi 凭据）:
+#   - 默认使用 relayd/20-br0-cca80.yaml：不含 WiFi 凭据的通用首启模板，首次通过
+#     网口 http://192.168.1.253/ 登录后按初始化向导配置 WiFi；
+#   - 可选预置：显式设置 WIFI_NETPLAN=/path/to/netplan.yaml（需含真实 access-points），
+#     或同时设置 CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD 由 .example 模板生成；
+#   - 预置时 relayd 开机直接启动；通用模板时 cca80-setup-dhcp.service 提供网口
+#     临时 DHCP，WiFi 在向导中配置并确认后自动切到 relayd + 上游 DHCP。
 # =============================================================================
 set -Eeuo pipefail
 
@@ -25,7 +29,7 @@ PANEL_BIN="${PANEL_BIN:-$PROJECT_DIR/panel/dist/cca80-panel}"
 PANEL_HELPER_BIN="${PANEL_HELPER_BIN:-$PROJECT_DIR/panel/dist/cca80-panel-helper}"
 IOT_BIN="${IOT_BIN:-$PROJECT_DIR/iot-gateway/dist/cca80-iot}"
 RELAYD_BIN="${RELAYD_BIN:-$PROJECT_DIR/relayd/relayd}"
-WIFI_NETPLAN="${WIFI_NETPLAN:-$PROJECT_DIR/relayd/20-relayd-cca80.yaml}"
+WIFI_NETPLAN_EXPLICIT="${WIFI_NETPLAN:-}"
 
 PANEL_DEPLOY="$PROJECT_DIR/panel/deploy"
 IOT_DEPLOY="$PROJECT_DIR/iot-gateway/deploy"
@@ -60,16 +64,22 @@ for f in \
     "$IOT_DEPLOY/config.example.json" "$IOT_DEPLOY/setup-sso-key.sh" \
     "$RELAYD_DIR/relayd.service" "$RELAYD_DIR/cca80-relayd-pre.sh" "$RELAYD_DIR/cca80-relayd-guard.sh" \
     "$RELAYD_DIR/cca80-relayd-guard.service" "$RELAYD_DIR/cca80-relayd-guard.timer" \
-    "$RELAYD_DIR/rollback-relayd.sh" "$RELAYD_DIR/99-cca80-relayd.conf" "$RELAYD_DIR/10-wlan0-promisc.conf"; do
+    "$RELAYD_DIR/rollback-relayd.sh" "$RELAYD_DIR/99-cca80-relayd.conf" "$RELAYD_DIR/10-wlan0-promisc.conf" \
+    "$RELAYD_DIR/20-br0-cca80.yaml" "$RELAYD_DIR/cca80-wifi-configured.sh" \
+    "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$RELAYD_DIR/cca80-setup-dhcp.service" "$RELAYD_DIR/setup-dnsmasq.conf"; do
     [ -f "$f" ] || die "缺少部署文件: $f"
 done
 
 # ---------------------------------------------------------------------------
-# 1. WiFi / relayd netplan 配置（真实凭据，不写入公共仓库；不在日志中输出）
+# 1. WiFi / relayd netplan 配置（默认通用首启模板，不写入/不需要真实凭据）
 # ---------------------------------------------------------------------------
-if [ ! -f "$WIFI_NETPLAN" ]; then
+WIFI_PRECONFIGURED=0
+if [ -n "$WIFI_NETPLAN_EXPLICIT" ]; then
+    WIFI_NETPLAN="$WIFI_NETPLAN_EXPLICIT"
+    [ -f "$WIFI_NETPLAN" ] || die "指定的 WIFI_NETPLAN 不存在: $WIFI_NETPLAN"
+elif [ -n "${CCA80_WIFI_SSID:-}" ] || [ -n "${CCA80_WIFI_PASSWORD:-}" ]; then
     if [ -z "${CCA80_WIFI_SSID:-}" ] || [ -z "${CCA80_WIFI_PASSWORD:-}" ]; then
-        die "未找到 WiFi netplan: $WIFI_NETPLAN；请准备该文件（可复制 relayd/20-relayd-cca80.yaml.example 并填写），或设置 CCA80_WIFI_SSID 与 CCA80_WIFI_PASSWORD 后重跑"
+        die "预置 WiFi 时必须同时设置 CCA80_WIFI_SSID 与 CCA80_WIFI_PASSWORD；不设置则使用通用首启模板（首次网口向导配置）"
     fi
     [ -f "$RELAYD_DIR/20-relayd-cca80.yaml.example" ] || die "缺少模板 relayd/20-relayd-cca80.yaml.example"
     command -v python3 >/dev/null 2>&1 || die "生成 WiFi 配置需要 python3"
@@ -82,11 +92,23 @@ text = text.replace('"YOUR_WIFI_SSID"', json.dumps(ssid, ensure_ascii=False))
 text = text.replace('"YOUR_WIFI_PASSWORD"', json.dumps(password, ensure_ascii=False))
 open(dst, "w", encoding="utf-8").write(text)
 PY
+else
+    WIFI_NETPLAN="$RELAYD_DIR/20-br0-cca80.yaml"
 fi
 if grep -qE 'YOUR_WIFI_(SSID|PASSWORD)' "$WIFI_NETPLAN"; then
     die "WiFi netplan 仍包含占位符: $WIFI_NETPLAN"
 fi
-grep -q 'access-points:' "$WIFI_NETPLAN" || die "WiFi netplan 缺少 access-points: $WIFI_NETPLAN"
+if CCA80_NETPLAN_FILE="$WIFI_NETPLAN" bash "$RELAYD_DIR/cca80-wifi-configured.sh"; then
+    WIFI_PRECONFIGURED=1
+    log "WiFi 配置：使用预置 SSID（构建后开机直连）"
+else
+    if [ -n "$WIFI_NETPLAN_EXPLICIT" ]; then
+        warn "指定 netplan 未包含真实 access-points，按通用首启模板处理: $WIFI_NETPLAN"
+    elif [ -n "${CCA80_WIFI_SSID:-}" ]; then
+        die "生成的 WiFi netplan 未通过校验（未识别到 access-points）: $WIFI_NETPLAN"
+    fi
+    log "WiFi 配置：通用首启模板（无 WiFi 凭据，首次网口登录后按向导配置）"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. 系统用户、组与 SSO 共享密钥
@@ -131,7 +153,7 @@ fi
 # 3. 目录结构
 # ---------------------------------------------------------------------------
 log "创建应用目录"
-ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d
+ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /etc/cca80 /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d
 ce install -d -m 0750 -o cca80-iot -g cca80-iot /opt/cca80-iot /var/lib/cca80-iot
 ce install -d -m 0755 -o root -g root /etc/cca80-iot
 ce install -d -m 0750 -o cca80 -g cca80 \
@@ -175,10 +197,15 @@ install -m 0755 "$RELAYD_BIN" "$MNT/usr/local/sbin/relayd"
 install -m 0755 "$RELAYD_DIR/cca80-relayd-pre.sh" "$MNT/usr/local/sbin/cca80-relayd-pre.sh"
 install -m 0755 "$RELAYD_DIR/cca80-relayd-guard.sh" "$MNT/usr/local/sbin/cca80-relayd-guard.sh"
 install -m 0755 "$RELAYD_DIR/rollback-relayd.sh" "$MNT/usr/local/sbin/cca80-relayd-rollback.sh"
+install -m 0755 "$RELAYD_DIR/cca80-wifi-configured.sh" "$MNT/usr/local/sbin/cca80-wifi-configured"
+install -m 0755 "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$MNT/usr/local/sbin/cca80-setup-dhcp-pre"
 install -m 0644 "$RELAYD_DIR/relayd.service" "$MNT/etc/systemd/system/relayd.service"
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.service" "$MNT/etc/systemd/system/cca80-relayd-guard.service"
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.timer" "$MNT/etc/systemd/system/cca80-relayd-guard.timer"
+install -m 0644 "$RELAYD_DIR/cca80-setup-dhcp.service" "$MNT/etc/systemd/system/cca80-setup-dhcp.service"
+install -m 0644 "$RELAYD_DIR/setup-dnsmasq.conf" "$MNT/etc/cca80/setup-dnsmasq.conf"
 install -m 0644 "$RELAYD_DIR/99-cca80-relayd.conf" "$MNT/etc/sysctl.d/99-cca80-relayd.conf"
+[ -x "$MNT/usr/sbin/dnsmasq" ] || die "镜像内缺少 /usr/sbin/dnsmasq（需在 build-image.sh 的 PACKAGES 中包含 dnsmasq-base）"
 
 # 用 relayd 的 20-br0 配置替换基线镜像里的 20-wifi / 10-dhcp，避免多个 netplan 文件争用 wlan0/eth0
 mkdir -p "$MNT/etc/netplan"
@@ -204,7 +231,7 @@ chmod 0644 "$MNT/etc/default/cca80-relayd"
 # ---------------------------------------------------------------------------
 # 7. 启用服务并做镜像内校验
 # ---------------------------------------------------------------------------
-log "启用 cca80-panel / cca80-iot / relayd / cca80-relayd-guard.timer"
+log "启用 cca80-panel / cca80-iot / relayd / cca80-setup-dhcp / cca80-relayd-guard.timer"
 enable_unit() {
     local unit="$1" target="$2"
     ce systemctl enable "$unit" >/dev/null 2>&1 || true
@@ -214,6 +241,7 @@ enable_unit() {
 enable_unit cca80-panel.service multi-user.target
 enable_unit cca80-iot.service multi-user.target
 enable_unit relayd.service multi-user.target
+enable_unit cca80-setup-dhcp.service multi-user.target
 enable_unit cca80-relayd-guard.timer timers.target
 
 log "镜像内验证：二进制、权限、systemd enable、netplan generate"
@@ -230,9 +258,18 @@ for link in \
     etc/systemd/system/multi-user.target.wants/cca80-panel.service \
     etc/systemd/system/multi-user.target.wants/cca80-iot.service \
     etc/systemd/system/multi-user.target.wants/relayd.service \
+    etc/systemd/system/multi-user.target.wants/cca80-setup-dhcp.service \
     etc/systemd/system/timers.target.wants/cca80-relayd-guard.timer; do
     [ -L "$MNT/$link" ] || die "服务未 enable: /$link"
 done
+ce test -x /usr/local/sbin/cca80-wifi-configured || die "镜像内缺少 cca80-wifi-configured"
+ce test -x /usr/local/sbin/cca80-setup-dhcp-pre || die "镜像内缺少 cca80-setup-dhcp-pre"
+ce test -f /etc/cca80/setup-dnsmasq.conf || die "镜像内缺少 setup-dnsmasq.conf"
+if [ "$WIFI_PRECONFIGURED" = "1" ]; then
+    ce sh /usr/local/sbin/cca80-wifi-configured || die "预置 WiFi netplan 未被识别为已配置"
+else
+    ce sh /usr/local/sbin/cca80-wifi-configured && die "通用 netplan 不应预置 access-points" || true
+fi
 ce netplan generate >/tmp/cca80-bake-netplan.log 2>&1 || { cat /tmp/cca80-bake-netplan.log; die "镜像内 netplan generate 失败"; }
 ce /opt/cca80-iot/cca80-iot -version >/tmp/cca80-bake-iot-version.txt 2>&1 || die "镜像内 cca80-iot -version 运行失败"
 info_iot_ver="$(tr -d '\r\n' < /tmp/cca80-bake-iot-version.txt | head -c 160)"

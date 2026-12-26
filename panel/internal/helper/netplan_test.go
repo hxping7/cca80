@@ -91,6 +91,126 @@ func TestRenderNetplanControlChar(t *testing.T) {
 	}
 }
 
+func TestRenderNetplanGenericNoWiFi(t *testing.T) {
+	generic := `network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: no
+      optional: true
+  dummy-devices:
+    ccadummy0:
+      dhcp4: no
+  bridges:
+    br0:
+      interfaces: [eth0, ccadummy0]
+      macaddress: "04:e6:76:32:f7:75"
+      dhcp4: no
+`
+	out, err := RenderNetplan(generic, "Home WiFi", "secret-123", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{
+		"renderer: networkd", "ccadummy0:", "br0:", "04:e6:76:32:f7:75",
+	} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("通用模板保留内容缺失: %s\n%s", keep, out)
+		}
+	}
+	for _, want := range []string{
+		"\n  wifis:\n",
+		"\n    wlan0:\n",
+		"\n      dhcp4: true\n",
+		"\n      access-points:\n",
+		"\n        'Home WiFi':\n",
+		"\n          password: 'secret-123'\n",
+		"\n      routes:\n",
+		"\n        - to: default\n",
+		"\n          via: 192.168.1.254\n",
+		"\n      nameservers:\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("生成的 WiFi 配置缺少 %q:\n%s", want, out)
+		}
+	}
+	if !NetplanWiFiConfigured(out) {
+		t.Error("生成的配置应被识别为已配置 WiFi")
+	}
+	// 再次调用应走最小替换路径，仍保留 wlan0 其余配置。
+	out2, err := RenderNetplan(out, "Office", "pw-456789", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "Home WiFi") || !strings.Contains(out2, "'Office':") || !strings.Contains(out2, "hidden: true") {
+		t.Errorf("二次替换失败:\n%s", out2)
+	}
+	if strings.Count(out2, "wifis:") != 1 || strings.Count(out2, "wlan0:") != 1 {
+		t.Errorf("二次替换不应重复追加 wifis/wlan0:\n%s", out2)
+	}
+}
+
+func TestRenderNetplanGenericWithEmptyWifis(t *testing.T) {
+	generic := `network:
+  version: 2
+  wifis: {}
+  ethernets:
+    eth0:
+      dhcp4: no
+`
+	out, err := RenderNetplan(generic, "Net", "pw123456", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, "wifis:") != 1 || !strings.Contains(out, "\n  wifis:\n") || !strings.Contains(out, "access-points:") {
+		t.Errorf("wifis: {} 应被替换为完整块:\n%s", out)
+	}
+	if !NetplanWiFiConfigured(out) {
+		t.Error("应识别为已配置 WiFi")
+	}
+}
+
+func TestNetplanWiFiConfigured(t *testing.T) {
+	cases := map[string]bool{
+		sampleNetplan: true,
+		`network:
+  version: 2
+  wifis:
+    wlan0:
+      access-points: {}
+`: false,
+		`network:
+  version: 2
+  wifis:
+    wlan0:
+      access-points:
+        "YOUR_WIFI_SSID":
+          password: "YOUR_WIFI_PASSWORD"
+`: false,
+		`network:
+  version: 2
+  wifis:
+    wlan0:
+      access-points:
+        # not configured yet
+      routes:
+        - to: default
+`: false,
+		`network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: no
+`: false,
+	}
+	for input, want := range cases {
+		if got := NetplanWiFiConfigured(input); got != want {
+			t.Errorf("NetplanWiFiConfigured = %v, want %v for:\n%s", got, want, input)
+		}
+	}
+}
+
 func TestValidateExtraCIDR(t *testing.T) {
 	good := []string{"192.168.1.10/24", "10.0.0.5/32", "192.168.1.253/24"}
 	for _, c := range good {

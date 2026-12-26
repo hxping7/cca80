@@ -1,7 +1,9 @@
 [Unit]
 Description=CC-A80 Management Panel
 Documentation=file:///opt/cca80-panel/README.md
-After=network-online.target relayd.service
+# 不依赖 relayd：通用首启镜像在 WiFi 尚未配置时 relayd 会被跳过，
+# 面板仍须尽快在网口 br0 管理地址上可用，以便打开初始化向导配置 WiFi。
+After=systemd-networkd.service network-online.target
 Wants=network-online.target
 
 [Service]

@@ -1086,6 +1086,58 @@ test('helper: Bluetooth pair/connect/disconnect/remove forward normalized --mac;
 });
 
 /* =======================================================================
+ * 9.5 First-boot setup wizard API (setup-status / setup-complete)
+ * ===================================================================== */
+
+test('setup: first-boot status requires auth, reports setup_required, complete marks done idempotently', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_WIFI_CONFIGURED: '0' } });
+  try {
+    assert.ok(p.healthy, 'setup test panel healthy');
+    const unauth = await h.request(p, { p: '/api/setup/status' });
+    assert.equal(unauth.status, 401);
+    const unauthPost = await h.request(p, { method: 'POST', p: '/api/setup/complete', body: {} });
+    assert.equal(unauthPost.status, 401);
+
+    const good = await h.login(p, 'admin', p.adminPassword);
+    assert.ok(good.token, 'login token');
+    const r1 = await h.request(p, { p: '/api/setup/status', token: good.token });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.wifi_configured, false);
+    assert.equal(r1.json.setup_completed, false);
+    assert.equal(r1.json.setup_required, true);
+    assert.equal(r1.json.setup_dhcp_active, true);
+    assert.equal(r1.json.relayd_active, false);
+    assert.equal(r1.json.management_cidr, '192.168.1.253/24');
+    assert.equal(r1.json.management_ip, '192.168.1.253');
+
+    const done = await h.request(p, { method: 'POST', p: '/api/setup/complete', token: good.token, body: {} });
+    assert.equal(done.status, 200);
+    assert.equal(done.json.ok, true);
+    assert.equal(done.json.setup_completed, true);
+
+    const r2 = await h.request(p, { p: '/api/setup/status', token: good.token });
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.setup_completed, true);
+    assert.equal(r2.json.setup_required, false);
+    assert.equal(r2.json.wifi_configured, false);
+    const done2 = await h.request(p, { method: 'POST', p: '/api/setup/complete', token: good.token, body: {} });
+    assert.equal(done2.status, 200);
+  } finally {
+    await p.stop();
+  }
+});
+
+test('setup: preconfigured WiFi is not setup_required even without setup-done marker', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const r = await h.request(panel, { p: '/api/setup/status', token: auth.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.wifi_configured, true);
+  assert.equal(r.json.setup_required, false);
+  assert.equal(r.json.setup_completed, false);
+});
+
+/* =======================================================================
  * 10. Rate limiting (last: consumes the failure budget)
  * ===================================================================== */
 
