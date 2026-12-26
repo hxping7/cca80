@@ -1,14 +1,16 @@
 #!/bin/bash
 # CC-A80 management panel installer (run as root on the board).
 # Reads staging directory layout:
-#   ./cca80-panel ./cca80-panel-helper
-#   ./deploy/cca80-panel.service ./deploy/panel.env.example ./deploy/cca80-panel.sudoers
+#   ./cca80-panel ./cca80-panel-helper ./cca80-webdav
+#   ./deploy/cca80-panel.service ./deploy/cca80-webdav.service ./deploy/panel.env.example ./deploy/cca80-panel.sudoers
 set -euo pipefail
 
 STAGE="$(cd "$(dirname "$0")/.." && pwd)"
 PANEL_BIN="$STAGE/cca80-panel"
 HELPER_BIN="$STAGE/cca80-panel-helper"
+WEBDAV_BIN="$STAGE/cca80-webdav"
 UNIT_SRC="$STAGE/deploy/cca80-panel.service"
+WEBDAV_UNIT_SRC="$STAGE/deploy/cca80-webdav.service"
 ENV_SRC="$STAGE/deploy/panel.env.example"
 SUDOERS_SRC="$STAGE/deploy/cca80-panel.sudoers"
 
@@ -16,7 +18,7 @@ log() { echo "[install] $*"; }
 fail() { echo "[install][ERROR] $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root"
-for f in "$PANEL_BIN" "$HELPER_BIN" "$UNIT_SRC" "$ENV_SRC" "$SUDOERS_SRC"; do
+for f in "$PANEL_BIN" "$HELPER_BIN" "$WEBDAV_BIN" "$UNIT_SRC" "$WEBDAV_UNIT_SRC" "$ENV_SRC" "$SUDOERS_SRC"; do
   [ -f "$f" ] || fail "missing staging file: $f"
 done
 
@@ -104,11 +106,16 @@ install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /usr/local/
 install -d -m 0750 -o cca80 -g cca80 "$DATA_DIR" "$DATA_DIR/site" "$DATA_DIR/site/files" "$DATA_DIR/music" \
   "$DATA_DIR/proxy" "$DATA_DIR/proxy/configs" "$DATA_DIR/proxy/runtime" "$DATA_DIR/backups" \
   /var/lib/cca80-ota
+# 统一共享管理配置目录与默认共享根目录（已有用户配置不会被覆盖，share-init 幂等）
+install -d -m 0750 -o root -g root /etc/cca80-shares
+install -d -m 0775 -o root -g root /srv/shares
 
 log "backing up existing binaries (if any)"
 [ -f /opt/cca80-panel/cca80-panel ] && cp -a /opt/cca80-panel/cca80-panel "$BACKUP_DIR/cca80-panel" || true
+[ -f /opt/cca80-panel/cca80-webdav ] && cp -a /opt/cca80-panel/cca80-webdav "$BACKUP_DIR/cca80-webdav" || true
 [ -f /usr/local/libexec/cca80-panel-helper ] && cp -a /usr/local/libexec/cca80-panel-helper "$BACKUP_DIR/cca80-panel-helper" || true
 if [ -f /etc/systemd/system/cca80-panel.service ]; then cp -a /etc/systemd/system/cca80-panel.service "$BACKUP_DIR/cca80-panel.service"; fi
+if [ -f /etc/systemd/system/cca80-webdav.service ]; then cp -a /etc/systemd/system/cca80-webdav.service "$BACKUP_DIR/cca80-webdav.service"; fi
 if [ -f "$ENV_FILE" ]; then cp -a "$ENV_FILE" "$BACKUP_DIR/panel.env"; fi
 
 log "installing binaries"
@@ -116,6 +123,8 @@ install -m 0755 -o root -g root "$HELPER_BIN" /usr/local/libexec/cca80-panel-hel
 mv -f /usr/local/libexec/cca80-panel-helper.new /usr/local/libexec/cca80-panel-helper
 install -m 0755 -o root -g root "$PANEL_BIN" /opt/cca80-panel/cca80-panel.new
 mv -f /opt/cca80-panel/cca80-panel.new /opt/cca80-panel/cca80-panel
+install -m 0755 -o root -g root "$WEBDAV_BIN" /opt/cca80-panel/cca80-webdav.new
+mv -f /opt/cca80-panel/cca80-webdav.new /opt/cca80-panel/cca80-webdav
 
 log "installing env file (preserving existing settings)"
 if [ ! -f "$ENV_FILE" ]; then
@@ -141,6 +150,7 @@ chmod 0440 /etc/sudoers.d/cca80-panel
 
 log "installing systemd unit"
 install -m 0644 -o root -g root "$UNIT_SRC" /etc/systemd/system/cca80-panel.service
+install -m 0644 -o root -g root "$WEBDAV_UNIT_SRC" /etc/systemd/system/cca80-webdav.service
 systemctl daemon-reload
 systemctl enable cca80-panel.service >/dev/null
 
@@ -174,6 +184,32 @@ if [ "$healthy" -ne 1 ]; then
 fi
 
 log "healthz: $(cat /tmp/cca80-health.json)"
+
+log "post-install: unified share management (Samba + WebDAV)"
+if ! command -v smbd >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  log "samba not found; installing samba samba-common-bin (best effort)"
+  timeout 120 apt-get update -qq || log "WARN: apt-get update failed (offline?)"
+  timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends samba samba-common-bin || log "WARN: samba install failed; Samba sharing will stay unavailable until installed"
+fi
+share_init_out="$(/usr/local/libexec/cca80-panel-helper share-init 2>&1 || true)"
+if ! printf '%s\n' "$share_init_out" | grep -q '"ok":true'; then
+  fail "helper share-init failed: $share_init_out"
+fi
+log "helper share-init: ok"
+if grep -Eq '"samba_enabled"[[:space:]]*:[[:space:]]*true' /etc/cca80-shares/config.json; then
+  if command -v smbd >/dev/null 2>&1; then
+    systemctl enable smbd.service >/dev/null 2>&1 || true
+    systemctl restart smbd.service || log "WARN: smbd.service restart failed (check 'journalctl -u smbd')"
+  else
+    log "WARN: config enables Samba but samba is not installed; Samba share page will report unsupported"
+  fi
+fi
+if grep -Eq '"webdav_enabled"[[:space:]]*:[[:space:]]*true' /etc/cca80-shares/config.json; then
+  systemctl enable cca80-webdav.service >/dev/null 2>&1 || true
+  systemctl restart cca80-webdav.service || log "WARN: cca80-webdav.service restart failed (check 'journalctl -u cca80-webdav')"
+fi
+if systemctl is-active --quiet smbd.service; then log "smbd.service active (SMB port 445)"; else log "WARN: smbd.service not active"; fi
+if systemctl is-active --quiet cca80-webdav.service; then log "cca80-webdav.service active"; else log "WARN: cca80-webdav.service not active"; fi
 log "service status:"
 systemctl --no-pager --full status cca80-panel.service | head -n 18 || true
 PID="$(systemctl show -p MainPID --value cca80-panel.service)"

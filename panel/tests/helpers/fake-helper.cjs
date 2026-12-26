@@ -142,6 +142,53 @@ function main() {
     return out;
   };
 
+  // ---- fake unified share state (Samba + WebDAV) ----
+  const sharesPath = process.env.CCA80_FAKE_SHARES_STATE || '';
+  const sharesDefaults = () => ({
+    samba_supported: process.env.CCA80_FAKE_SAMBA_SUPPORTED !== '0',
+    webdav_supported: process.env.CCA80_FAKE_WEBDAV_SUPPORTED !== '0',
+    samba_enabled: false,
+    webdav_enabled: false,
+    webdav_port: 8081,
+    config_file: '/etc/cca80-shares/config.json',
+    users: [],
+    shares: [],
+  });
+  const loadSharesState = () => {
+    if (sharesPath) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(sharesPath, 'utf8'));
+        const d = sharesDefaults();
+        return { ...d, ...raw, samba_supported: d.samba_supported, webdav_supported: d.webdav_supported };
+      } catch (_) {}
+    }
+    return sharesDefaults();
+  };
+  const saveSharesState = (st) => {
+    if (!sharesPath) return;
+    try { fs.writeFileSync(sharesPath, JSON.stringify(st, null, 2), 'utf8'); } catch (_) {}
+  };
+  const sharesStatus = (st) => ({
+    samba_supported: !!st.samba_supported,
+    samba_active: !!(st.samba_enabled && st.samba_supported),
+    samba_enabled: !!st.samba_enabled,
+    webdav_supported: !!st.webdav_supported,
+    webdav_active: !!(st.webdav_enabled && st.webdav_supported),
+    webdav_enabled: !!st.webdav_enabled,
+    webdav_port: Number(st.webdav_port) || 8081,
+    config_file: st.config_file || '/etc/cca80-shares/config.json',
+    users: (st.users || []).map((u) => ({ username: u.username, password_set: !!u.password_set })),
+    shares: (st.shares || []).map((s) => ({ id: s.id, name: s.name, path: s.path, comment: s.comment || '', acl: { ...(s.acl || {}) } })),
+  });
+  const shareFail = (code, message) => emit(1, { ok: false, error: { code, message } });
+  const sharesMutate = (fn) => {
+    const st = loadSharesState();
+    const out = fn(st);
+    if (!out) return null;
+    saveSharesState(st);
+    return out;
+  };
+
   switch (cmd) {
     case 'wifi-scan':
       return emit(0, {
@@ -426,6 +473,149 @@ function main() {
       const out = sshMutate((st) => {
         st.root_password_set = true;
         return { ok: true, status: sshStatus(st), message: 'root 密码已更新（用于 SSH 密码登录与串口登录）' };
+      });
+      return emit(0, out);
+    }
+
+    case 'share-status': {
+      const st = loadSharesState();
+      return emit(0, { ok: true, status: sharesStatus(st) });
+    }
+
+    case 'share-init': {
+      const out = sharesMutate((st) => ({ ok: true, status: sharesStatus(st), message: '共享基础配置已初始化' }));
+      return emit(0, out);
+    }
+
+    case 'share-settings-set': {
+      const sambaRaw = opt('--samba-enabled');
+      const webdavRaw = opt('--webdav-enabled');
+      const port = Number(opt('--webdav-port'));
+      if (sambaRaw == null || webdavRaw == null || opt('--webdav-port') == null) {
+        return shareFail('missing_argument', '缺少 --samba-enabled/--webdav-enabled/--webdav-port');
+      }
+      if (!['true', 'false'].includes(sambaRaw) || !['true', 'false'].includes(webdavRaw)) {
+        return shareFail('invalid_argument', '布尔参数仅支持 true/false');
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || [22, 53, 67, 68, 80, 137, 138, 139, 443, 445, 1883, 1900, 5353, 8090].includes(port)) {
+        return shareFail('invalid_argument', 'WebDAV 端口非法或与系统服务冲突');
+      }
+      if (port === 9999) return shareFail('invalid_argument', 'WebDAV 端口不可用（fake）');
+      const sambaEnabled = sambaRaw === 'true';
+      const webdavEnabled = webdavRaw === 'true';
+      const stBefore = loadSharesState();
+      if (sambaEnabled && !stBefore.samba_supported) return shareFail('share_samba_unsupported', '系统未安装 Samba（缺少 smbd/smbpasswd/pdbedit/testparm）');
+      if (webdavEnabled && !stBefore.webdav_supported) return shareFail('share_webdav_unsupported', '未找到 WebDAV 服务程序（/opt/cca80-panel/cca80-webdav）');
+      const out = sharesMutate((st) => {
+        st.samba_enabled = sambaEnabled;
+        st.webdav_enabled = webdavEnabled;
+        st.webdav_port = port;
+        return { ok: true, status: sharesStatus(st), message: '协议设置已保存并生效' };
+      });
+      return emit(0, out);
+    }
+
+    case 'share-user-set': {
+      const username = opt('--username');
+      const createRaw = opt('--create');
+      const pwB64 = opt('--password-b64');
+      if (!username) return shareFail('missing_argument', '缺少参数 --username');
+      if (createRaw == null) return shareFail('missing_argument', '缺少参数 --create');
+      if (!['true', 'false'].includes(createRaw)) return shareFail('invalid_argument', '--create 仅支持 true/false');
+      const create = createRaw === 'true';
+      let password = null;
+      if (pwB64 != null) {
+        if (pwB64 === '') return emit(1, { ok: false, error: { code: 'invalid_argument', message: '密码编码非法' } });
+        try { password = Buffer.from(pwB64, 'base64').toString('utf8'); } catch (_) { return shareFail('invalid_argument', '密码编码非法'); }
+      }
+      const stBefore = loadSharesState();
+      const idx = stBefore.users.findIndex((u) => u.username === username);
+      if (create) {
+        if (idx >= 0) return shareFail('share_user_exists', `共享用户 ${username} 已存在`);
+        if (password == null) return shareFail('invalid_argument', '新建共享用户必须设置密码（至少 8 位）');
+        if (username === 'conflictuser') return shareFail('share_user_conflict', `系统已存在同名账户 "${username}"，不能作为共享用户；请更换用户名`);
+      } else if (idx < 0) {
+        return shareFail('share_user_not_found', `共享用户 ${username} 不存在`);
+      }
+      if (password != null && (password.length < 8 || password.length > 128)) {
+        return shareFail('invalid_argument', '密码长度需为 8–128 位');
+      }
+      if (username === 'failapply') return shareFail('share_apply_failed', '应用共享配置失败：fake apply failure');
+      const out = sharesMutate((st) => {
+        if (create) st.users.push({ username, password_set: true });
+        else if (password != null) st.users[idx].password_set = true;
+        const msg = create ? '共享用户已创建，Samba 与 WebDAV 共用该账号密码' : '共享用户密码已更新（Samba 与 WebDAV 同时生效）';
+        return { ok: true, status: sharesStatus(st), message: msg };
+      });
+      return emit(0, out);
+    }
+
+    case 'share-user-delete': {
+      const username = opt('--username');
+      if (!username) return shareFail('missing_argument', '缺少参数 --username');
+      const stBefore = loadSharesState();
+      if (!stBefore.users.some((u) => u.username === username)) return shareFail('share_user_not_found', `共享用户 ${username} 不存在`);
+      const out = sharesMutate((st) => {
+        st.users = st.users.filter((u) => u.username !== username);
+        st.shares = st.shares.map((s) => {
+          const acl = { ...(s.acl || {}) };
+          delete acl[username];
+          return { ...s, acl };
+        });
+        return { ok: true, status: sharesStatus(st), message: '共享用户已删除，并已从所有共享权限中移除' };
+      });
+      return emit(0, out);
+    }
+
+    case 'share-set': {
+      const id = opt('--id');
+      const name = (opt('--name') || '').trim().toLowerCase();
+      const spath = opt('--path');
+      const comment = b64(opt('--comment-b64'));
+      let acl;
+      try { acl = JSON.parse(b64(opt('--acl-b64')) || '{}'); } catch (_) { return shareFail('invalid_argument', '共享权限 JSON 非法'); }
+      if (id == null) return shareFail('missing_argument', '缺少参数 --id（新建请传空字符串）');
+      if (!name) return shareFail('invalid_argument', '共享名称不能为空');
+      if (!spath || !spath.startsWith('/') || spath.includes('..')) return shareFail('invalid_argument', '共享目录路径需为绝对路径且不能包含 ..');
+      if (spath.startsWith('/etc') || spath.startsWith('/usr') || spath.startsWith('/var/lib/cca80-panel')) {
+        return shareFail('invalid_argument', '共享目录路径不允许使用系统目录');
+      }
+      if (spath.startsWith('/srv/fail-apply')) return shareFail('share_apply_failed', '应用共享配置失败：fake apply failure');
+      const stBefore = loadSharesState();
+      const known = new Set(stBefore.users.map((u) => u.username));
+      const normAcl = {};
+      for (const [u, a] of Object.entries(acl || {})) {
+        if (!known.has(u)) return shareFail('invalid_argument', `共享权限引用了不存在的用户：${u}`);
+        if (a !== 'ro' && a !== 'rw') return shareFail('invalid_argument', '权限只能为 ro（只读）或 rw（读写）');
+        normAcl[u] = a;
+      }
+      if (!Object.keys(normAcl).length) return shareFail('invalid_argument', '请至少为一个共享用户分配只读或读写权限');
+      if (id === '') {
+        if (stBefore.shares.some((s) => s.name === name)) return shareFail('share_name_exists', `共享名称 ${name} 已存在`);
+      } else if (!stBefore.shares.some((s) => s.id === id)) {
+        return shareFail('share_not_found', '共享不存在或已被删除');
+      }
+      if (stBefore.shares.some((s) => s.name === name && s.id !== id)) return shareFail('share_name_exists', `共享名称 ${name} 已被其他共享使用`);
+      const out = sharesMutate((st) => {
+        if (id === '') {
+          const newId = crypto.randomBytes(4).toString('hex');
+          st.shares.push({ id: newId, name, path: spath, comment, acl: normAcl });
+          return { ok: true, status: sharesStatus(st), message: '共享已创建，已同时发布到 Samba 与 WebDAV' };
+        }
+        const sh = st.shares.find((s) => s.id === id);
+        sh.name = name; sh.path = spath; sh.comment = comment; sh.acl = normAcl;
+        return { ok: true, status: sharesStatus(st), message: '共享已更新，Samba 与 WebDAV 配置已同步' };
+      });
+      return emit(0, out);
+    }
+
+    case 'share-delete': {
+      const id = opt('--id');
+      if (!id) return shareFail('missing_argument', '缺少参数 --id');
+      if (!loadSharesState().shares.some((s) => s.id === id)) return shareFail('share_not_found', '共享不存在或已被删除');
+      const out = sharesMutate((st) => {
+        st.shares = st.shares.filter((s) => s.id !== id);
+        return { ok: true, status: sharesStatus(st), message: '共享已删除，已从 Samba 与 WebDAV 下架（目录文件保留）' };
       });
       return emit(0, out);
     }

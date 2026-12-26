@@ -135,6 +135,18 @@ export const otaApi = {
 }
 
 // SSH 配置
+// 共享管理（统一 Samba / WebDAV 用户、共享目录与权限）
+export const sharesApi = {
+  status: () => request('GET', '/api/shares/status'),
+  setSettings: (payload) => request('PUT', '/api/shares/settings', payload),
+  createUser: (username, password) => request('POST', '/api/shares/users', { username, password }),
+  updateUser: (username, password) => request('PUT', `/api/shares/users/${encodeURIComponent(username)}`, { password }),
+  deleteUser: (username) => request('DELETE', `/api/shares/users/${encodeURIComponent(username)}`),
+  createShare: (payload) => request('POST', '/api/shares', payload),
+  updateShare: (id, payload) => request('PUT', `/api/shares/${encodeURIComponent(id)}`, payload),
+  deleteShare: (id) => request('DELETE', `/api/shares/${encodeURIComponent(id)}`)
+}
+
 export const sshApi = {
   status: () => request('GET', '/api/ssh/status'),
   setConfig: (payload) => request('PUT', '/api/ssh/config', payload),

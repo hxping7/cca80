@@ -150,6 +150,7 @@ const nav = [
     ]
   },
   { to: '/nathub', icon: '⬡', label: 'NatHub' },
+  { to: '/shares', icon: '🗂', label: '共享管理' },
   { to: '/proxy', icon: '⇄', label: '代理管理' },
   { to: '/site', icon: '❖', label: '个人站点' },
   { to: '/music', icon: '♪', label: '音乐' }

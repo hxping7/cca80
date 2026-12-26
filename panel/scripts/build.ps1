@@ -42,6 +42,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "arm panel build failed" }
   & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $Dist "cca80-panel-helper") ./cmd/cca80-panel-helper
   if ($LASTEXITCODE -ne 0) { throw "arm helper build failed" }
+  & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $Dist "cca80-webdav") ./cmd/cca80-webdav
+  if ($LASTEXITCODE -ne 0) { throw "arm webdav build failed" }
 } finally { Pop-Location }
 
 function Assert-ArmElf($path) {
@@ -56,6 +58,7 @@ function Assert-ArmElf($path) {
 Step "Verify ARM ELF binaries"
 Assert-ArmElf (Join-Path $Dist "cca80-panel")
 Assert-ArmElf (Join-Path $Dist "cca80-panel-helper")
+Assert-ArmElf (Join-Path $Dist "cca80-webdav")
 $testBin = Join-Path $Dist "cca80-panel.exe"
 Write-Host ("    Test binary: {0:N0} bytes" -f (Get-Item $testBin).Length)
 
@@ -66,7 +69,8 @@ if (-not $NoStage) {
   New-Item -ItemType Directory -Force -Path (Join-Path $Stage "deploy") | Out-Null
   Copy-Item (Join-Path $Dist "cca80-panel") (Join-Path $Stage "cca80-panel")
   Copy-Item (Join-Path $Dist "cca80-panel-helper") (Join-Path $Stage "cca80-panel-helper")
-  foreach ($f in @("cca80-panel.service", "panel.env.example", "cca80-panel.sudoers", "install-board.sh")) {
+  Copy-Item (Join-Path $Dist "cca80-webdav") (Join-Path $Stage "cca80-webdav")
+  foreach ($f in @("cca80-panel.service", "cca80-webdav.service", "panel.env.example", "cca80-panel.sudoers", "install-board.sh")) {
     $src = Join-Path $Root "deploy\$f"
     $dst = Join-Path $Stage "deploy\$f"
     $txt = [System.IO.File]::ReadAllText($src).Replace("`r`n", "`n")

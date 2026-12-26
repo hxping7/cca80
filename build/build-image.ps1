@@ -48,6 +48,7 @@ $wslScript  = ConvertTo-WslPath (Join-Path $scriptDir "build-image.sh")
 $appBinaries = @(
     (Join-Path $projectDir "panel\dist\cca80-panel"),
     (Join-Path $projectDir "panel\dist\cca80-panel-helper"),
+    (Join-Path $projectDir "panel\dist\cca80-webdav"),
     (Join-Path $projectDir "iot-gateway\dist\cca80-iot"),
     (Join-Path $projectDir "relayd\relayd")
 )

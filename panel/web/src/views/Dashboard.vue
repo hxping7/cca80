@@ -81,6 +81,19 @@
         </div>
       </router-link>
 
+      <router-link to="/shares" class="tile" data-shares-tile>
+        <div class="tile-head">
+          <div class="tile-icon">🗂</div>
+          <span class="badge" :class="sharesBadge.class">{{ sharesBadge.text }}</span>
+        </div>
+        <div class="tile-title">共享管理</div>
+        <div class="tile-desc">一次配置 · Samba (SMB) + WebDAV</div>
+        <div class="tile-stats">
+          <div class="tile-stat"><span>共享用户</span><b>{{ shares.users }}</b></div>
+          <div class="tile-stat"><span>共享目录</span><b>{{ shares.shares }}</b></div>
+        </div>
+      </router-link>
+
       <router-link to="/nathub" class="tile">
         <div class="tile-head">
           <div class="tile-icon">⬡</div>
@@ -155,7 +168,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { systemApi, networkApi, bluetoothApi, nathubApi, proxyApi, siteApi, musicApi, iotApi } from '../api.js'
+import { systemApi, networkApi, bluetoothApi, nathubApi, proxyApi, siteApi, musicApi, iotApi, sharesApi } from '../api.js'
 
 const loading = ref(false)
 const summary = ref(null)
@@ -170,6 +183,14 @@ const proxy = reactive({
 })
 const site = reactive({ pages_count: null, files_count: null, home_slug: '' })
 const music = reactive({ counts: { local: 0, usb: 0, total: 0 }, radios: [] })
+const shares = reactive({ sambaEnabled: false, webdavEnabled: false, sambaSupported: false, webdavSupported: false, users: 0, shares: 0 })
+const sharesBadge = computed(() => {
+  const s = shares
+  if (s.sambaEnabled && s.webdavEnabled) return { text: 'SMB + WebDAV', class: 'ok' }
+  if (s.sambaEnabled) return { text: '仅 SMB', class: 'info' }
+  if (s.webdavEnabled) return { text: '仅 WebDAV', class: 'info' }
+  return { text: '未启用', class: 'muted' }
+})
 
 async function safe(p) {
   try { return await p } catch (e) { return null }
@@ -177,7 +198,7 @@ async function safe(p) {
 
 async function loadAll() {
   loading.value = true
-  const [sys, ov, wf, btSt, nhSt, px, st, lib, radios, iotHz] = await Promise.all([
+  const [sys, ov, wf, btSt, nhSt, px, st, lib, radios, iotHz, shSt] = await Promise.all([
     safe(systemApi.status()),
     safe(networkApi.overview()),
     safe(networkApi.wifiStatus()),
@@ -187,7 +208,8 @@ async function loadAll() {
     safe(siteApi.overview()),
     safe(musicApi.library('', 'all', false)),
     safe(musicApi.radios()),
-    safe(iotApi.health())
+    safe(iotApi.health()),
+    safe(sharesApi.status())
   ])
   if (sys) summary.value = sys
   if (ov) mgmtIp.value = ov.management_ip || ''
@@ -219,6 +241,14 @@ async function loadAll() {
   iot.online = !!(iotHz && iotHz.status === 'ok')
   iot.version = (iotHz && iotHz.version) || ''
   iot.status = (iotHz && iotHz.status) || ''
+  if (shSt) Object.assign(shares, {
+    sambaEnabled: !!shSt.samba_enabled,
+    webdavEnabled: !!shSt.webdav_enabled,
+    sambaSupported: !!shSt.samba_supported,
+    webdavSupported: !!shSt.webdav_supported,
+    users: Array.isArray(shSt.users) ? shSt.users.length : 0,
+    shares: Array.isArray(shSt.shares) ? shSt.shares.length : 0
+  })
   loading.value = false
 }
 

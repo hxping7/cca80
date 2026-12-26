@@ -6,10 +6,10 @@
 #   bash build/bake-apps.sh <mounted-rootfs>
 #
 # 默认从本仓库现有构建产物读取二进制（不入 Git）:
-#   panel/dist/cca80-panel, panel/dist/cca80-panel-helper
+#   panel/dist/cca80-panel, panel/dist/cca80-panel-helper, panel/dist/cca80-webdav
 #   iot-gateway/dist/cca80-iot, iot-gateway/deploy/cca80-iot-helper
 #   relayd/relayd
-# 可用 PANEL_BIN / PANEL_HELPER_BIN / IOT_BIN / RELAYD_BIN 环境变量覆盖。
+# 可用 PANEL_BIN / PANEL_HELPER_BIN / WEBDAV_BIN / IOT_BIN / RELAYD_BIN 环境变量覆盖。
 #
 # WiFi netplan（不再强制依赖构建者的真实 WiFi 凭据）:
 #   - 默认使用 relayd/20-br0-cca80.yaml：不含 WiFi 凭据的通用首启模板，首次通过
@@ -27,6 +27,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 PANEL_BIN="${PANEL_BIN:-$PROJECT_DIR/panel/dist/cca80-panel}"
 PANEL_HELPER_BIN="${PANEL_HELPER_BIN:-$PROJECT_DIR/panel/dist/cca80-panel-helper}"
+WEBDAV_BIN="${WEBDAV_BIN:-$PROJECT_DIR/panel/dist/cca80-webdav}"
 IOT_BIN="${IOT_BIN:-$PROJECT_DIR/iot-gateway/dist/cca80-iot}"
 RELAYD_BIN="${RELAYD_BIN:-$PROJECT_DIR/relayd/relayd}"
 WIFI_NETPLAN_EXPLICIT="${WIFI_NETPLAN:-}"
@@ -56,12 +57,12 @@ ce() {
 # ---------------------------------------------------------------------------
 # 0. 检查输入二进制与部署文件
 # ---------------------------------------------------------------------------
-for b in "$PANEL_BIN" "$PANEL_HELPER_BIN" "$IOT_BIN" "$RELAYD_BIN"; do
+for b in "$PANEL_BIN" "$PANEL_HELPER_BIN" "$WEBDAV_BIN" "$IOT_BIN" "$RELAYD_BIN"; do
     [ -f "$b" ] || die "缺少应用二进制: $b（先构建 panel / iot-gateway，并把 relayd/relayd 放到指定位置）"
     file "$b" | grep -q 'ELF 32-bit.*ARM' || die "不是 32 位 ARM ELF: $b"
 done
 for f in \
-    "$PANEL_DEPLOY/cca80-panel.service" "$PANEL_DEPLOY/panel.env.example" "$PANEL_DEPLOY/cca80-panel.sudoers" \
+    "$PANEL_DEPLOY/cca80-panel.service" "$PANEL_DEPLOY/cca80-webdav.service" "$PANEL_DEPLOY/panel.env.example" "$PANEL_DEPLOY/cca80-panel.sudoers" \
     "$IOT_DEPLOY/cca80-iot.service" "$IOT_DEPLOY/cca80-iot-helper" "$IOT_DEPLOY/cca80-iot.sudoers" \
     "$IOT_DEPLOY/config.example.json" "$IOT_DEPLOY/setup-sso-key.sh" \
     "$RELAYD_DIR/relayd.service" "$RELAYD_DIR/cca80-relayd-pre.sh" "$RELAYD_DIR/cca80-relayd-guard.sh" \
@@ -169,6 +170,9 @@ ssh_left="$(find "$MNT/root" "$MNT/home" -name authorized_keys 2>/dev/null || tr
 log "创建应用目录"
 ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /etc/cca80 /etc/cca80-ota /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d \
     /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/local-top
+# 统一共享管理：/etc/cca80-shares/config.json（root 0640），默认共享根目录 /srv/shares
+ce install -d -m 0750 -o root -g root /etc/cca80-shares
+ce install -d -m 0775 -o root -g root /srv/shares
 ce install -d -m 0750 -o cca80-iot -g cca80-iot /opt/cca80-iot /var/lib/cca80-iot
 ce install -d -m 0755 -o root -g root /etc/cca80-iot
 ce install -d -m 0750 -o cca80 -g cca80 \
@@ -182,6 +186,8 @@ ce install -d -m 0750 -o cca80 -g cca80 \
 log "安装 firerouter 面板二进制、服务、配置与 sudoers"
 install -m 0755 "$PANEL_BIN" "$MNT/opt/cca80-panel/cca80-panel"
 install -m 0755 "$PANEL_HELPER_BIN" "$MNT/usr/local/libexec/cca80-panel-helper"
+install -m 0755 "$WEBDAV_BIN" "$MNT/opt/cca80-panel/cca80-webdav"
+install -m 0644 "$PANEL_DEPLOY/cca80-webdav.service" "$MNT/etc/systemd/system/cca80-webdav.service"
 install -m 0644 "$PROJECT_DIR/panel/README.md" "$MNT/opt/cca80-panel/README.md"
 install -m 0640 "$PANEL_DEPLOY/panel.env.example" "$MNT/etc/cca80-panel/panel.env"
 ce chown root:cca80 /etc/cca80-panel/panel.env
@@ -315,39 +321,96 @@ printf '%s\n' "$ssh_helper_out" | grep -q '"authorized_keys":\[\]' || die "镜�
 log "helper ssh-status supported=true, authorized_keys=[]"
 
 # ---------------------------------------------------------------------------
+# 6.8 初始化统一共享配置（Samba + WebDAV 共用）并生成托管 smb.conf
+# ---------------------------------------------------------------------------
+log "检查 Samba/WebDAV 共享依赖并初始化 /etc/cca80-shares/config.json"
+ce test -x /usr/sbin/smbd || die "镜像内缺少 /usr/sbin/smbd（需在 build-image.sh 的 PACKAGES 中包含 samba samba-common-bin）"
+ce /bin/sh -c 'test -x /usr/sbin/smbpasswd || test -x /usr/bin/smbpasswd' || die "镜像内缺少 smbpasswd（/usr/sbin 或 /usr/bin，需安装 samba-common-bin）"
+ce /bin/sh -c 'test -x /usr/sbin/pdbedit || test -x /usr/bin/pdbedit' || die "镜像内缺少 pdbedit（/usr/sbin 或 /usr/bin，需安装 samba）"
+ce /bin/sh -c 'test -x /usr/bin/testparm || test -x /usr/sbin/testparm' || die "镜像内缺少 testparm（需安装 samba）"
+ce test -x /opt/cca80-panel/cca80-webdav || die "镜像内缺少 /opt/cca80-panel/cca80-webdav"
+share_init_out="$(ce /usr/local/libexec/cca80-panel-helper share-init 2>&1 || true)"
+printf '%s\n' "$share_init_out" | grep -q '"ok":true' || die "镜像内 helper share-init 失败: $share_init_out"
+share_status_out="$(ce /usr/local/libexec/cca80-panel-helper share-status 2>/dev/null || true)"
+printf '%s\n' "$share_status_out" | grep -q '"samba_supported":true' || die "镜像内 helper share-status 未报告 samba_supported=true: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"webdav_supported":true' || die "镜像内 helper share-status 未报告 webdav_supported=true: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"samba_enabled":true' || die "共享默认配置未启用 Samba: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"webdav_enabled":true' || die "共享默认配置未启用 WebDAV: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"webdav_port":8081' || die "共享默认 WebDAV 端口不是 8081: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"users":\[\]' || die "镜像共享配置应初始为空用户: $share_status_out"
+printf '%s\n' "$share_status_out" | grep -q '"shares":\[\]' || die "镜像共享配置应初始为空共享目录: $share_status_out"
+[ -f "$MNT/etc/cca80-shares/config.json" ] || die "缺少 /etc/cca80-shares/config.json"
+[ "$(stat -c '%u:%g %a' "$MNT/etc/cca80-shares/config.json")" = "0:0 640" ] || die "/etc/cca80-shares/config.json 属主/权限应为 root:root 0640，实际 $(stat -c '%u:%g %a' "$MNT/etc/cca80-shares/config.json")"
+[ "$(stat -c '%u:%g %a' "$MNT/etc/cca80-shares")" = "0:0 750" ] || die "/etc/cca80-shares 属主/权限应为 root:root 0750"
+if [ ! -s "$MNT/etc/cca80-shares/config.json" ]; then die "共享配置为空"; fi
+if grep -q '"password_hash"' "$MNT/etc/cca80-shares/config.json"; then die "默认共享配置不应含用户密码哈希（应为空用户）"; fi
+if grep -Eq '"password"[[:space:]]*:' "$MNT/etc/cca80-shares/config.json"; then die "共享配置不得保存明文 password 字段"; fi
+[ -f "$MNT/etc/samba/smb.conf" ] || die "helper share-init 未生成 /etc/samba/smb.conf"
+grep -q '^# Managed by firerouter panel (/shares); DO NOT EDIT MANUALLY\.$' "$MNT/etc/samba/smb.conf" \
+    || die "/etc/samba/smb.conf 不是面板托管配置"
+grep -q '^   server min protocol = SMB2_02$' "$MNT/etc/samba/smb.conf" || die "smb.conf 缺少 SMB2_02 最小协议限制"
+grep -q '^   map to guest = never$' "$MNT/etc/samba/smb.conf" || die "smb.conf 未禁止匿名/来宾访问"
+grep -q '^   smb ports = 445$' "$MNT/etc/samba/smb.conf" || die "smb.conf 未限定 445 端口"
+log "helper share-status: samba_supported=true, webdav_supported=true, webdav_port=8081, users=[], shares=[]；smb.conf 为托管配置"
+
+# ---------------------------------------------------------------------------
 # 7. 启用服务并做镜像内校验
 # ---------------------------------------------------------------------------
-log "启用 cca80-panel / cca80-iot / relayd / cca80-setup-dhcp / cca80-relayd-guard.timer"
+log "启用 cca80-panel / cca80-iot / cca80-webdav / smbd / relayd / cca80-setup-dhcp / cca80-relayd-guard.timer"
 enable_unit() {
     local unit="$1" target="$2"
     ce systemctl enable "$unit" >/dev/null 2>&1 || true
     mkdir -p "$MNT/etc/systemd/system/$target.wants"
     ln -sfn "/etc/systemd/system/$unit" "$MNT/etc/systemd/system/$target.wants/$unit"
 }
+# 发行版自带的单元（如 smbd.service 位于 /usr/lib/systemd/system）需指向真实路径，不能指向 /etc/systemd/system。
+enable_distro_unit() {
+    local unit="$1" target="$2" rel="" p
+    if [ -L "$MNT/etc/systemd/system/$target.wants/$unit" ] || [ -e "$MNT/etc/systemd/system/$target.wants/$unit" ]; then
+        return 0
+    fi
+    for p in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+        if [ -f "$MNT$p/$unit" ]; then rel="$p/$unit"; break; fi
+    done
+    [ -n "$rel" ] || die "镜像内找不到单元文件: $unit"
+    mkdir -p "$MNT/etc/systemd/system/$target.wants"
+    ln -sfn "$rel" "$MNT/etc/systemd/system/$target.wants/$unit"
+}
 enable_unit cca80-panel.service multi-user.target
 enable_unit cca80-iot.service multi-user.target
+enable_unit cca80-webdav.service multi-user.target
+enable_distro_unit smbd.service multi-user.target
 enable_unit relayd.service multi-user.target
 enable_unit cca80-setup-dhcp.service multi-user.target
 enable_unit cca80-relayd-guard.timer timers.target
 
 log "镜像内验证：二进制、权限、systemd enable、netplan generate"
-for f in /opt/cca80-panel/cca80-panel /opt/cca80-iot/cca80-iot /usr/local/libexec/cca80-panel-helper \
+for f in /opt/cca80-panel/cca80-panel /opt/cca80-panel/cca80-webdav /opt/cca80-iot/cca80-iot /usr/local/libexec/cca80-panel-helper \
          /usr/local/libexec/cca80-iot-helper /usr/local/sbin/relayd; do
     ce test -x "$f" || die "镜像内缺少可执行文件: $f"
 done
 cmp -s "$PANEL_BIN" "$MNT/opt/cca80-panel/cca80-panel" || die "panel 二进制复制不一致"
 cmp -s "$PANEL_HELPER_BIN" "$MNT/usr/local/libexec/cca80-panel-helper" || die "panel helper 复制不一致"
+cmp -s "$WEBDAV_BIN" "$MNT/opt/cca80-panel/cca80-webdav" || die "cca80-webdav 二进制复制不一致"
 cmp -s "$IOT_BIN" "$MNT/opt/cca80-iot/cca80-iot" || die "cca80-iot 二进制复制不一致"
 cmp -s "$RELAYD_BIN" "$MNT/usr/local/sbin/relayd" || die "relayd 二进制复制不一致"
 
 for link in \
     etc/systemd/system/multi-user.target.wants/cca80-panel.service \
     etc/systemd/system/multi-user.target.wants/cca80-iot.service \
+    etc/systemd/system/multi-user.target.wants/cca80-webdav.service \
     etc/systemd/system/multi-user.target.wants/relayd.service \
     etc/systemd/system/multi-user.target.wants/cca80-setup-dhcp.service \
     etc/systemd/system/timers.target.wants/cca80-relayd-guard.timer; do
     [ -L "$MNT/$link" ] || die "服务未 enable: /$link"
 done
+[ -L "$MNT/etc/systemd/system/multi-user.target.wants/smbd.service" ] || [ -e "$MNT/etc/systemd/system/multi-user.target.wants/smbd.service" ] \
+    || die "smbd.service 未 enable"
+if [ ! -f "$MNT/usr/lib/systemd/system/smbd.service" ] && [ ! -f "$MNT/lib/systemd/system/smbd.service" ] && [ ! -f "$MNT/etc/systemd/system/smbd.service" ]; then
+    die "镜像内缺少 smbd.service 单元文件（samba 软件包异常）"
+fi
+ce test -f /etc/systemd/system/cca80-webdav.service || die "镜像内缺少 cca80-webdav.service 单元"
+log "服务已 enable：panel / iot / webdav / smbd / relayd / setup-dhcp / relayd-guard.timer"
 ce test -x /usr/local/sbin/cca80-wifi-configured || die "镜像内缺少 cca80-wifi-configured"
 ce test -x /usr/local/sbin/cca80-setup-dhcp-pre || die "镜像内缺少 cca80-setup-dhcp-pre"
 ce test -f /etc/cca80/setup-dnsmasq.conf || die "镜像内缺少 setup-dnsmasq.conf"

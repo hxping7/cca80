@@ -1621,7 +1621,281 @@ test('ssh: unsupported sshd rejects mutations with 409 ssh_unsupported', async (
 });
 
 /* =======================================================================
- * 11. Rate limiting (last: consumes the failure budget)
+ * 11. Unified share management (Samba + WebDAV via helper share-*)
+ * ===================================================================== */
+
+test('shares: endpoints require auth; unified users/shares/settings CRUD with validation and error mapping', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-shares-intg-')), 'state.json');
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SHARES_STATE: stateFile } });
+  try {
+    assert.ok(p.healthy, 'shares test panel healthy');
+
+    // 未登录全部 401
+    for (const req of [
+      { method: 'GET', p: '/api/shares/status' },
+      { method: 'PUT', p: '/api/shares/settings', body: { samba_enabled: true, webdav_enabled: true, webdav_port: 8081 } },
+      { method: 'POST', p: '/api/shares/users', body: { username: 'alice', password: 'Abcd1234' } },
+      { method: 'PUT', p: '/api/shares/users/alice', body: { password: 'Abcd1234' } },
+      { method: 'DELETE', p: '/api/shares/users/alice' },
+      { method: 'POST', p: '/api/shares', body: { name: 'media', path: '/srv/shares/media', acl: { alice: 'rw' } } },
+      { method: 'PUT', p: '/api/shares/abcdef123456', body: { name: 'media', path: '/srv/shares/media', acl: { alice: 'rw' } } },
+      { method: 'DELETE', p: '/api/shares/abcdef123456' },
+    ]) {
+      const r = await h.request(p, req);
+      assert.equal(r.status, 401, `${req.method} ${req.p} -> ${r.text}`);
+    }
+
+    const good = await h.login(p, 'admin', p.adminPassword);
+    const tok = good.token;
+    const calls = (cmd) => p.helperRecords().filter((r) => r.argv[0] === cmd);
+
+    const st0 = await h.request(p, { p: '/api/shares/status', token: tok });
+    assert.equal(st0.status, 200, st0.text);
+    assert.equal(st0.json.samba_supported, true);
+    assert.equal(st0.json.webdav_supported, true);
+    assert.equal(st0.json.samba_enabled, false);
+    assert.equal(st0.json.webdav_enabled, false);
+    assert.equal(st0.json.samba_active, false);
+    assert.equal(st0.json.webdav_active, false);
+    assert.equal(st0.json.webdav_port, 8081);
+    assert.equal(st0.json.config_file, '/etc/cca80-shares/config.json');
+    assert.deepEqual(st0.json.users, []);
+    assert.deepEqual(st0.json.shares, []);
+    const shareMutationsBeforeValidation = p.helperRecords().filter((r) =>
+      ['share-settings-set', 'share-user-set', 'share-user-delete', 'share-set', 'share-delete'].includes(r.argv[0]),
+    ).length;
+
+    // ---- 本地校验失败：400 且不调用 helper ----
+    const badSettings = [
+      { samba_enabled: true, webdav_enabled: true },
+      { samba_enabled: true, webdav_enabled: true, webdav_port: 80 },
+      { samba_enabled: true, webdav_enabled: true, webdav_port: 445 },
+      { samba_enabled: true, webdav_enabled: true, webdav_port: 8090 },
+      { samba_enabled: true, webdav_enabled: true, webdav_port: 0 },
+      { samba_enabled: true, webdav_enabled: true, webdav_port: 65536 },
+      { samba_enabled: true, webdav_port: 8081 },
+    ];
+    for (const body of badSettings) {
+      const r = await h.request(p, { method: 'PUT', p: '/api/shares/settings', token: tok, body });
+      assert.equal(r.status, 400, `bad settings ${JSON.stringify(body)} -> ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    for (const body of [
+      { username: 'a', password: 'Abcd12345' },
+      { username: '1alice', password: 'Abcd12345' },
+      { username: 'bad name', password: 'Abcd12345' },
+      { username: 'root', password: 'Abcd12345' },
+      { username: 'systemd-foo', password: 'Abcd12345' },
+      { username: 'alice', password: 'short1' },
+      { username: 'alice', password: 'a'.repeat(129) },
+    ]) {
+      const r = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body });
+      assert.equal(r.status, 400, `bad user ${body.username} -> ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    for (const [method, pth, body] of [
+      ['PUT', '/api/shares/users/1bad', { password: 'Abcd12345' }],
+      ['PUT', '/api/shares/users/root', { password: 'Abcd12345' }],
+      ['PUT', '/api/shares/users/alice', { password: 'short1' }],
+      ['DELETE', '/api/shares/users/a', undefined],
+      ['DELETE', '/api/shares/users/root', undefined],
+    ]) {
+      const r = await h.request(p, { method, p: pth, token: tok, body });
+      assert.equal(r.status, 400, `${method} ${pth} -> ${r.text}`);
+    }
+    const badShares = [
+      { name: 'Bad Name', path: '/srv/shares/media', acl: { alice: 'rw' } },
+      { name: 'global', path: '/srv/shares/media', acl: { alice: 'rw' } },
+      { name: 'ipc$', path: '/srv/shares/media', acl: { alice: 'rw' } },
+      { name: 'media', path: 'relative/path', acl: { alice: 'rw' } },
+      { name: 'media', path: '/', acl: { alice: 'rw' } },
+      { name: 'media', path: '/etc/passwd', acl: { alice: 'rw' } },
+      { name: 'media', path: '/srv/../etc', acl: { alice: 'rw' } },
+      { name: 'media', path: '/srv/shares/media', acl: {} },
+      { name: 'media', path: '/srv/shares/media', acl: { alice: 'rwx' } },
+    ];
+    for (const body of badShares) {
+      const r = await h.request(p, { method: 'POST', p: '/api/shares', token: tok, body });
+      assert.equal(r.status, 400, `bad share ${JSON.stringify(body)} -> ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    for (const [method, pth] of [
+      ['PUT', '/api/shares/not-hex!'],
+      ['PUT', '/api/shares/' + 'g'.repeat(8)],
+      ['PUT', '/api/shares/' + 'a'.repeat(40)],
+      ['DELETE', '/api/shares/UPPER'],
+      ['DELETE', '/api/shares/' + 'a'.repeat(40)],
+    ]) {
+      const r = await h.request(p, { method, p: pth, token: tok, body: method === 'PUT' ? { name: 'media', path: '/srv/shares/media', acl: { alice: 'rw' } } : undefined });
+      assert.equal(r.status, 400, `${method} ${pth} -> ${r.text}`);
+    }
+    assert.equal(
+      p.helperRecords().filter((r) =>
+        ['share-settings-set', 'share-user-set', 'share-user-delete', 'share-set', 'share-delete'].includes(r.argv[0]),
+      ).length,
+      shareMutationsBeforeValidation,
+      'local validation failures must not call helper mutation commands: ' + JSON.stringify(
+        p.helperRecords().filter((r) => ['share-settings-set', 'share-user-set', 'share-user-delete', 'share-set', 'share-delete'].includes(r.argv[0])),
+      ),
+    );
+
+    // ---- 协议设置 ----
+    const set1 = await h.request(p, {
+      method: 'PUT', p: '/api/shares/settings', token: tok,
+      body: { samba_enabled: true, webdav_enabled: true, webdav_port: 8082 },
+    });
+    assert.equal(set1.status, 200, set1.text);
+    assert.equal(set1.json.ok, true);
+    assert.equal(set1.json.status.samba_enabled, true);
+    assert.equal(set1.json.status.samba_active, true);
+    assert.equal(set1.json.status.webdav_enabled, true);
+    assert.equal(set1.json.status.webdav_active, true);
+    assert.equal(set1.json.status.webdav_port, 8082);
+    assert.deepEqual(calls('share-settings-set')[0].argv.slice(1), [
+      '--samba-enabled', 'true', '--webdav-enabled', 'true', '--webdav-port', '8082',
+    ]);
+
+    // ---- 用户 ----
+    const pwAlice = 'AliceSecret#2026';
+    const addA = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body: { username: 'alice', password: pwAlice } });
+    assert.equal(addA.status, 200, addA.text);
+    assert.equal(addA.json.ok, true);
+    assert.deepEqual(addA.json.status.users, [{ username: 'alice', password_set: true }]);
+    assert.ok(!addA.text.includes(pwAlice), 'create user response must not echo password');
+    const uArgs = calls('share-user-set')[0].argv.slice(1);
+    assert.deepEqual(uArgs.slice(0, 4), ['--username', 'alice', '--create', 'true']);
+    const pwIdx = uArgs.indexOf('--password-b64');
+    assert.ok(pwIdx >= 0, 'password passed as base64');
+    assert.equal(Buffer.from(uArgs[pwIdx + 1], 'base64').toString('utf8'), pwAlice);
+    assert.ok(!JSON.stringify(p.helperRecords()).includes(pwAlice), 'helper argv/log must not contain plaintext password');
+
+    const addB = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body: { username: 'bob', password: 'BobSecret#2026' } });
+    assert.equal(addB.status, 200, addB.text);
+    assert.equal(addB.json.status.users.length, 2);
+
+    // 重复用户 / 冲突 / 应用失败 → 409；不存在 → 404
+    const dup = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body: { username: 'alice', password: 'Another#2026' } });
+    assert.equal(dup.status, 409, dup.text);
+    assert.equal(dup.json.error.code, 'share_user_exists');
+    const conflict = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body: { username: 'conflictuser', password: 'Another#2026' } });
+    assert.equal(conflict.status, 409, conflict.text);
+    assert.equal(conflict.json.error.code, 'share_user_conflict');
+    const appFail = await h.request(p, { method: 'POST', p: '/api/shares/users', token: tok, body: { username: 'failapply', password: 'Another#2026' } });
+    assert.equal(appFail.status, 409, appFail.text);
+    assert.equal(appFail.json.error.code, 'share_apply_failed');
+    const missU = await h.request(p, { method: 'PUT', p: '/api/shares/users/nosuch', token: tok, body: { password: 'Another#2026' } });
+    assert.equal(missU.status, 404, missU.text);
+    assert.equal(missU.json.error.code, 'share_user_not_found');
+    const missDel = await h.request(p, { method: 'DELETE', p: '/api/shares/users/nosuch', token: tok });
+    assert.equal(missDel.status, 404, missDel.text);
+    assert.equal(missDel.json.error.code, 'share_user_not_found');
+
+    // 重置密码：--create false + 新密码编码
+    const pw2 = 'AliceNewPass#2026';
+    const reset = await h.request(p, { method: 'PUT', p: '/api/shares/users/alice', token: tok, body: { password: pw2 } });
+    assert.equal(reset.status, 200, reset.text);
+    assert.equal(reset.json.ok, true);
+    const setCalls = calls('share-user-set');
+    const lastUserArgs = setCalls[setCalls.length - 1].argv.slice(1);
+    assert.deepEqual(lastUserArgs.slice(0, 4), ['--username', 'alice', '--create', 'false']);
+    assert.equal(Buffer.from(lastUserArgs[lastUserArgs.indexOf('--password-b64') + 1], 'base64').toString('utf8'), pw2);
+    assert.ok(!reset.text.includes(pw2), 'reset password response must not echo password');
+
+    // ---- 共享目录 ----
+    const mk = await h.request(p, {
+      method: 'POST', p: '/api/shares', token: tok,
+      body: { name: 'Media', path: '/srv/shares/media', comment: '家庭影音', acl: { alice: 'rw', bob: 'ro' } },
+    });
+    assert.equal(mk.status, 200, mk.text);
+    assert.equal(mk.json.ok, true);
+    assert.equal(mk.json.status.shares.length, 1);
+    const sh = mk.json.status.shares[0];
+    assert.match(sh.id, /^[0-9a-f]{1,32}$/);
+    assert.equal(sh.name, 'media');
+    assert.equal(sh.path, '/srv/shares/media');
+    assert.equal(sh.comment, '家庭影音');
+    assert.deepEqual(sh.acl, { alice: 'rw', bob: 'ro' });
+    const setCall = calls('share-set')[0].argv.slice(1);
+    assert.deepEqual(setCall.slice(0, 5), ['--id', '', '--name', 'media', '--path']);
+    assert.equal(setCall[5], '/srv/shares/media');
+    assert.equal(Buffer.from(setCall[setCall.indexOf('--comment-b64') + 1], 'base64').toString('utf8'), '家庭影音');
+    assert.deepEqual(JSON.parse(Buffer.from(setCall[setCall.indexOf('--acl-b64') + 1], 'base64').toString('utf8')), { alice: 'rw', bob: 'ro' });
+
+    // helper 级错误映射：不存在用户 400（helper invalid_argument）、重名/应用失败 409、不存在 ID 404
+    const ghost = await h.request(p, { method: 'POST', p: '/api/shares', token: tok, body: { name: 'ghost', path: '/srv/shares/ghost', acl: { ghost: 'rw' } } });
+    assert.equal(ghost.status, 400, ghost.text);
+    assert.equal(ghost.json.error.code, 'invalid_argument');
+    const dupName = await h.request(p, { method: 'POST', p: '/api/shares', token: tok, body: { name: 'MEDIA', path: '/srv/shares/other', acl: { alice: 'rw' } } });
+    assert.equal(dupName.status, 409, dupName.text);
+    assert.equal(dupName.json.error.code, 'share_name_exists');
+    const failShare = await h.request(p, { method: 'POST', p: '/api/shares', token: tok, body: { name: 'failapply', path: '/srv/fail-apply', acl: { alice: 'rw' } } });
+    assert.equal(failShare.status, 409, failShare.text);
+    assert.equal(failShare.json.error.code, 'share_apply_failed');
+    for (const method of ['PUT', 'DELETE']) {
+      const r = await h.request(p, {
+        method, p: '/api/shares/ffffffffffff', token: tok,
+        body: method === 'PUT' ? { name: 'media', path: '/srv/shares/media', acl: { alice: 'rw' } } : undefined,
+      });
+      assert.equal(r.status, 404, `${method} missing share -> ${r.text}`);
+      assert.equal(r.json.error.code, 'share_not_found');
+    }
+
+    // 更新共享（改名/改权限）
+    const upd = await h.request(p, {
+      method: 'PUT', p: `/api/shares/${sh.id}`, token: tok,
+      body: { name: 'media2', path: '/srv/shares/media2', comment: '更新', acl: { alice: 'ro', bob: 'rw' } },
+    });
+    assert.equal(upd.status, 200, upd.text);
+    assert.equal(upd.json.status.shares.length, 1);
+    assert.equal(upd.json.status.shares[0].id, sh.id);
+    assert.equal(upd.json.status.shares[0].name, 'media2');
+    assert.equal(upd.json.status.shares[0].path, '/srv/shares/media2');
+    assert.deepEqual(upd.json.status.shares[0].acl, { alice: 'ro', bob: 'rw' });
+
+    // 删除用户会从共享 ACL 中移除
+    const delBob = await h.request(p, { method: 'DELETE', p: '/api/shares/users/bob', token: tok });
+    assert.equal(delBob.status, 200, delBob.text);
+    assert.deepEqual(delBob.json.status.users, [{ username: 'alice', password_set: true }]);
+    assert.deepEqual(delBob.json.status.shares[0].acl, { alice: 'ro' });
+
+    // 删除共享
+    const delSh = await h.request(p, { method: 'DELETE', p: `/api/shares/${sh.id}`, token: tok });
+    assert.equal(delSh.status, 200, delSh.text);
+    assert.equal(delSh.json.status.shares.length, 0);
+    assert.equal(delSh.json.status.users.length, 1);
+  } finally {
+    await p.stop();
+    try { fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('shares: unsupported Samba/WebDAV reject enabling with 409 and status flags reflect support', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-shares-unsup-')), 'state.json');
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SHARES_STATE: stateFile, CCA80_FAKE_SAMBA_SUPPORTED: '0', CCA80_FAKE_WEBDAV_SUPPORTED: '0' } });
+  try {
+    assert.ok(p.healthy, 'shares unsupported panel healthy');
+    const good = await h.login(p, 'admin', p.adminPassword);
+    const tok = good.token;
+    const st = await h.request(p, { p: '/api/shares/status', token: tok });
+    assert.equal(st.status, 200, st.text);
+    assert.equal(st.json.samba_supported, false);
+    assert.equal(st.json.webdav_supported, false);
+    const s1 = await h.request(p, { method: 'PUT', p: '/api/shares/settings', token: tok, body: { samba_enabled: true, webdav_enabled: false, webdav_port: 8081 } });
+    assert.equal(s1.status, 409, s1.text);
+    assert.equal(s1.json.error.code, 'share_samba_unsupported');
+    const s2 = await h.request(p, { method: 'PUT', p: '/api/shares/settings', token: tok, body: { samba_enabled: false, webdav_enabled: true, webdav_port: 8081 } });
+    assert.equal(s2.status, 409, s2.text);
+    assert.equal(s2.json.error.code, 'share_webdav_unsupported');
+  } finally {
+    await p.stop();
+    try { fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+/* =======================================================================
+ * 12. Rate limiting (last: consumes the failure budget)
  * ===================================================================== */
 
 test('auth: repeated failed logins eventually return 429', async (t) => {

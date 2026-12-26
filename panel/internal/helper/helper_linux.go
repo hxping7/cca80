@@ -98,6 +98,20 @@ func runLinux(cmd string, args []string) int {
 		return cmdSshService(args)
 	case "ssh-root-password":
 		return cmdSshRootPassword(args)
+	case "share-init":
+		return cmdShareInit()
+	case "share-status":
+		return cmdShareStatus()
+	case "share-settings-set":
+		return cmdShareSettingsSet(args)
+	case "share-user-set":
+		return cmdShareUserSet(args)
+	case "share-user-delete":
+		return cmdShareUserDelete(args)
+	case "share-set":
+		return cmdShareSet(args)
+	case "share-delete":
+		return cmdShareDelete(args)
 	}
 	return writeErr("unknown_command", cmd)
 }

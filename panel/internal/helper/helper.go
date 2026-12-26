@@ -24,7 +24,9 @@ func Run(argv []string) int {
 		"proxy-start", "proxy-stop", "proxy-status", "audio-status",
 		"ota-status", "ota-arm", "ota-disarm", "ota-reboot",
 		"ssh-status", "ssh-config-set", "ssh-authorized-add", "ssh-authorized-remove",
-		"ssh-service", "ssh-root-password":
+		"ssh-service", "ssh-root-password",
+		"share-init", "share-status", "share-settings-set", "share-user-set", "share-user-delete",
+		"share-set", "share-delete":
 		return runLinux(cmd, args)
 	}
 	writeErr("unknown_command", "未知子命令: "+cmd)

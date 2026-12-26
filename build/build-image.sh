@@ -13,7 +13,7 @@
 #      (基线 minimal.img 不存在或指定 --rebuild-base 时自动调用 ./compile.sh)
 #   2) 给 sun9i-a80-cubieboard4.dts 打上 USB/蓝牙补丁并重新编译 dtb
 #   3) 复制基线 minimal.img → 扩到 2GiB → 扩分区/ext4
-#   4) loop 挂载: 替换 /boot/dtb 下的 dtb; chroot(qemu-arm) 安装 bluez 及常用工具,
+#   4) loop 挂载: 替换 /boot/dtb 下的 dtb; chroot(qemu-arm) 安装 bluez/samba 及常用工具,
 #      systemctl enable bluetooth; 调用 bake-apps.sh 预装 panel / firerouterIoT / relayd;
 #      清理 apt 缓存/日志
 #   5) 卸载 → e2fsck → resize2fs -M → 收缩分区 → 截断镜像 → 生成 sha256 → 拷贝输出
@@ -51,7 +51,7 @@ WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
 WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
 MNT="${MNT:-/mnt/cca80-build-root}"
 
-PACKAGES=(bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace)
+PACKAGES=(bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace samba samba-common-bin)
 DTS_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dts"
 DTB_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dtb"
 DTB_NAME="sun9i-a80-cubieboard4.dtb"
@@ -341,9 +341,15 @@ EOF
     # 4.4 镜像内验证
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bluez | grep -q 'install ok installed' || die "bluez 未安装成功"
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bridge-utils | grep -q 'install ok installed' || die "bridge-utils 未安装成功"
+    chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' samba | grep -q 'install ok installed' || die "samba 未安装成功"
+    chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' samba-common-bin | grep -q 'install ok installed' || die "samba-common-bin 未安装成功"
+    [ -x "$MNT/usr/sbin/smbd" ] || die "镜像内缺少 /usr/sbin/smbd"
+    [ -x "$MNT/usr/sbin/smbpasswd" ] || [ -x "$MNT/usr/bin/smbpasswd" ] || die "镜像内缺少 smbpasswd（/usr/sbin 或 /usr/bin）"
+    [ -x "$MNT/usr/sbin/pdbedit" ] || [ -x "$MNT/usr/bin/pdbedit" ] || die "镜像内缺少 pdbedit（/usr/sbin 或 /usr/bin）"
+    [ -x "$MNT/usr/bin/testparm" ] || [ -x "$MNT/usr/sbin/testparm" ] || die "镜像内缺少 testparm"
     [ -x "$MNT/usr/sbin/brctl" ] || die "镜像内缺少 /usr/sbin/brctl"
     [ -f "$MNT/etc/netplan/20-wifi-cca80.yaml" ] || warn "未找到 /etc/netplan/20-wifi-cca80.yaml（基线镜像应已内置）"
-    info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, WiFi netplan 保留；基线预置 authorized_keys 将由 bake 清理"
+    info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, samba/samba-common-bin 已安装；基线预置 authorized_keys 将由 bake 清理"
 
     # 4.45 预装 panel / firerouterIoT / relayd（替换基线 WiFi netplan，写入服务与配置）
     log "[4.6/7] 预装 firerouter panel / firerouterIoT / relayd"

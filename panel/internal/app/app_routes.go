@@ -48,6 +48,16 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/ota/disarm", a.handleOtaDisarm)
 	m.HandleFunc("DELETE /api/ota/firmware", a.handleOtaDeleteFirmware)
 
+	// 共享管理（统一 Samba / WebDAV 用户、目录与权限）
+	m.HandleFunc("GET /api/shares/status", a.handleSharesStatus)
+	m.HandleFunc("PUT /api/shares/settings", a.handleSharesSettingsPut)
+	m.HandleFunc("POST /api/shares/users", a.handleShareUserCreate)
+	m.HandleFunc("PUT /api/shares/users/{username}", a.handleShareUserUpdate)
+	m.HandleFunc("DELETE /api/shares/users/{username}", a.handleShareUserDelete)
+	m.HandleFunc("POST /api/shares", a.handleShareCreate)
+	m.HandleFunc("PUT /api/shares/{id}", a.handleShareUpdate)
+	m.HandleFunc("DELETE /api/shares/{id}", a.handleShareDelete)
+
 	// SSH 配置
 	m.HandleFunc("GET /api/ssh/status", a.handleSSHStatus)
 	m.HandleFunc("PUT /api/ssh/config", a.handleSSHConfigPut)
