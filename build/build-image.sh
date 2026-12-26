@@ -12,13 +12,13 @@
 #      systemctl enable bluetooth; 清理 apt 缓存/日志
 #   5) 卸载 → e2fsck → resize2fs -M → 收缩分区 → 截断镜像 → 生成 sha256 → 拷贝输出
 #
-# 用法 (WSL2 Ubuntu-22.04, root):
-#   bash /mnt/e/work/cca80/build/build-image.sh
-#   bash /mnt/e/work/cca80/build/build-image.sh --rebuild-base     # 强制重跑 Armbian 编译
-#   bash /mnt/e/work/cca80/build/build-image.sh --help
-# Windows 入口:
-#   powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1
-#   powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1 -RebuildBase
+# 用法 (WSL2 Ubuntu-22.04, root；在项目根目录执行):
+#   bash build/build-image.sh
+#   bash build/build-image.sh --rebuild-base     # 强制重跑 Armbian 编译
+#   bash build/build-image.sh --help
+# Windows 入口（在项目根目录执行）:
+#   powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
+#   powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -RebuildBase
 #
 # 注意: 成品刷入 eMMC 后必须【断电冷启动】，不要 telinit 6 / reboot / poweroff
 #       (旧 ext4 在 put_super 会回写旧超级块覆盖新镜像主超级块, 详见 Armbian迁移记录.md §5)
@@ -28,13 +28,16 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-ARMBIAN_DIR="${ARMBIAN_DIR:-/home/hxp/cca80/armbian-build}"
+# 构建缓存默认放在 WSL 原生文件系统（$HOME/.cache/cca80），避免在 /mnt/<盘符> 上
+# 跑 Armbian 编译和 loop 挂载；可用 CCA80_BUILD_CACHE / ARMBIAN_DIR / WORK_DIR 覆盖。
+BUILD_CACHE_ROOT="${CCA80_BUILD_CACHE:-${HOME:-/root}/.cache/cca80}"
+ARMBIAN_DIR="${ARMBIAN_DIR:-$BUILD_CACHE_ROOT/armbian-build}"
 ARMBIAN_REPO="${ARMBIAN_REPO:-https://gitee.com/mirrors_Armbian/build}"
 ARMBIAN_PIN="75472e6eb96f46129ff47a49059832d25ea64ce1"
 WORKTREE="${WORKTREE:-}"
 PATCH_FILE="${PATCH_FILE:-$SCRIPT_DIR/sun9i-a80-cubieboard4-usb-bt.dts.patch}"
 OUT_DIR="${OUT_DIR:-$PROJECT_DIR/armbian}"
-WORK_DIR="${WORK_DIR:-/home/hxp/cca80/final}"
+WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
 WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
 MNT="${MNT:-/mnt/cca80-build-root}"
 
@@ -65,11 +68,11 @@ usage() {
 选项:
   --rebuild-base      强制重新执行 Armbian ./compile.sh 生成基线 minimal.img（耗时很长）
   --base <img>        指定基线 minimal.img（默认自动查找 output/images 下最新的）
-  --out-dir <dir>     成品输出目录（默认 <项目>/armbian，即 /mnt/e/work/cca80/armbian）
+  --out-dir <dir>     成品输出目录（默认 <项目目录>/armbian）
   --name <file>       成品镜像文件名（默认 CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img）
-  --work-img <file>   中间工作镜像（默认 /home/hxp/cca80/final/cca80-build.img，不会动已验收的 cca80-work.img）
+  --work-img <file>   中间工作镜像（默认 $HOME/.cache/cca80/final/cca80-build.img，不会动已验收的 cca80-work.img）
   -h, --help          显示帮助
-环境变量: ARMBIAN_DIR / WORKTREE / PATCH_FILE / WORK_DIR / OUT_DIR
+环境变量: ARMBIAN_DIR / WORKTREE / PATCH_FILE / WORK_DIR / OUT_DIR / CCA80_BUILD_CACHE
 EOF
 }
 

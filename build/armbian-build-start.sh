@@ -1,5 +1,7 @@
 #!/bin/bash
-cd /home/hxp/cca80/armbian-build
+set -e
+ARMBIAN_DIR="${ARMBIAN_DIR:-${HOME:-/root}/.cache/cca80/armbian-build}"
+cd "$ARMBIAN_DIR"
 sed -i 's/^KERNEL_TARGET="current,edge"/KERNEL_TARGET="legacy,current,edge"/' config/boards/cubieboard4.csc
 grep -n '^KERNEL_TARGET' config/boards/cubieboard4.csc
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY

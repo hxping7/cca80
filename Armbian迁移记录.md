@@ -150,13 +150,15 @@
 **用法（Windows 一键，推荐）**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1
+powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 # 可选: -RebuildBase  强制重跑 Armbian ./compile.sh 生成基线镜像（耗时很长）
 #        -OutDir <目录> -Name <文件名>   改输出位置/文件名
 #        -Base <基线img>                 指定基线 minimal.img
 ```
 
-等价 WSL 命令：`wsl.exe -d Ubuntu-22.04 -u root -- bash /mnt/e/work/cca80/build/build-image.sh`
+等价 WSL 命令（在项目根目录执行）：`wsl.exe -d Ubuntu-22.04 -u root -- bash build/build-image.sh`
+
+路径约定：脚本根据自身位置定位项目目录，输出默认写到 `<项目目录>/armbian/`；Armbian 框架、内核源码树和中间镜像默认放在 WSL 原生缓存目录 `$HOME/.cache/cca80/`（可通过 `CCA80_BUILD_CACHE`、`ARMBIAN_DIR`、`WORK_DIR`、`OUT_DIR` 覆盖），不再写死 `/home/hxp/...`。
 
 **流程（默认走已有基线 + 内核源码树，约 2.5 分钟）**
 
@@ -178,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1
 
 **注意**
 
-- 中间工作镜像默认 `/home/hxp/cca80/final/cca80-build.img`（每次重建覆盖），**不会碰已验收的 `cca80-work.img`**；`--work-img` 可改。
+- 中间工作镜像默认 `$HOME/.cache/cca80/final/cca80-build.img`（每次重建覆盖），**不会碰已验收的 `cca80-work.img`**；`--work-img` 可改。
 - 输出默认覆盖 `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`（先写隐藏临时文件再 mv），测试时用 `-OutDir` 另指目录。
 - 自测（2026-12-23，`--out-dir` 临时目录）：一次跑通，~2.5 分钟。产物 510862~510863 blocks（2,096,685,056~2,096,689,152 B，比已验收镜像多 ~41 blocks 只因 apt/dpkg 日志与 ldconfig aux-cache 时间戳不同）；与已验收镜像对比：**软件包集合与版本完全一致、DTB md5 一致、bluetooth symlink / netplan / authorized_keys 一致，仅 /var/log/* 与 /var/cache/ldconfig/aux-cache 不同**。
 - Windows 包装脚本对 Windows PowerShell 5.1 有兼容处理（临时把 `$ErrorActionPreference` 调为 Continue 避免 native stderr 触发 NativeCommandError；按 `$LASTEXITCODE` 判成败）；日志 UTF-8 写入 `logs\build-image-<yyyyMMdd-HHmmss>.log`。

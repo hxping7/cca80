@@ -6,13 +6,13 @@
 .DESCRIPTION
   调用 WSL2 (Ubuntu-22.04) 中的 build-image.sh 完成：
     基线 minimal.img → DTS(USB/蓝牙) 编译 → chroot 注入 bluez 等软件包 →
-    收缩分区 → 输出到 E:\work\cca80\armbian\ 并生成 .sha256。
+    收缩分区 → 输出到 <项目目录>\armbian\ 并生成 .sha256。
   默认只需执行本脚本即可（已有基线 minimal.img 与内核源码树时约 2~4 分钟）。
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1
-  powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1 -RebuildBase
-  powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1 -Name test.img -OutDir E:\work\cca80\armbian\test
+  powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
+  powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -RebuildBase
+  powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -Name test.img -OutDir .\armbian\test
 #>
 [CmdletBinding()]
 param(
