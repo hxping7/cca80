@@ -151,7 +151,8 @@
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
-# 可选: -RebuildBase  强制重跑 Armbian ./compile.sh 生成基线镜像（耗时很长）
+# 可选: -BuildApps    强制重建 panel / iot-gateway / relayd 后再打包（缺失时自动构建）
+#        -RebuildBase  强制重跑 Armbian ./compile.sh 生成基线镜像（耗时很长）
 #        -OutDir <目录> -Name <文件名>   改输出位置/文件名
 #        -Base <基线img>                 指定基线 minimal.img
 ```
@@ -160,7 +161,9 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 
 路径约定：脚本根据自身位置定位项目目录，输出默认写到 `<项目目录>/armbian/`；Armbian 框架、内核源码树和中间镜像默认放在 WSL 原生缓存目录 `$HOME/.cache/cca80/`（可通过 `CCA80_BUILD_CACHE`、`ARMBIAN_DIR`、`WORK_DIR`、`OUT_DIR` 覆盖），不再写死 `/home/hxp/...`。
 
-**流程（默认走已有基线 + 内核源码树，约 2.5 分钟）**
+应用预装（`build/bake-apps.sh`，由 `build-image.sh` 自动调用）：镜像内预装并 enable `cca80-panel`、`cca80-iot`（firerouterIoT）与 `relayd`，写入用户/组、sudoers、SSO 密钥、systemd 单元、`/etc/default/cca80-relayd`、管理 IP 标签及 relayd netplan（替换基线镜像原来的 `20-wifi-cca80.yaml` / `10-dhcp-all-interfaces.yaml`）。WiFi 配置默认读取本机 `relayd/20-relayd-cca80.yaml`（已被 `.gitignore` 排除，不随仓库发布）；若该文件不存在，可设置 `CCA80_WIFI_SSID` 和 `CCA80_WIFI_PASSWORD` 让脚本从 `.example` 模板生成。首次启动时面板 `admin / cca80-admin` 可用；IoT 网关通过面板 `/iot/` 单登录访问，不再单独设置默认管理密码（如需直连密码，首次启动后见 `/var/lib/cca80-iot/initial-admin-password.txt`）。
+
+**流程（默认走已有基线 + 内核源码树，约 3 分钟）**
 
 1. 环境检查（root、parted/e2fsprogs/util-linux、arm 交叉工具链、qemu-arm binfmt）；缺工具自动 apt 安装。
 2. 确认 `armbian-build` 框架（缺失则按固定 commit `75472e6` 克隆 gitee 镜像仓库）并确保 `config/boards/cubieboard4.csc` 的 `KERNEL_TARGET` 含 `legacy`。
@@ -174,6 +177,7 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 6. chroot（qemu-arm，临时写 `policy-rc.d`、在镜像 `/run/systemd/resolve/stub-resolv.conf` 放宿主 DNS）：
    `apt-get install -y --no-install-recommends bluez vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`
    → `systemctl enable bluetooth`（bluez postinst 实际已建好 `dbus-org.bluez.service` 与 `bluetooth.target.wants/bluetooth.service` 两个 symlink）→
+   `bash build/bake-apps.sh "$MNT"` 预装 panel / firerouterIoT / relayd（用户/组、SSO key、sudoers、systemd、netplan、管理 IP 配置；镜像内 `netplan generate` 校验）→
    清理 apt lists/archives、`/var/log/{btmp,lastlog,wtmp}`、`/root/.cache`、`/tmp/*`、`/run/adduser`、`/run/systemd`。
 7. 卸载 → `e2fsck -f -y` → `resize2fs -M` → 分离 loop → `parted resizepart 1 <8192+blocks*8-1>s` → `truncate` 到 `(end+1)*512` →
    只读 loop `e2fsck -fn` + block 数/文件大小校验 → 原子拷贝到 `armbian/<name>` 并生成 `<name>.sha256`。
@@ -182,6 +186,7 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
 
 - 中间工作镜像默认 `$HOME/.cache/cca80/final/cca80-build.img`（每次重建覆盖），**不会碰已验收的 `cca80-work.img`**；`--work-img` 可改。
 - 输出默认覆盖 `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`（先写隐藏临时文件再 mv），测试时用 `-OutDir` 另指目录。
-- 自测（2026-12-23，`--out-dir` 临时目录）：一次跑通，~2.5 分钟。产物 510862~510863 blocks（2,096,685,056~2,096,689,152 B，比已验收镜像多 ~41 blocks 只因 apt/dpkg 日志与 ldconfig aux-cache 时间戳不同）；与已验收镜像对比：**软件包集合与版本完全一致、DTB md5 一致、bluetooth symlink / netplan / authorized_keys 一致，仅 /var/log/* 与 /var/cache/ldconfig/aux-cache 不同**。
+- 自测（2026-12-23，`--out-dir` 临时目录）：仅系统/蓝牙基线阶段一次跑通，~2.5 分钟。
+- 预装应用后重建（2026-12-26）：产物 `CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img` 为 **2,125,635,584 B（1.98 GiB，517930 blocks）**，sha256 `407aef5724b233144c53e7b48d677fa10ab2a6a557b133886502705d4466b49f`，md5 `d3eb9cd24543bca85c75c254eca69174`；镜像内 `cca80-panel` / `cca80-panel-helper` / `cca80-iot` / `cca80-iot-helper` / `relayd` 哈希与开发板当前部署一致，四个服务/定时器已 enable，`netplan generate` 通过；未刷机，首次启动需断电冷启动验证。
 - Windows 包装脚本对 Windows PowerShell 5.1 有兼容处理（临时把 `$ErrorActionPreference` 调为 Continue 避免 native stderr 触发 NativeCommandError；按 `$LASTEXITCODE` 判成败）；日志 UTF-8 写入 `logs\build-image-<yyyyMMdd-HHmmss>.log`。
 - 拿到成品后刷写仍按 §5：`flash-final.sh`（或同法 gzip 流式 dd）→ 回读 md5 → **断电冷启动**。

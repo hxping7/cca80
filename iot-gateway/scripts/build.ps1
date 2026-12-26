@@ -20,8 +20,8 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
-$go = "C:\Program Files\Go\bin\go.exe"
-$node = "C:\Program Files\nodejs\node.exe"
+$go = if (Test-Path "C:\Program Files\Go\bin\go.exe") { "C:\Program Files\Go\bin\go.exe" } elseif (Get-Command go.exe -ErrorAction SilentlyContinue) { (Get-Command go.exe).Source } else { throw "go.exe not found (install Go or add it to PATH)" }
+$node = if (Test-Path "C:\Program Files\nodejs\node.exe") { "C:\Program Files\nodejs\node.exe" } elseif (Get-Command node.exe -ErrorAction SilentlyContinue) { (Get-Command node.exe).Source } else { throw "node.exe not found (install Node.js or add it to PATH)" }
 
 # ---- 1. frontend syntax gate ----
 Write-Host "[build] node --check web/static/js/**/*.js"

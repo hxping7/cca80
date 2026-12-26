@@ -6,17 +6,21 @@
 .DESCRIPTION
   调用 WSL2 (Ubuntu-22.04) 中的 build-image.sh 完成：
     基线 minimal.img → DTS(USB/蓝牙) 编译 → chroot 注入 bluez 等软件包 →
+    预装 panel / firerouterIoT / relayd 并设为开机自启 →
     收缩分区 → 输出到 <项目目录>\armbian\ 并生成 .sha256。
-  默认只需执行本脚本即可（已有基线 minimal.img 与内核源码树时约 2~4 分钟）。
+  若缺少应用二进制（panel / iot-gateway / relayd）会先自动构建；也可用 -BuildApps 强制重建。
+  默认只需执行本脚本即可（已有基线 minimal.img、内核源码树和应用二进制时约 3~5 分钟）。
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
+  powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -BuildApps
   powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -RebuildBase
   powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1 -Name test.img -OutDir .\armbian\test
 #>
 [CmdletBinding()]
 param(
     [switch]$RebuildBase,
+    [switch]$BuildApps,
     [string]$Base,
     [string]$OutDir,
     [string]$Name,
@@ -40,6 +44,28 @@ function ConvertTo-WslPath([string]$Path) {
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectDir = Split-Path -Parent $scriptDir
 $wslScript  = ConvertTo-WslPath (Join-Path $scriptDir "build-image.sh")
+
+$appBinaries = @(
+    (Join-Path $projectDir "panel\dist\cca80-panel"),
+    (Join-Path $projectDir "panel\dist\cca80-panel-helper"),
+    (Join-Path $projectDir "iot-gateway\dist\cca80-iot"),
+    (Join-Path $projectDir "relayd\relayd")
+)
+$missingApps = @($appBinaries | Where-Object { -not (Test-Path -LiteralPath $_) })
+if ($BuildApps -or $missingApps.Count -gt 0) {
+    Write-Host "==> 构建应用二进制（panel / iot-gateway / relayd）..."
+    & (Join-Path $projectDir "panel\scripts\build.ps1") -NoStage
+    if ($LASTEXITCODE -ne 0) { throw "panel build failed" }
+    & (Join-Path $projectDir "iot-gateway\scripts\build.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "iot-gateway build failed" }
+    if (-not (Test-Path -LiteralPath (Join-Path $projectDir "relayd\relayd"))) {
+        $relaydBuild = ConvertTo-WslPath (Join-Path $projectDir "relayd\build-relayd.sh")
+        & wsl.exe -d $WslDistro -u root -- bash $relaydBuild
+        if ($LASTEXITCODE -ne 0) { throw "relayd build failed" }
+    }
+    $stillMissing = @($appBinaries | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($stillMissing.Count -gt 0) { throw "应用二进制仍缺失: $($stillMissing -join ', ')" }
+}
 
 $scriptArgs = @()
 if ($RebuildBase) { $scriptArgs += "--rebuild-base" }

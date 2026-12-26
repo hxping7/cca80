@@ -3,13 +3,15 @@
 # CC-A80 (Cubieboard4 / 全志 A80) Armbian 功能完整烧录镜像 —— 一键构建脚本
 #
 # 产物: CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img (+ .sha256)
+#       镜像内已预装 firerouter panel、firerouterIoT 网关与 relayd
 # 流程:
 #   1) 确保 Armbian build 框架 / cubieboard4 legacy 目标 / 内核源码树就绪
 #      (基线 minimal.img 不存在或指定 --rebuild-base 时自动调用 ./compile.sh)
 #   2) 给 sun9i-a80-cubieboard4.dts 打上 USB/蓝牙补丁并重新编译 dtb
 #   3) 复制基线 minimal.img → 扩到 2GiB → 扩分区/ext4
 #   4) loop 挂载: 替换 /boot/dtb 下的 dtb; chroot(qemu-arm) 安装 bluez 及常用工具,
-#      systemctl enable bluetooth; 清理 apt 缓存/日志
+#      systemctl enable bluetooth; 调用 bake-apps.sh 预装 panel / firerouterIoT / relayd;
+#      清理 apt 缓存/日志
 #   5) 卸载 → e2fsck → resize2fs -M → 收缩分区 → 截断镜像 → 生成 sha256 → 拷贝输出
 #
 # 用法 (WSL2 Ubuntu-22.04, root；在项目根目录执行):
@@ -110,7 +112,7 @@ check_prereqs() {
     [ "$(id -u)" -eq 0 ] || die "请以 root 运行（wsl.exe -d Ubuntu-22.04 -u root ...）"
     local missing=() c p
     for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint mount umount chroot \
-             sha256sum md5sum make git qemu-arm-static; do
+             sha256sum md5sum make git qemu-arm-static file; do
         command -v "$c" >/dev/null 2>&1 || missing+=("$c")
     done
     command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 || missing+=("arm-linux-gnueabihf-gcc")
@@ -118,10 +120,10 @@ check_prereqs() {
         warn "缺少工具: ${missing[*]}，尝试 apt-get 安装..."
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq parted e2fsprogs util-linux mount kmod coreutils \
+        apt-get install -y -qq parted e2fsprogs util-linux mount kmod coreutils file \
             make gcc-arm-linux-gnueabihf git qemu-user-static binfmt-support >/dev/null
     fi
-    for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint chroot sha256sum md5sum make git arm-linux-gnueabihf-gcc qemu-arm-static; do
+    for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint chroot sha256sum md5sum make git arm-linux-gnueabihf-gcc qemu-arm-static file; do
         command -v "$c" >/dev/null 2>&1 || die "缺少必要工具: $c"
     done
     # qemu-arm binfmt（chroot 运行 armhf apt/dpkg 用）
@@ -334,6 +336,10 @@ EOF
     [ -f "$MNT/root/.ssh/authorized_keys" ] || warn "未找到 /root/.ssh/authorized_keys（基线镜像应已内置）"
     info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, WiFi netplan / authorized_keys 保留"
 
+    # 4.45 预装 panel / firerouterIoT / relayd（替换基线 WiFi netplan，写入服务与配置）
+    log "[4.6/7] 预装 firerouter panel / firerouterIoT / relayd"
+    bash "$SCRIPT_DIR/bake-apps.sh" "$MNT" || die "预装 panel / firerouterIoT / relayd 失败"
+
     # 4.5 chroot 内清理
     chroot "$MNT" /usr/bin/env -i $envp /bin/bash -c '
         apt-get clean
@@ -422,6 +428,7 @@ deliver_image() {
     echo " DTB     : $DTB_MD5 ($DTB_SIZE 字节)"
     echo " 内核    : $(basename "$BASE_IMG" | sed -E 's/.*legacy_([0-9.]+)_minimal\.img/\1/') (基线 $(basename "$BASE_IMG"))"
     echo " 软件包  : ${PACKAGES[*]}"
+    echo " 应用    : firerouter panel + firerouterIoT + relayd（已预装并设为开机自启）"
     echo "------------------------------------------------------------------"
     echo " 下一步  : bash build/flash-final.sh 刷入 eMMC 后，必须【断电冷启动】！"
     echo "           切勿 telinit 6 / reboot / poweroff（旧 ext4 会回写旧超级块覆盖新镜像）"

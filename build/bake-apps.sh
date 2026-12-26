@@ -1,0 +1,241 @@
+#!/bin/bash
+# =============================================================================
+# bake-apps.sh — 将 panel / firerouterIoT / relayd 预装进已挂载的 CC-A80 根文件系统
+#
+# 用法（仅由 build-image.sh 以 root 在 WSL 中调用）:
+#   bash build/bake-apps.sh <mounted-rootfs>
+#
+# 默认从本仓库现有构建产物读取二进制（不入 Git）:
+#   panel/dist/cca80-panel, panel/dist/cca80-panel-helper
+#   iot-gateway/dist/cca80-iot, iot-gateway/deploy/cca80-iot-helper
+#   relayd/relayd
+# 可用 PANEL_BIN / PANEL_HELPER_BIN / IOT_BIN / RELAYD_BIN 环境变量覆盖。
+#
+# WiFi netplan：默认读取本机 relayd/20-relayd-cca80.yaml（含真实 WiFi 凭据、已被
+# .gitignore 排除）；文件不存在时可设置 CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD，
+# 由 relayd/20-relayd-cca80.yaml.example 生成（占位符未替换会拒绝构建）。
+# =============================================================================
+set -Eeuo pipefail
+
+MNT="${1:?用法: bake-apps.sh <已挂载的 rootfs 目录>}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+PANEL_BIN="${PANEL_BIN:-$PROJECT_DIR/panel/dist/cca80-panel}"
+PANEL_HELPER_BIN="${PANEL_HELPER_BIN:-$PROJECT_DIR/panel/dist/cca80-panel-helper}"
+IOT_BIN="${IOT_BIN:-$PROJECT_DIR/iot-gateway/dist/cca80-iot}"
+RELAYD_BIN="${RELAYD_BIN:-$PROJECT_DIR/relayd/relayd}"
+WIFI_NETPLAN="${WIFI_NETPLAN:-$PROJECT_DIR/relayd/20-relayd-cca80.yaml}"
+
+PANEL_DEPLOY="$PROJECT_DIR/panel/deploy"
+IOT_DEPLOY="$PROJECT_DIR/iot-gateway/deploy"
+RELAYD_DIR="$PROJECT_DIR/relayd"
+
+log()  { echo "[bake-apps] $*"; }
+warn() { echo "[bake-apps][WARN] $*" >&2; }
+die()  { echo "[bake-apps][ERROR] $*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "请以 root 运行（由 build-image.sh 调用）"
+[ -d "$MNT/etc" ] || die "根文件系统挂载目录无效: $MNT"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+ce() {
+    chroot "$MNT" /usr/bin/env -i \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        HOME=/root LANG=C LC_ALL=C "$@"
+}
+
+# ---------------------------------------------------------------------------
+# 0. 检查输入二进制与部署文件
+# ---------------------------------------------------------------------------
+for b in "$PANEL_BIN" "$PANEL_HELPER_BIN" "$IOT_BIN" "$RELAYD_BIN"; do
+    [ -f "$b" ] || die "缺少应用二进制: $b（先构建 panel / iot-gateway，并把 relayd/relayd 放到指定位置）"
+    file "$b" | grep -q 'ELF 32-bit.*ARM' || die "不是 32 位 ARM ELF: $b"
+done
+for f in \
+    "$PANEL_DEPLOY/cca80-panel.service" "$PANEL_DEPLOY/panel.env.example" "$PANEL_DEPLOY/cca80-panel.sudoers" \
+    "$IOT_DEPLOY/cca80-iot.service" "$IOT_DEPLOY/cca80-iot-helper" "$IOT_DEPLOY/cca80-iot.sudoers" \
+    "$IOT_DEPLOY/config.example.json" "$IOT_DEPLOY/setup-sso-key.sh" \
+    "$RELAYD_DIR/relayd.service" "$RELAYD_DIR/cca80-relayd-pre.sh" "$RELAYD_DIR/cca80-relayd-guard.sh" \
+    "$RELAYD_DIR/cca80-relayd-guard.service" "$RELAYD_DIR/cca80-relayd-guard.timer" \
+    "$RELAYD_DIR/rollback-relayd.sh" "$RELAYD_DIR/99-cca80-relayd.conf" "$RELAYD_DIR/10-wlan0-promisc.conf"; do
+    [ -f "$f" ] || die "缺少部署文件: $f"
+done
+
+# ---------------------------------------------------------------------------
+# 1. WiFi / relayd netplan 配置（真实凭据，不写入公共仓库；不在日志中输出）
+# ---------------------------------------------------------------------------
+if [ ! -f "$WIFI_NETPLAN" ]; then
+    if [ -z "${CCA80_WIFI_SSID:-}" ] || [ -z "${CCA80_WIFI_PASSWORD:-}" ]; then
+        die "未找到 WiFi netplan: $WIFI_NETPLAN；请准备该文件（可复制 relayd/20-relayd-cca80.yaml.example 并填写），或设置 CCA80_WIFI_SSID 与 CCA80_WIFI_PASSWORD 后重跑"
+    fi
+    [ -f "$RELAYD_DIR/20-relayd-cca80.yaml.example" ] || die "缺少模板 relayd/20-relayd-cca80.yaml.example"
+    command -v python3 >/dev/null 2>&1 || die "生成 WiFi 配置需要 python3"
+    WIFI_NETPLAN="$TMP_DIR/20-relayd-cca80.yaml"
+    python3 - "$RELAYD_DIR/20-relayd-cca80.yaml.example" "$WIFI_NETPLAN" "$CCA80_WIFI_SSID" "$CCA80_WIFI_PASSWORD" <<'PY'
+import json, sys
+src, dst, ssid, password = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+text = text.replace('"YOUR_WIFI_SSID"', json.dumps(ssid, ensure_ascii=False))
+text = text.replace('"YOUR_WIFI_PASSWORD"', json.dumps(password, ensure_ascii=False))
+open(dst, "w", encoding="utf-8").write(text)
+PY
+fi
+if grep -qE 'YOUR_WIFI_(SSID|PASSWORD)' "$WIFI_NETPLAN"; then
+    die "WiFi netplan 仍包含占位符: $WIFI_NETPLAN"
+fi
+grep -q 'access-points:' "$WIFI_NETPLAN" || die "WiFi netplan 缺少 access-points: $WIFI_NETPLAN"
+
+# ---------------------------------------------------------------------------
+# 2. 系统用户、组与 SSO 共享密钥
+# ---------------------------------------------------------------------------
+log "创建系统组与运行用户（cca80 / cca80-iot / firerouter-sso）"
+if ! ce getent group firerouter-sso >/dev/null 2>&1; then
+    ce groupadd --system firerouter-sso
+fi
+if ! ce getent group bluetooth >/dev/null 2>&1; then
+    ce groupadd --system bluetooth
+fi
+if ! ce id cca80 >/dev/null 2>&1; then
+    ce useradd --system --home-dir /var/lib/cca80-panel --shell /usr/sbin/nologin --user-group cca80
+fi
+if ! ce id cca80-iot >/dev/null 2>&1; then
+    ce useradd --system --home-dir /var/lib/cca80-iot --shell /usr/sbin/nologin --user-group cca80-iot
+fi
+for g in audio bluetooth firerouter-sso; do
+    if ce getent group "$g" >/dev/null 2>&1; then
+        ce usermod -aG "$g" cca80
+    fi
+done
+for g in bluetooth firerouter-sso; do
+    if ce getent group "$g" >/dev/null 2>&1; then
+        ce usermod -aG "$g" cca80-iot
+    fi
+done
+
+log "生成 /etc/firerouter/sso.key（panel <-> firerouterIoT 单登录密钥）"
+install -m 0755 "$IOT_DEPLOY/setup-sso-key.sh" "$MNT/tmp/setup-sso-key.sh"
+ce env SSO_KEY_FILE=/etc/firerouter/sso.key SSO_GROUP=firerouter-sso SSO_USERS="cca80 cca80-iot" \
+    /bin/bash /tmp/setup-sso-key.sh >/dev/null
+rm -f "$MNT/tmp/setup-sso-key.sh"
+if ! tr -d '\r\n' < "$MNT/etc/firerouter/sso.key" 2>/dev/null | grep -Eq '^[0-9a-f]{64}$'; then
+    die "镜像内 /etc/firerouter/sso.key 不是 64 位小写 hex"
+fi
+[ "$(stat -c '%u:%g %a' "$MNT/etc/firerouter/sso.key")" = "0:$(ce getent group firerouter-sso | cut -d: -f3) 640" ] \
+    || die "sso.key 属主/权限不正确"
+[ "$(stat -c '%u:%g %a' "$MNT/etc/firerouter")" = "0:0 755" ] || die "/etc/firerouter 属主/权限不正确"
+
+# ---------------------------------------------------------------------------
+# 3. 目录结构
+# ---------------------------------------------------------------------------
+log "创建应用目录"
+ce install -d -m 0755 -o root -g root /opt/cca80-panel /etc/cca80-panel /usr/local/libexec /usr/local/sbin /etc/default /etc/sysctl.d
+ce install -d -m 0750 -o cca80-iot -g cca80-iot /opt/cca80-iot /var/lib/cca80-iot
+ce install -d -m 0755 -o root -g root /etc/cca80-iot
+ce install -d -m 0750 -o cca80 -g cca80 \
+    /var/lib/cca80-panel /var/lib/cca80-panel/site /var/lib/cca80-panel/site/files \
+    /var/lib/cca80-panel/music /var/lib/cca80-panel/proxy /var/lib/cca80-panel/proxy/configs \
+    /var/lib/cca80-panel/proxy/runtime /var/lib/cca80-panel/backups
+
+# ---------------------------------------------------------------------------
+# 4. 安装 fireRouter 面板（panel）
+# ---------------------------------------------------------------------------
+log "安装 firerouter 面板二进制、服务、配置与 sudoers"
+install -m 0755 "$PANEL_BIN" "$MNT/opt/cca80-panel/cca80-panel"
+install -m 0755 "$PANEL_HELPER_BIN" "$MNT/usr/local/libexec/cca80-panel-helper"
+install -m 0644 "$PROJECT_DIR/panel/README.md" "$MNT/opt/cca80-panel/README.md"
+install -m 0640 "$PANEL_DEPLOY/panel.env.example" "$MNT/etc/cca80-panel/panel.env"
+ce chown root:cca80 /etc/cca80-panel/panel.env
+ce chmod 0640 /etc/cca80-panel/panel.env
+install -m 0440 "$PANEL_DEPLOY/cca80-panel.sudoers" "$MNT/etc/sudoers.d/cca80-panel"
+ce visudo -cf /etc/sudoers.d/cca80-panel >/dev/null || die "panel sudoers 校验失败"
+install -m 0644 "$PANEL_DEPLOY/cca80-panel.service" "$MNT/etc/systemd/system/cca80-panel.service"
+
+# ---------------------------------------------------------------------------
+# 5. 安装 firerouterIoT 网关（iot-gateway）
+# ---------------------------------------------------------------------------
+log "安装 firerouterIoT 网关二进制、服务、配置与 sudoers"
+install -m 0755 "$IOT_BIN" "$MNT/opt/cca80-iot/cca80-iot"
+install -m 0755 "$IOT_DEPLOY/cca80-iot-helper" "$MNT/usr/local/libexec/cca80-iot-helper"
+install -m 0644 "$PROJECT_DIR/iot-gateway/README.md" "$MNT/opt/cca80-iot/README.md"
+install -m 0640 "$IOT_DEPLOY/config.example.json" "$MNT/etc/cca80-iot/config.json"
+ce chown root:cca80-iot /etc/cca80-iot/config.json
+ce chmod 0640 /etc/cca80-iot/config.json
+install -m 0440 "$IOT_DEPLOY/cca80-iot.sudoers" "$MNT/etc/sudoers.d/cca80-iot"
+ce visudo -cf /etc/sudoers.d/cca80-iot >/dev/null || die "cca80-iot sudoers 校验失败"
+install -m 0644 "$IOT_DEPLOY/cca80-iot.service" "$MNT/etc/systemd/system/cca80-iot.service"
+
+# ---------------------------------------------------------------------------
+# 6. 安装 relayd 及网络配置
+# ---------------------------------------------------------------------------
+log "安装 relayd 二进制、systemd 单元、netplan 与管理 IP 配置"
+install -m 0755 "$RELAYD_BIN" "$MNT/usr/local/sbin/relayd"
+install -m 0755 "$RELAYD_DIR/cca80-relayd-pre.sh" "$MNT/usr/local/sbin/cca80-relayd-pre.sh"
+install -m 0755 "$RELAYD_DIR/cca80-relayd-guard.sh" "$MNT/usr/local/sbin/cca80-relayd-guard.sh"
+install -m 0755 "$RELAYD_DIR/rollback-relayd.sh" "$MNT/usr/local/sbin/cca80-relayd-rollback.sh"
+install -m 0644 "$RELAYD_DIR/relayd.service" "$MNT/etc/systemd/system/relayd.service"
+install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.service" "$MNT/etc/systemd/system/cca80-relayd-guard.service"
+install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.timer" "$MNT/etc/systemd/system/cca80-relayd-guard.timer"
+install -m 0644 "$RELAYD_DIR/99-cca80-relayd.conf" "$MNT/etc/sysctl.d/99-cca80-relayd.conf"
+
+# 用 relayd 的 20-br0 配置替换基线镜像里的 20-wifi / 10-dhcp，避免多个 netplan 文件争用 wlan0/eth0
+mkdir -p "$MNT/etc/netplan"
+find "$MNT/etc/netplan" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -delete
+install -m 0600 "$WIFI_NETPLAN" "$MNT/etc/netplan/20-br0-cca80.yaml"
+rm -f "$MNT/etc/modules-load.d/allow_wifi_bridge.conf" "$MNT/etc/netplan/20-wifi-cca80.yaml" "$MNT/etc/netplan/10-dhcp-all-interfaces.yaml"
+
+ce install -d -m 0755 -o root -g root /etc/systemd/network/10-netplan-br0.network.d /etc/systemd/network/10-netplan-wlan0.network.d
+install -m 0644 "$RELAYD_DIR/10-wlan0-promisc.conf" "$MNT/etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf"
+cat > "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf" <<'EOF'
+[Address]
+Address=192.168.1.253/24
+Label=br0:1
+EOF
+chmod 0644 "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
+
+cat > "$MNT/etc/default/cca80-relayd" <<'EOF'
+MGMT_IP=192.168.1.253
+MGMT_CIDR=192.168.1.253/24
+EOF
+chmod 0644 "$MNT/etc/default/cca80-relayd"
+
+# ---------------------------------------------------------------------------
+# 7. 启用服务并做镜像内校验
+# ---------------------------------------------------------------------------
+log "启用 cca80-panel / cca80-iot / relayd / cca80-relayd-guard.timer"
+enable_unit() {
+    local unit="$1" target="$2"
+    ce systemctl enable "$unit" >/dev/null 2>&1 || true
+    mkdir -p "$MNT/etc/systemd/system/$target.wants"
+    ln -sfn "/etc/systemd/system/$unit" "$MNT/etc/systemd/system/$target.wants/$unit"
+}
+enable_unit cca80-panel.service multi-user.target
+enable_unit cca80-iot.service multi-user.target
+enable_unit relayd.service multi-user.target
+enable_unit cca80-relayd-guard.timer timers.target
+
+log "镜像内验证：二进制、权限、systemd enable、netplan generate"
+for f in /opt/cca80-panel/cca80-panel /opt/cca80-iot/cca80-iot /usr/local/libexec/cca80-panel-helper \
+         /usr/local/libexec/cca80-iot-helper /usr/local/sbin/relayd; do
+    ce test -x "$f" || die "镜像内缺少可执行文件: $f"
+done
+cmp -s "$PANEL_BIN" "$MNT/opt/cca80-panel/cca80-panel" || die "panel 二进制复制不一致"
+cmp -s "$PANEL_HELPER_BIN" "$MNT/usr/local/libexec/cca80-panel-helper" || die "panel helper 复制不一致"
+cmp -s "$IOT_BIN" "$MNT/opt/cca80-iot/cca80-iot" || die "cca80-iot 二进制复制不一致"
+cmp -s "$RELAYD_BIN" "$MNT/usr/local/sbin/relayd" || die "relayd 二进制复制不一致"
+
+for link in \
+    etc/systemd/system/multi-user.target.wants/cca80-panel.service \
+    etc/systemd/system/multi-user.target.wants/cca80-iot.service \
+    etc/systemd/system/multi-user.target.wants/relayd.service \
+    etc/systemd/system/timers.target.wants/cca80-relayd-guard.timer; do
+    [ -L "$MNT/$link" ] || die "服务未 enable: /$link"
+done
+ce netplan generate >/tmp/cca80-bake-netplan.log 2>&1 || { cat /tmp/cca80-bake-netplan.log; die "镜像内 netplan generate 失败"; }
+ce /opt/cca80-iot/cca80-iot -version >/tmp/cca80-bake-iot-version.txt 2>&1 || die "镜像内 cca80-iot -version 运行失败"
+info_iot_ver="$(tr -d '\r\n' < /tmp/cca80-bake-iot-version.txt | head -c 160)"
+log "cca80-iot -version: ${info_iot_ver}"
+log "用户组: cca80=$(ce id -nG cca80 | tr ' ' ',') cca80-iot=$(ce id -nG cca80-iot | tr ' ' ',')"
+log "完成：panel / firerouterIoT / relayd 已预装并设为开机自启"
