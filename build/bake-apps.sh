@@ -153,6 +153,17 @@ fi
 [ "$(stat -c '%u:%g %a' "$MNT/etc/firerouter")" = "0:0 755" ] || die "/etc/firerouter 属主/权限不正确"
 
 # ---------------------------------------------------------------------------
+# 2.5 清理镜像中预置的 SSH 授权公钥（改由面板 /ssh 页面管理）
+# ---------------------------------------------------------------------------
+log "清理镜像内预置的 SSH 授权公钥（/root/.ssh/authorized_keys 等）"
+rm -rf "$MNT/root/.ssh"
+if [ -d "$MNT/home" ]; then
+    find "$MNT/home" -path '*/.ssh/authorized_keys' -delete 2>/dev/null || true
+fi
+ssh_left="$(find "$MNT/root" "$MNT/home" -name authorized_keys 2>/dev/null || true)"
+[ -z "$ssh_left" ] || die "镜像内仍存在预置 SSH 公钥: $ssh_left"
+
+# ---------------------------------------------------------------------------
 # 3. 目录结构
 # ---------------------------------------------------------------------------
 log "创建应用目录"
@@ -298,6 +309,10 @@ chmod 0644 "$MNT/etc/cca80-ota/initrd-ready"
 ota_helper_out="$(ce /usr/local/libexec/cca80-panel-helper ota-status 2>/dev/null || true)"
 printf '%s\n' "$ota_helper_out" | grep -q '"supported":true' || die "镜像内 helper ota-status 未报告 supported=true: $ota_helper_out"
 log "helper ota-status: ${ota_helper_out}"
+ssh_helper_out="$(ce /usr/local/libexec/cca80-panel-helper ssh-status 2>/dev/null || true)"
+printf '%s\n' "$ssh_helper_out" | grep -q '"supported":true' || die "镜像内 helper ssh-status 未报告 supported=true: $ssh_helper_out"
+printf '%s\n' "$ssh_helper_out" | grep -q '"authorized_keys":\[\]' || die "镜像内 helper ssh-status 报告存在预置授权公钥: $ssh_helper_out"
+log "helper ssh-status supported=true, authorized_keys=[]"
 
 # ---------------------------------------------------------------------------
 # 7. 启用服务并做镜像内校验
@@ -341,6 +356,13 @@ ce test -x /etc/initramfs-tools/scripts/local-top/cca80-ota || die "镜像内缺
 ce test -f /etc/cca80-ota/initrd-ready || die "镜像内缺少 OTA initrd-ready 标记"
 ota_expect_owner="$(ce id -u cca80):$(ce id -g cca80)"
 [ "$(stat -c '%u:%g %a' "$MNT/var/lib/cca80-ota")" = "$ota_expect_owner 750" ] || die "/var/lib/cca80-ota 属主/权限不正确（需 cca80:cca80 0750，实际 $(stat -c '%u:%g %a' "$MNT/var/lib/cca80-ota")，期望 $ota_expect_owner 750）"
+# 镜像不得包含预置 SSH 授权公钥；sshd 主配置必须在全局选项前 Include sshd_config.d。
+ssh_left="$(find "$MNT/root" "$MNT/home" -name authorized_keys 2>/dev/null || true)"
+[ -z "$ssh_left" ] || die "镜像内仍存在预置 SSH 公钥: $ssh_left"
+[ ! -e "$MNT/root/.ssh" ] || die "镜像内不应存在 /root/.ssh 目录"
+grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$MNT/etc/ssh/sshd_config" \
+    || die "sshd_config 缺少 Include /etc/ssh/sshd_config.d/*.conf，面板 SSH 配置无法接管"
+ce test -x /usr/sbin/sshd || die "镜像内缺少 openssh-server（/usr/sbin/sshd）"
 if [ "$WIFI_PRECONFIGURED" = "1" ]; then
     ce sh /usr/local/sbin/cca80-wifi-configured || die "预置 WiFi netplan 未被识别为已配置"
 else

@@ -9,6 +9,7 @@ import Network from '../views/Network.vue'
 import Setup from '../views/Setup.vue'
 import Ota from '../views/Ota.vue'
 import Bluetooth from '../views/Bluetooth.vue'
+import Ssh from '../views/Ssh.vue'
 import Nathub from '../views/Nathub.vue'
 import Proxy from '../views/Proxy.vue'
 import Site from '../views/Site.vue'
@@ -43,6 +44,7 @@ const routes = [
       { path: 'ota', name: 'ota', component: Ota, meta: { title: '固件升级' } },
       { path: 'network', name: 'network', component: Network, meta: { title: '网络与 WiFi' } },
       { path: 'bluetooth', name: 'bluetooth', component: Bluetooth, meta: { title: '蓝牙' } },
+      { path: 'ssh', name: 'ssh', component: Ssh, meta: { title: 'SSH 配置' } },
       { path: 'nathub', name: 'nathub', component: Nathub, meta: { title: 'NatHub' } },
       { path: 'proxy', name: 'proxy', component: Proxy, meta: { title: '代理管理' } },
       { path: 'site', name: 'site', component: Site, meta: { title: '个人站点' } },

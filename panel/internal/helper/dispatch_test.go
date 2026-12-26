@@ -30,6 +30,30 @@ func TestSetupStatusDispatchAllowed(t *testing.T) {
 	}
 }
 
+// TestSshDispatchAllowed 回归：SSH 管理子命令必须通过 Run() 外层白名单，不能返回 unknown_command。
+func TestSshDispatchAllowed(t *testing.T) {
+	for _, cmd := range []string{"ssh-status", "ssh-config-set", "ssh-authorized-add", "ssh-authorized-remove", "ssh-service", "ssh-root-password"} {
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		_ = Run([]string{cmd})
+		_ = w.Close()
+		os.Stdout = old
+		out, _ := io.ReadAll(r)
+		_ = r.Close()
+		s := string(out)
+		if strings.Contains(s, "unknown_command") || strings.Contains(s, "未知子命令") {
+			t.Fatalf("%s rejected by dispatch: out=%s", cmd, s)
+		}
+		if !strings.Contains(s, `"ok":`) {
+			t.Fatalf("%s produced no JSON result: out=%s", cmd, s)
+		}
+	}
+}
+
 // TestOtaDispatchAllowed 回归：OTA 子命令必须通过 Run() 外层白名单，不能返回 unknown_command。
 func TestOtaDispatchAllowed(t *testing.T) {
 	for _, cmd := range []string{"ota-status", "ota-arm", "ota-disarm", "ota-reboot"} {

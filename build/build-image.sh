@@ -19,6 +19,9 @@
 #   5) 卸载 → e2fsck → resize2fs -M → 收缩分区 → 截断镜像 → 生成 sha256 → 拷贝输出
 #      → 生成 .img.gz 与 .img.gz.sha256（OTA 上传包）
 #
+# 安全约定: 最终镜像不包含任何预置 SSH 授权公钥（/root/.ssh/authorized_keys 被清除），
+#          SSH 公钥/端口/登录方式/服务开关/root 密码由面板「系统设置 → SSH 配置」管理。
+#
 # 用法 (WSL2 Ubuntu-22.04, root；在项目根目录执行):
 #   bash build/build-image.sh
 #   bash build/build-image.sh --rebuild-base     # 强制重跑 Armbian 编译
@@ -340,8 +343,7 @@ EOF
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bridge-utils | grep -q 'install ok installed' || die "bridge-utils 未安装成功"
     [ -x "$MNT/usr/sbin/brctl" ] || die "镜像内缺少 /usr/sbin/brctl"
     [ -f "$MNT/etc/netplan/20-wifi-cca80.yaml" ] || warn "未找到 /etc/netplan/20-wifi-cca80.yaml（基线镜像应已内置）"
-    [ -f "$MNT/root/.ssh/authorized_keys" ] || warn "未找到 /root/.ssh/authorized_keys（基线镜像应已内置）"
-    info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, WiFi netplan / authorized_keys 保留"
+    info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, WiFi netplan 保留；基线预置 authorized_keys 将由 bake 清理"
 
     # 4.45 预装 panel / firerouterIoT / relayd（替换基线 WiFi netplan，写入服务与配置）
     log "[4.6/7] 预装 firerouter panel / firerouterIoT / relayd"

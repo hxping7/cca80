@@ -145,7 +145,8 @@ const nav = [
       { to: '/setup', icon: '✨', label: '初始化向导' },
       { to: '/ota', icon: '⤴', label: '固件升级' },
       { to: '/network', icon: '🌐', label: '网络与 WiFi' },
-      { to: '/bluetooth', icon: '✱', label: '蓝牙' }
+      { to: '/bluetooth', icon: '✱', label: '蓝牙' },
+      { to: '/ssh', icon: '⌨', label: 'SSH 配置' }
     ]
   },
   { to: '/nathub', icon: '⬡', label: 'NatHub' },

@@ -1373,8 +1373,255 @@ test('ota: unsupported image rejects upload; armed flag blocks delete', async (t
   }
 });
 
+function makeSshTestKey(comment) {
+  const { publicKey } = crypto.generateKeyPairSync('ed25519');
+  const spki = publicKey.export({ type: 'spki', format: 'der' });
+  const raw = spki.subarray(spki.length - 32);
+  const str = (s) => {
+    const b = Buffer.from(s);
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(b.length);
+    return Buffer.concat([len, b]);
+  };
+  const blob = Buffer.concat([str('ssh-ed25519'), str(raw)]);
+  return {
+    type: 'ssh-ed25519',
+    bits: 256,
+    comment: comment || '',
+    fingerprint: 'SHA256:' + crypto.createHash('sha256').update(blob).digest('base64').replace(/=+$/, ''),
+    line: `ssh-ed25519 ${blob.toString('base64')}${comment ? ' ' + comment : ''}`,
+  };
+}
+
 /* =======================================================================
- * 10. Rate limiting (last: consumes the failure budget)
+ * 10. SSH configuration (helper ssh-*)
+ * ===================================================================== */
+
+test('ssh: endpoints require auth; config/keys/service/password forward helper args and persist', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ssh-intg-')), 'state.json');
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SSH_STATE: stateFile } });
+  try {
+    assert.ok(p.healthy, 'ssh test panel healthy');
+
+    // 未登录全部 401
+    for (const req of [
+      { method: 'GET', p: '/api/ssh/status' },
+      { method: 'PUT', p: '/api/ssh/config', body: { port: 22, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true } },
+      { method: 'POST', p: '/api/ssh/authorized-keys', body: { key: 'x' } },
+      { method: 'DELETE', p: '/api/ssh/authorized-keys', body: { fingerprint: 'x' } },
+      { method: 'POST', p: '/api/ssh/service', body: { action: 'restart' } },
+      { method: 'POST', p: '/api/ssh/root-password', body: { password: 'Abcd1234' } },
+    ]) {
+      const r = await h.request(p, req);
+      assert.equal(r.status, 401, req.method + ' ' + req.p + ' -> ' + r.text);
+    }
+
+    const good = await h.login(p, 'admin', p.adminPassword);
+    const tok = good.token;
+    const st0 = await h.request(p, { p: '/api/ssh/status', token: tok });
+    assert.equal(st0.status, 200, st0.text);
+    assert.equal(st0.json.supported, true);
+    assert.equal(st0.json.service, 'ssh.service');
+    assert.equal(st0.json.active, true);
+    assert.equal(st0.json.enabled, true);
+    assert.equal(st0.json.port, 22);
+    assert.equal(st0.json.permit_root_login, 'yes');
+    assert.equal(st0.json.password_authentication, true);
+    assert.equal(st0.json.pubkey_authentication, true);
+    assert.equal(st0.json.managed, false);
+    assert.equal(st0.json.config_file, '/etc/ssh/sshd_config.d/10-cca80-panel.conf');
+    assert.deepEqual(st0.json.authorized_keys, []);
+    assert.ok(st0.json.host_fingerprints.length >= 1, 'host fingerprints present');
+    assert.ok(/^SHA256:/.test(st0.json.host_fingerprints[0].fingerprint));
+
+    const cfgCalls = () => p.helperRecords().filter((r) => r.argv[0] === 'ssh-config-set');
+
+    // 本地校验失败不调用 helper
+    for (const bad of [
+      { port: 80, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true },
+      { port: 1883, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true },
+      { port: 8090, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true },
+      { port: 0, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true },
+      { port: 65536, permit_root_login: 'yes', password_authentication: true, pubkey_authentication: true },
+      { port: 2222, permit_root_login: 'bad-value', password_authentication: true, pubkey_authentication: true },
+      { port: 2222, permit_root_login: 'yes', pubkey_authentication: true },
+      { port: 2222, permit_root_login: 'yes', password_authentication: true },
+    ]) {
+      const r = await h.request(p, { method: 'PUT', p: '/api/ssh/config', token: tok, body: bad });
+      assert.equal(r.status, 400, JSON.stringify(bad) + ' -> ' + r.text);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    assert.equal(cfgCalls().length, 0, 'invalid config must not call helper');
+
+    // 合法保存
+    const put = await h.request(p, {
+      method: 'PUT', p: '/api/ssh/config', token: tok,
+      body: { port: 2222, permit_root_login: 'prohibit-password', password_authentication: false, pubkey_authentication: true },
+    });
+    assert.equal(put.status, 200, put.text);
+    assert.equal(put.json.ok, true);
+    assert.equal(put.json.status.port, 2222);
+    assert.equal(put.json.status.permit_root_login, 'prohibit-password');
+    assert.equal(put.json.status.password_authentication, false);
+    assert.equal(put.json.status.pubkey_authentication, true);
+    assert.equal(put.json.status.managed, true);
+    assert.equal(cfgCalls().length, 1);
+    assert.deepEqual(cfgCalls()[0].argv.slice(1), [
+      '--port', '2222', '--permit-root-login', 'prohibit-password',
+      '--password-auth', 'false', '--pubkey-auth', 'true',
+    ]);
+
+    // helper 校验失败 → 409 保留错误
+    const badSshd = await h.request(p, {
+      method: 'PUT', p: '/api/ssh/config', token: tok,
+      body: { port: 2223, permit_root_login: 'prohibit-password', password_authentication: false, pubkey_authentication: true },
+    });
+    assert.equal(badSshd.status, 409, badSshd.text);
+    assert.equal(badSshd.json.error.code, 'ssh_validation_failed');
+    const stAfterBad = await h.request(p, { p: '/api/ssh/status', token: tok });
+    assert.equal(stAfterBad.json.port, 2222, 'failed config leaves previous port');
+
+    const key1 = makeSshTestKey('hxp@laptop');
+    const key2 = makeSshTestKey('backup@phone');
+
+    // 非法公钥不调用 helper
+    for (const badKey of ['', 'not-a-key', 'ssh-ed25519 not-base64', `command="echo hi" ${key1.line}`]) {
+      const r = await h.request(p, { method: 'POST', p: '/api/ssh/authorized-keys', token: tok, body: { key: badKey } });
+      assert.equal(r.status, 400, `bad key ${badKey} -> ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    assert.equal(p.helperRecords().filter((r) => r.argv[0] === 'ssh-authorized-add').length, 0);
+
+    const add1 = await h.request(p, { method: 'POST', p: '/api/ssh/authorized-keys', token: tok, body: { key: key1.line } });
+    assert.equal(add1.status, 200, add1.text);
+    assert.equal(add1.json.ok, true);
+    assert.equal(add1.json.added, 1);
+    assert.equal(add1.json.skipped, 0);
+    assert.equal(add1.json.status.authorized_keys.length, 1);
+    assert.equal(add1.json.status.authorized_keys[0].fingerprint, key1.fingerprint);
+    assert.equal(add1.json.status.authorized_keys[0].type, 'ssh-ed25519');
+    assert.equal(add1.json.status.authorized_keys[0].bits, 256);
+    assert.equal(add1.json.status.authorized_keys[0].comment, 'hxp@laptop');
+    const addCalls = p.helperRecords().filter((r) => r.argv[0] === 'ssh-authorized-add');
+    assert.equal(addCalls.length, 1);
+    const keysArgIdx = addCalls[0].argv.indexOf('--keys-b64');
+    assert.ok(keysArgIdx > 0);
+    assert.equal(Buffer.from(addCalls[0].argv[keysArgIdx + 1], 'base64').toString('utf8'), key1.line);
+
+    // 重复添加跳过
+    const dup = await h.request(p, { method: 'POST', p: '/api/ssh/authorized-keys', token: tok, body: { key: key1.line } });
+    assert.equal(dup.status, 200, dup.text);
+    assert.equal(dup.json.added, 0);
+    assert.equal(dup.json.skipped, 1);
+    assert.equal(dup.json.status.authorized_keys.length, 1);
+
+    // 多行添加（含重复+新公钥）
+    const multi = await h.request(p, {
+      method: 'POST', p: '/api/ssh/authorized-keys', token: tok,
+      body: { key: `# comment\n${key1.line}\n${key2.line}\n` },
+    });
+    assert.equal(multi.status, 200, multi.text);
+    assert.equal(multi.json.added, 1);
+    assert.equal(multi.json.skipped, 1);
+    assert.equal(multi.json.status.authorized_keys.length, 2);
+
+    // 删除：非法指纹 400；不存在 404；存在成功
+    const badFp = await h.request(p, { method: 'DELETE', p: '/api/ssh/authorized-keys', token: tok, body: { fingerprint: 'MD5:aa' } });
+    assert.equal(badFp.status, 400, badFp.text);
+    assert.equal(badFp.json.error.code, 'invalid_argument');
+    const unknownFp = 'SHA256:' + 'A'.repeat(43);
+    const noKey = await h.request(p, { method: 'DELETE', p: '/api/ssh/authorized-keys', token: tok, body: { fingerprint: unknownFp } });
+    assert.equal(noKey.status, 404, noKey.text);
+    assert.equal(noKey.json.error.code, 'ssh_key_not_found');
+    const del1 = await h.request(p, { method: 'DELETE', p: '/api/ssh/authorized-keys', token: tok, body: { fingerprint: key1.fingerprint } });
+    assert.equal(del1.status, 200, del1.text);
+    assert.equal(del1.json.removed, 1);
+    assert.equal(del1.json.status.authorized_keys.length, 1);
+    assert.equal(del1.json.status.authorized_keys[0].fingerprint, key2.fingerprint);
+    const rmCall = p.helperRecords().filter((r) => r.argv[0] === 'ssh-authorized-remove').pop();
+    assert.deepEqual(rmCall.argv.slice(1), ['--fingerprint', key1.fingerprint]);
+
+    // 服务操作
+    const badAction = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'reload' } });
+    assert.equal(badAction.status, 400, badAction.text);
+    assert.equal(badAction.json.error.code, 'invalid_argument');
+    const stop = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'stop' } });
+    assert.equal(stop.status, 200, stop.text);
+    assert.equal(stop.json.status.active, false);
+    assert.equal(stop.json.message, 'SSH 服务已停止');
+    const start = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'start' } });
+    assert.equal(start.status, 200, start.text);
+    assert.equal(start.json.status.active, true);
+    const disable = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'disable' } });
+    assert.equal(disable.status, 200, disable.text);
+    assert.equal(disable.json.status.enabled, false);
+    const enable = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'enable' } });
+    assert.equal(enable.status, 200, enable.text);
+    assert.equal(enable.json.status.enabled, true);
+    const restart = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'restart' } });
+    assert.equal(restart.status, 200, restart.text);
+    assert.equal(restart.json.status.active, true);
+    const svcCalls = p.helperRecords().filter((r) => r.argv[0] === 'ssh-service');
+    assert.deepEqual(svcCalls.map((r) => r.argv.slice(1)), [
+      ['--action', 'stop'], ['--action', 'start'], ['--action', 'disable'], ['--action', 'enable'], ['--action', 'restart'],
+    ]);
+
+    // root 密码
+    const pwCalls = () => p.helperRecords().filter((r) => r.argv[0] === 'ssh-root-password');
+    for (const badPw of ['short1', '1234567', 'a'.repeat(129), 'abc\ndefgh']) {
+      const r = await h.request(p, { method: 'POST', p: '/api/ssh/root-password', token: tok, body: { password: badPw } });
+      assert.equal(r.status, 400, `bad pw -> ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid_argument');
+    }
+    assert.equal(pwCalls().length, 0);
+    const secretPw = 'NewRootPass#2026';
+    const setPw = await h.request(p, { method: 'POST', p: '/api/ssh/root-password', token: tok, body: { password: secretPw } });
+    assert.equal(setPw.status, 200, setPw.text);
+    assert.equal(setPw.json.ok, true);
+    assert.equal(setPw.json.status.root_password_set, true);
+    assert.ok(!setPw.text.includes(secretPw), 'response must not echo password');
+    assert.equal(pwCalls().length, 1);
+    const pwArgIdx = pwCalls()[0].argv.indexOf('--password-b64');
+    assert.equal(Buffer.from(pwCalls()[0].argv[pwArgIdx + 1], 'base64').toString('utf8'), secretPw);
+    assert.ok(!JSON.stringify(p.helperRecords()).includes(secretPw), 'helper argv/log must not contain plaintext password');
+  } finally {
+    await p.stop();
+    try { fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('ssh: unsupported sshd rejects mutations with 409 ssh_unsupported', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SSH_SUPPORTED: '0' } });
+  try {
+    assert.ok(p.healthy, 'ssh unsupported panel healthy');
+    const good = await h.login(p, 'admin', p.adminPassword);
+    const tok = good.token;
+    const st = await h.request(p, { p: '/api/ssh/status', token: tok });
+    assert.equal(st.status, 200, st.text);
+    assert.equal(st.json.supported, false);
+    assert.ok(st.json.error && st.json.error.includes('sshd'));
+    const put = await h.request(p, {
+      method: 'PUT', p: '/api/ssh/config', token: tok,
+      body: { port: 2222, permit_root_login: 'prohibit-password', password_authentication: true, pubkey_authentication: true },
+    });
+    assert.equal(put.status, 409, put.text);
+    assert.equal(put.json.error.code, 'ssh_unsupported');
+    const key = makeSshTestKey('x');
+    const add = await h.request(p, { method: 'POST', p: '/api/ssh/authorized-keys', token: tok, body: { key: key.line } });
+    assert.equal(add.status, 409, add.text);
+    assert.equal(add.json.error.code, 'ssh_unsupported');
+    const svc = await h.request(p, { method: 'POST', p: '/api/ssh/service', token: tok, body: { action: 'start' } });
+    assert.equal(svc.status, 409, svc.text);
+    assert.equal(svc.json.error.code, 'ssh_unsupported');
+  } finally {
+    await p.stop();
+  }
+});
+
+/* =======================================================================
+ * 11. Rate limiting (last: consumes the failure budget)
  * ===================================================================== */
 
 test('auth: repeated failed logins eventually return 429', async (t) => {

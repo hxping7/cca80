@@ -22,7 +22,9 @@ func Run(argv []string) int {
 		"bt-pair", "bt-connect", "bt-disconnect", "bt-remove",
 		"wifi-connect", "extra-set", "mgmt-set", "net-confirm", "net-rollback",
 		"proxy-start", "proxy-stop", "proxy-status", "audio-status",
-		"ota-status", "ota-arm", "ota-disarm", "ota-reboot":
+		"ota-status", "ota-arm", "ota-disarm", "ota-reboot",
+		"ssh-status", "ssh-config-set", "ssh-authorized-add", "ssh-authorized-remove",
+		"ssh-service", "ssh-root-password":
 		return runLinux(cmd, args)
 	}
 	writeErr("unknown_command", "未知子命令: "+cmd)

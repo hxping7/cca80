@@ -9,8 +9,8 @@ P=/mnt/e/work/cca80
 # --- prepare overlay (native linux fs so permissions are sane) ---
 rm -rf $B/overlay
 cp -a $P/build/overlay $B/overlay
-chmod 700 $B/overlay/root/.ssh
-chmod 600 $B/overlay/root/.ssh/authorized_keys
+# 镜像不预置 SSH 授权公钥（SSH 公钥由板端面板 /ssh 页面管理）
+rm -rf $B/overlay/root/.ssh
 chmod 755 $B/overlay/etc/init.d/S20resizefs $B/overlay/etc/init.d/S40wifi $B/overlay/etc/udhcpc-simple.sh
 
 # --- kernel artifacts into /boot (p1 FAT16 12MiB is too small for 12MB zImage) ---

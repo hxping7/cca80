@@ -48,6 +48,14 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/ota/disarm", a.handleOtaDisarm)
 	m.HandleFunc("DELETE /api/ota/firmware", a.handleOtaDeleteFirmware)
 
+	// SSH 配置
+	m.HandleFunc("GET /api/ssh/status", a.handleSSHStatus)
+	m.HandleFunc("PUT /api/ssh/config", a.handleSSHConfigPut)
+	m.HandleFunc("POST /api/ssh/authorized-keys", a.handleSSHKeyAdd)
+	m.HandleFunc("DELETE /api/ssh/authorized-keys", a.handleSSHKeyRemove)
+	m.HandleFunc("POST /api/ssh/service", a.handleSSHService)
+	m.HandleFunc("POST /api/ssh/root-password", a.handleSSHRootPassword)
+
 	// NatHub
 	m.HandleFunc("GET /api/nathub", a.handleNathubGet)
 	m.HandleFunc("PUT /api/nathub", a.handleNathubPut)

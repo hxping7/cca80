@@ -86,6 +86,18 @@ func runLinux(cmd string, args []string) int {
 		return cmdOtaDisarm()
 	case "ota-reboot":
 		return cmdOtaReboot()
+	case "ssh-status":
+		return cmdSshStatus()
+	case "ssh-config-set":
+		return cmdSshConfigSet(args)
+	case "ssh-authorized-add":
+		return cmdSshAuthorizedAdd(args)
+	case "ssh-authorized-remove":
+		return cmdSshAuthorizedRemove(args)
+	case "ssh-service":
+		return cmdSshService(args)
+	case "ssh-root-password":
+		return cmdSshRootPassword(args)
 	}
 	return writeErr("unknown_command", cmd)
 }

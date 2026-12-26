@@ -134,6 +134,16 @@ export const otaApi = {
   deleteFirmware: () => request('DELETE', '/api/ota/firmware')
 }
 
+// SSH 配置
+export const sshApi = {
+  status: () => request('GET', '/api/ssh/status'),
+  setConfig: (payload) => request('PUT', '/api/ssh/config', payload),
+  addKey: (key) => request('POST', '/api/ssh/authorized-keys', { key }),
+  removeKey: (fingerprint) => request('DELETE', '/api/ssh/authorized-keys', { fingerprint }),
+  service: (action) => request('POST', '/api/ssh/service', { action }),
+  setRootPassword: (password) => request('POST', '/api/ssh/root-password', { password })
+}
+
 // 网络
 export const networkApi = {
   overview: () => request('GET', '/api/network/overview'),

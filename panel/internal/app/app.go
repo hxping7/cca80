@@ -12,6 +12,7 @@ import (
 	"cca80-panel/internal/ota"
 	"cca80-panel/internal/proxy"
 	"cca80-panel/internal/site"
+	"cca80-panel/internal/sshcfg"
 	"cca80-panel/internal/store"
 	"cca80-panel/internal/sysinfo"
 	"cca80-panel/web"
@@ -42,6 +43,7 @@ type App struct {
 	site     *site.Service
 	music    *music.Service
 	ota      *ota.Service
+	ssh      *sshcfg.Service
 	version  string
 	mux      *http.ServeMux
 	iotProxy http.Handler
@@ -60,6 +62,7 @@ func New(cfg Config) *App {
 		site:    site.New(cfg.Store, cfg.Store.Dir()),
 		music:   music.New(cfg.Store, cfg.Store.Dir(), cfg.USBDirs, cfg.Helper),
 		ota:     ota.New(cfg.Helper),
+		ssh:     sshcfg.New(cfg.Helper),
 		version: cfg.Version,
 		mux:     http.NewServeMux(),
 	}
