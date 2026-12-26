@@ -372,11 +372,22 @@ func restoreShareFiles(st shareFileState) {
 	}
 }
 
+// enableShareUnitIfNeeded 仅在单元尚未 enable 时执行 systemctl enable。
+// 板端 systemctl enable smbd.service 会触发 systemd-sysv-install 同步 SysV 脚本
+// （实测约 10s），已启用时重复 enable 既慢又可能超过短超时导致整个共享配置回滚。
+func enableShareUnitIfNeeded(unit string) error {
+	if shareServiceEnabled(unit) {
+		return nil
+	}
+	_, err := runSSHCmd(30*time.Second, "systemctl", "enable", unit)
+	return err
+}
+
 // reconcileShareServices 根据配置启用/停用 Samba 与 WebDAV 服务；strict=true 时校验服务确实 active。
 func reconcileShareServices(cfg sharecfg.Config, strict bool) *shareErr {
 	if sambaAvailable() {
 		if cfg.Settings.SambaEnabled {
-			if _, err := runSSHCmd(10*time.Second, "systemctl", "enable", sambaUnitDefault); err != nil {
+			if err := enableShareUnitIfNeeded(sambaUnitDefault); err != nil {
 				if strict {
 					return sew("share_apply_failed", "启用 smbd.service 失败："+shareShortErr(err))
 				}
@@ -399,7 +410,7 @@ func reconcileShareServices(cfg sharecfg.Config, strict bool) *shareErr {
 	}
 	if webdavAvailable() {
 		if cfg.Settings.WebDAVEnabled {
-			if _, err := runSSHCmd(10*time.Second, "systemctl", "enable", webdavUnitDefault); err != nil {
+			if err := enableShareUnitIfNeeded(webdavUnitDefault); err != nil {
 				if strict {
 					return sew("share_apply_failed", "启用 cca80-webdav.service 失败："+shareShortErr(err))
 				}

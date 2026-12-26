@@ -33,14 +33,36 @@ while [ "$i" -lt 90 ]; do
         # relayd's own gateway route is tied to a host entry that expires after
         # ~30s idle; metric 100 routes survive relayd's metric-0 route deletion
         # and keep management (current $MGMT_IP) and br0 clients reachable.
-        ip route replace default via 192.168.1.254 dev wlan0 src "$MGMT_IP" metric 100 table 16800
+        #
+        # table 16800 同时服务本机发起流量（rule iif lo lookup 16800）：
+        # - 管理地址与上行 WiFi 同网段时保留 src $MGMT_IP（原有行为，管理 IP
+        #   可直接被上游与 WiFi 客户端访问）。
+        # - 管理地址位于其他网段（例如 192.168.10.253/24，上行仍是 192.168.1.0/24）时，
+        #   默认路由不能强制 src $MGMT_IP，否则本机出网（apt/DNS/NTP/面板外呼）的
+        #   源地址是上游无法回程的 192.168.10.253；改由内核自动选 wlan0 的 DHCP 地址。
+        #   同时给管理网段补一条 dev br0 路由，确保有线 PC 以 192.168.10.x 访问
+        #   管理地址时回包走 br0。
+        MGMT_NET=$(ip -4 route show dev br0 scope link 2>/dev/null | \
+            awk -v ip="$MGMT_IP" '$0 ~ ("src " ip "( |$)") {print $1; exit}')
+        UP_NET=$(ip -4 route show dev wlan0 scope link 2>/dev/null | awk '{print $1; exit}')
+        if [ -n "$MGMT_NET" ] && [ "$MGMT_NET" = "$UP_NET" ]; then
+            ip route replace default via 192.168.1.254 dev wlan0 src "$MGMT_IP" metric 100 table 16800
+            ip route replace "$UP_NET" dev wlan0 src "$MGMT_IP" metric 150 table 16800
+        else
+            ip route replace default via 192.168.1.254 dev wlan0 metric 100 table 16800
+            if [ -n "$UP_NET" ]; then
+                ip route replace "$UP_NET" dev wlan0 metric 150 table 16800
+            fi
+            if [ -n "$MGMT_NET" ]; then
+                ip route replace "$MGMT_NET" dev br0 src "$MGMT_IP" metric 150 table 16800
+            fi
+        fi
         ip route replace default via 192.168.1.254 dev wlan0 metric 100 table 16802
         # WiFi-side hosts in the upstream LAN are on-link via wlan0. Without
-        # this route, replies from the management address to WiFi clients
-        # are sent via the gateway .254 (triangle routing, ttl 63). Downstream
-        # br0 clients get more-specific /32 dev br0 host routes from relayd,
-        # which take precedence over this /24 route.
-        ip route replace 192.168.1.0/24 dev wlan0 src "$MGMT_IP" metric 150 table 16800
+        # this route, replies to WiFi clients are sent via the gateway .254
+        # (triangle routing, ttl 63). Downstream br0 clients get more-specific
+        # /32 dev br0 host routes from relayd, which take precedence over this
+        # /24 route.
         exit 0
     fi
     i=$((i + 1))

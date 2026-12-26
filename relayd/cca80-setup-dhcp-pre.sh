@@ -7,7 +7,7 @@ if /usr/local/sbin/cca80-wifi-configured; then
 fi
 
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 45 ]; do
     if ip -4 addr show dev br0 2>/dev/null | grep -q 'inet '; then
         exit 0
     fi

@@ -1,8 +1,9 @@
 [Unit]
 Description=CC-A80 first-boot setup DHCP on br0 (only when WiFi is not configured)
 Documentation=file:///opt/cca80-panel/README.md
-After=systemd-networkd.service
+After=systemd-networkd.service cca80-mgmt-ip.service
 Requires=systemd-networkd.service
+Wants=cca80-mgmt-ip.service
 
 [Service]
 Type=simple

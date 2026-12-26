@@ -28,8 +28,9 @@ echo "$RULES" | grep -q 'lookup 16800' || need_restart=1
 echo "$RULES" | grep -q 'lookup 16801' || need_restart=1
 echo "$RULES" | grep -q 'lookup 16802' || need_restart=1
 R16800=$(ip route show table 16800 2>/dev/null || true)
-echo "$R16800" | grep -q 'default via 192.168.1.254.*metric 100' || need_restart=1
-echo "$R16800" | grep -Fq "src $MGMT_IP metric 100" || need_restart=1
+# 默认路由允许带 src $MGMT_IP（管理 IP 与上行同网段）或不带 src（管理 IP 在其他网段时
+# 本机出网由内核选择 wlan0 DHCP 地址）；管理网段路由仍以 src $MGMT_IP metric 150 校验。
+echo "$R16800" | grep -q 'default via 192.168.1.254.*dev wlan0.*metric 100' || need_restart=1
 echo "$R16800" | grep -Fq "192.168.1.0/24 dev wlan0" || need_restart=1
 echo "$R16800" | grep -Fq "src $MGMT_IP metric 150" || need_restart=1
 ip route show table 16802 2>/dev/null | grep -q 'default via 192.168.1.254.*metric 100' || need_restart=1

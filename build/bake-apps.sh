@@ -31,6 +31,15 @@ WEBDAV_BIN="${WEBDAV_BIN:-$PROJECT_DIR/panel/dist/cca80-webdav}"
 IOT_BIN="${IOT_BIN:-$PROJECT_DIR/iot-gateway/dist/cca80-iot}"
 RELAYD_BIN="${RELAYD_BIN:-$PROJECT_DIR/relayd/relayd}"
 WIFI_NETPLAN_EXPLICIT="${WIFI_NETPLAN:-}"
+# 管理 IP（br0 / br0:1）默认 192.168.1.253/24；可用 CCA80_MGMT_CIDR 覆盖（如
+# 192.168.10.253/24，配合与上行 WiFi 不同网段的局域网）。会写入
+# 10-mgmt-label.conf 与 /etc/default/cca80-relayd，并供 mgmt-ip/relayd 使用。
+MGMT_CIDR="${CCA80_MGMT_CIDR:-192.168.1.253/24}"
+MGMT_IP="${MGMT_CIDR%/*}"
+if ! printf '%s' "$MGMT_CIDR" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/([1-9]|[12][0-9]|3[0-2])$'; then
+    echo "[bake-apps][ERROR] CCA80_MGMT_CIDR 非法: $MGMT_CIDR（应为 IPv4/prefix）" >&2
+    exit 1
+fi
 
 PANEL_DEPLOY="$PROJECT_DIR/panel/deploy"
 IOT_DEPLOY="$PROJECT_DIR/iot-gateway/deploy"
@@ -165,6 +174,27 @@ ssh_left="$(find "$MNT/root" "$MNT/home" -name authorized_keys 2>/dev/null || tr
 [ -z "$ssh_left" ] || die "镜像内仍存在预置 SSH 公钥: $ssh_left"
 
 # ---------------------------------------------------------------------------
+# 2.6 关闭 Armbian 首次登录向导并预置 root 密码
+#     不处理会让首次 SSH/串口登录强制进入 armbian-firstlogin（要求重新设置 root
+#     密码、创建用户、甚至用 Armbian 方式改 netplan），对 appliance 镜像不可接受。
+# ---------------------------------------------------------------------------
+log "关闭 Armbian 首次登录向导并设置 root 密码（默认 123456，可用 CCA80_ROOT_PASSWORD 覆盖）"
+ROOT_PW="${CCA80_ROOT_PASSWORD:-123456}"
+[ -n "$ROOT_PW" ] || die "CCA80_ROOT_PASSWORD 不能为空"
+rm -f "$MNT/root/.not_logged_in_yet" "$MNT/etc/profile.d/armbian-check-first-login.sh"
+printf 'root:%s\n' "$ROOT_PW" | ce chpasswd || die "设置 root 密码失败"
+ce passwd -u root >/dev/null 2>&1 || true
+ce chage -E -1 -M 99999 -m 0 -W 7 root >/dev/null 2>&1 || true
+root_status="$(ce passwd -S root 2>/dev/null || true)"
+printf '%s\n' "$root_status" | grep -q '^root P ' || die "root 密码状态异常（应为可用 P）：$root_status"
+if ! ce perl -e 'my $h=""; open my $f,"<","/etc/shadow" or exit 2; while(<$f>){ my @a=split(/:/); if($a[0] eq "root"){$h=$a[1]; last} } exit((crypt($ARGV[0],$h) eq $h) ? 0 : 1);' "$ROOT_PW"; then
+    die "root 密码哈希校验失败（chpasswd 结果与预期不一致）"
+fi
+[ ! -e "$MNT/root/.not_logged_in_yet" ] || die "首次登录向导标记仍然存在"
+[ ! -e "$MNT/etc/profile.d/armbian-check-first-login.sh" ] || die "首次登录向导 profile 钩子仍然存在"
+grep -Eq '^[[:space:]]*PermitRootLogin[[:space:]]+yes' "$MNT/etc/ssh/sshd_config" || die "sshd_config 未允许 root 登录"
+
+# ---------------------------------------------------------------------------
 # 3. 目录结构
 # ---------------------------------------------------------------------------
 log "创建应用目录"
@@ -220,6 +250,8 @@ install -m 0755 "$RELAYD_DIR/cca80-relayd-guard.sh" "$MNT/usr/local/sbin/cca80-r
 install -m 0755 "$RELAYD_DIR/rollback-relayd.sh" "$MNT/usr/local/sbin/cca80-relayd-rollback.sh"
 install -m 0755 "$RELAYD_DIR/cca80-wifi-configured.sh" "$MNT/usr/local/sbin/cca80-wifi-configured"
 install -m 0755 "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$MNT/usr/local/sbin/cca80-setup-dhcp-pre"
+install -m 0755 "$RELAYD_DIR/cca80-mgmt-ip.sh" "$MNT/usr/local/sbin/cca80-mgmt-ip.sh"
+install -m 0644 "$RELAYD_DIR/cca80-mgmt-ip.service" "$MNT/etc/systemd/system/cca80-mgmt-ip.service"
 install -m 0644 "$RELAYD_DIR/relayd.service" "$MNT/etc/systemd/system/relayd.service"
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.service" "$MNT/etc/systemd/system/cca80-relayd-guard.service"
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.timer" "$MNT/etc/systemd/system/cca80-relayd-guard.timer"
@@ -236,16 +268,16 @@ rm -f "$MNT/etc/modules-load.d/allow_wifi_bridge.conf" "$MNT/etc/netplan/20-wifi
 
 ce install -d -m 0755 -o root -g root /etc/systemd/network/10-netplan-br0.network.d /etc/systemd/network/10-netplan-wlan0.network.d
 install -m 0644 "$RELAYD_DIR/10-wlan0-promisc.conf" "$MNT/etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf"
-cat > "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf" <<'EOF'
+cat > "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf" <<EOF
 [Address]
-Address=192.168.1.253/24
+Address=$MGMT_CIDR
 Label=br0:1
 EOF
 chmod 0644 "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
 
-cat > "$MNT/etc/default/cca80-relayd" <<'EOF'
-MGMT_IP=192.168.1.253
-MGMT_CIDR=192.168.1.253/24
+cat > "$MNT/etc/default/cca80-relayd" <<EOF
+MGMT_IP=$MGMT_IP
+MGMT_CIDR=$MGMT_CIDR
 EOF
 chmod 0644 "$MNT/etc/default/cca80-relayd"
 
@@ -381,6 +413,7 @@ enable_unit cca80-iot.service multi-user.target
 enable_unit cca80-webdav.service multi-user.target
 enable_distro_unit smbd.service multi-user.target
 enable_unit relayd.service multi-user.target
+enable_unit cca80-mgmt-ip.service multi-user.target
 enable_unit cca80-setup-dhcp.service multi-user.target
 enable_unit cca80-relayd-guard.timer timers.target
 
@@ -400,6 +433,7 @@ for link in \
     etc/systemd/system/multi-user.target.wants/cca80-iot.service \
     etc/systemd/system/multi-user.target.wants/cca80-webdav.service \
     etc/systemd/system/multi-user.target.wants/relayd.service \
+    etc/systemd/system/multi-user.target.wants/cca80-mgmt-ip.service \
     etc/systemd/system/multi-user.target.wants/cca80-setup-dhcp.service \
     etc/systemd/system/timers.target.wants/cca80-relayd-guard.timer; do
     [ -L "$MNT/$link" ] || die "服务未 enable: /$link"
@@ -413,6 +447,9 @@ ce test -f /etc/systemd/system/cca80-webdav.service || die "镜像内缺少 cca8
 log "服务已 enable：panel / iot / webdav / smbd / relayd / setup-dhcp / relayd-guard.timer"
 ce test -x /usr/local/sbin/cca80-wifi-configured || die "镜像内缺少 cca80-wifi-configured"
 ce test -x /usr/local/sbin/cca80-setup-dhcp-pre || die "镜像内缺少 cca80-setup-dhcp-pre"
+ce test -x /usr/local/sbin/cca80-mgmt-ip.sh || die "镜像内缺少 cca80-mgmt-ip.sh"
+ce sh -n /usr/local/sbin/cca80-mgmt-ip.sh || die "cca80-mgmt-ip.sh 语法错误"
+ce test -f /etc/systemd/system/cca80-mgmt-ip.service || die "镜像内缺少 cca80-mgmt-ip.service"
 ce test -f /etc/cca80/setup-dnsmasq.conf || die "镜像内缺少 setup-dnsmasq.conf"
 ce test -f /etc/initramfs-tools/hooks/cca80-ota || die "镜像内缺少 OTA initramfs hook"
 ce test -x /etc/initramfs-tools/scripts/local-top/cca80-ota || die "镜像内缺少 OTA local-top 脚本"

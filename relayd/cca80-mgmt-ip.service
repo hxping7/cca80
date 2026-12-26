@@ -1,0 +1,13 @@
+[Unit]
+Description=Ensure CC-A80 management address on br0 (fallback for networkd drop-in)
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+Before=cca80-setup-dhcp.service relayd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cca80-mgmt-ip.sh
+
+[Install]
+WantedBy=multi-user.target

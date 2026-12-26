@@ -292,6 +292,14 @@ ss -lntp | grep -E ':(80|8080|8090|1883)\b'   # 仅 0.0.0.0:80、127.0.0.1:8090�
 | 默认密码 | `cca80-admin` | 局域网便利默认值；上线后请立即在面板顶部修改 |
 | X-Forwarded-For | 不信任 | 登录限速按 TCP 源 IP；如前置反向代理需自行处理限速粒度 |
 
+## 首次启动、SSH 与共享管理补充（2026-12-27）
+
+- **首次启动**：镜像已移除 Armbian firstlogin 标记（`/root/.not_logged_in_yet`）与 `/etc/profile.d/armbian-check-first-login.sh`，root 系统密码预置为 **`123456`**（构建变量 `CCA80_ROOT_PASSWORD` 可覆盖），`PermitRootLogin yes`，SSH 可直接 `root / 123456` 登录；镜像内**不预置任何 SSH 授权公钥**（`/root/.ssh` 不存在）。SSH 公钥、端口、登录策略、root 密码修改统一在面板「系统设置 → SSH 配置」操作。
+- **网口管理地址**：通用镜像默认管理地址 `br0:1 = 192.168.1.253/24`（`/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf` + `/etc/default/cca80-relayd`）；构建时可用 `CCA80_MGMT_CIDR=192.168.10.253/24` 覆盖。`cca80-mgmt-ip.service` 在 networkd drop-in 未生效时给 br0 兜底添加管理地址，并在 `cca80-setup-dhcp.service`/`relayd.service` 之前运行。面板默认登录仍是 `admin / cca80-admin`。
+- **跨网段管理 IP**：当 `MGMT_IP`（如 `192.168.10.253`）与上行 WiFi 网段（如 `192.168.1.0/24`）不同，`relayd-pre` 生成的 table 16800 默认路由与上行直连路由不带 `src $MGMT_IP`，本机出网自动使用 `wlan0` DHCP 地址；只有管理网段路由 `MGMT_NET dev br0 src $MGMT_IP metric 150` 带管理源地址。`relayd-guard` 同步允许该形态，不再误重启 relayd。
+- **共享管理（Samba + WebDAV）**：`/shares` 统一配置用户、密码、共享目录与只读/读写 ACL，一次配置同时作用于 Samba 445 与 WebDAV 8081；已在真实板端验证 WebDAV `OPTIONS/PUT/GET` 与 Windows SMB `net use` 读取成功（临时数据已清理）。helper 对已 enable 的 `smbd`/`cca80-webdav` 服务跳过重复 `systemctl enable`，避免慢速板端触发 10s 超时回滚。
+- **实机验证边界**：以上修复已在在线板端通过 COM4 + SSH 生效并持久化；**完整断电冷启动、PC 经 eth0 访问 `192.168.10.253`、新镜像重新刷机/OTA 尚未实测**。若刷入通用新镜像，原板端 WiFi 与 `.10.253` 配置需通过 `/setup` 向导或自定义构建重新写入。
+
 ## 接口与文档
 
 - 契约：`CONTRACT.md`
