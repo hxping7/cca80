@@ -1,0 +1,398 @@
+{
+  "started": "2026-12-26T10:47:12.7694658+08:00",
+  "base": "http://192.168.1.253/iot",
+  "checks": [
+    {
+      "name": "anon /iot/api/healthz 401 sso_required",
+      "ok": true,
+      "detail": "status=401 code=sso_required"
+    },
+    {
+      "name": "anon /iot/api/devices 401 sso_required",
+      "ok": true,
+      "detail": "status=401 code=sso_required"
+    },
+    {
+      "name": "anon /iot/ 302 -> panel login?redirect=%2Fiot%2Fdevices",
+      "ok": true,
+      "detail": "curl: 302 http://192.168.1.253/login?redirect=%2Fiot%2Fdevices"
+    },
+    {
+      "name": "anon /iot/devices 302 -> panel login",
+      "ok": true,
+      "detail": "curl: 302 http://192.168.1.253/login?redirect=%2Fiot%2Fdevices"
+    },
+    {
+      "name": "panel login POST /api/auth/login 200",
+      "ok": true,
+      "detail": "user=admin token_len=64"
+    },
+    {
+      "name": "panel session -> /iot/api/healthz 200 ok",
+      "ok": true,
+      "detail": "version=0.1.0 uptime=33100s"
+    },
+    {
+      "name": "panel session -> /iot/api/auth/me 200 sso:true",
+      "ok": true,
+      "detail": "status=200 sso=True user=admin"
+    },
+    {
+      "name": "unknown /iot/api 404 json (panel session)",
+      "ok": true,
+      "detail": "status=404 code=not_found"
+    },
+    {
+      "name": "authenticated /iot/devices = panel SPA (not standalone IoT console)",
+      "ok": true,
+      "detail": "status=200 title=firerouter · Armbian 设备管理控制台 bytes=823"
+    },
+    {
+      "name": "authenticated /iot/#/login handled by panel SPA -> /iot/devices",
+      "ok": true,
+      "detail": "status=200 url=http://192.168.1.253/iot/devices title=firerouter · Armbian 设备管理控制台"
+    },
+    {
+      "name": "SSE /iot/api/events/stream hello event (panel session via :80)",
+      "ok": true,
+      "detail": "bytes=58"
+    },
+    {
+      "name": "legacy IoT static paths 404 JSON (or panel SPA fallback while panel 404 route pending)",
+      "ok": true,
+      "detail": "pending_panel_404= bad="
+    },
+    {
+      "name": "authenticated /iot -> 302 /iot/devices",
+      "ok": true,
+      "detail": "curl: 302 http://192.168.1.253/iot/devices"
+    },
+    {
+      "name": "authenticated /iot?x=1 -> 302 /iot/devices",
+      "ok": true,
+      "detail": "curl: 302 http://192.168.1.253/iot/devices"
+    },
+    {
+      "name": "loopback root + root assets + root /api all 404 JSON",
+      "ok": true,
+      "detail": "checked=11 bad="
+    },
+    {
+      "name": "loopback root 404 is JSON (no HTML/login page)",
+      "ok": true,
+      "detail": "meta=404 application/json; charset=utf-8 140 body={\"error\":{\"code\":\"not_found\",\"message\":\"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）\"}}"
+    },
+    {
+      "name": "loopback /iot/ console + /iot/api/auth/me 200 (loopback SSO)",
+      "ok": true,
+      "detail": "app_div_hits=1 prefix_me=200"
+    },
+    {
+      "name": "LAN http://192.168.1.253:8090 refused",
+      "ok": true,
+      "detail": "tcp_connected=False curl_exit=7 code=000 err=無法連線，因為目標電腦拒絕連線。"
+    },
+    {
+      "name": "settings get 200",
+      "ok": true,
+      "detail": "mqtt=0.0.0.0:1883 ble.enabled=True site=firerouterIoT"
+    },
+    {
+      "name": "system status 200",
+      "ok": true,
+      "detail": "version=0.1.0 rss_mb=20.6 go=go1.27.1 arch=arm"
+    },
+    {
+      "name": "relayd active",
+      "ok": true,
+      "detail": "cca80-panel=active relayd=active bluetooth=active cca80-iot=active"
+    },
+    {
+      "name": "panel active + console 200",
+      "ok": true,
+      "detail": "panel_http_8080=000 panel_http_80=200"
+    },
+    {
+      "name": "management IP intact",
+      "ok": true,
+      "detail": "br0=UP 192.168.1.253/24 wlan0=UP 192.168.1.45/24"
+    },
+    {
+      "name": "ssh + panel :80|8080 + mqtt :1883 listening",
+      "ok": true,
+      "detail": "ports=0.0.0.0:22 127.0.0.1:8090 *:1883 [::]:22 *:80"
+    },
+    {
+      "name": "http :8090 bound to 127.0.0.1 only",
+      "ok": true,
+      "detail": "addr=127.0.0.1:8090 ss=127.0.0.1:8090 users:((\"cca80-iot\",pid=30711,fd=10));"
+    },
+    {
+      "name": "http :8090 not exposed on any other addr",
+      "ok": true,
+      "detail": "wlan0_192.168.1.45:8090 -> 000 br0_192.168.1.253:8090 -> 000"
+    },
+    {
+      "name": "mqtt :1883 on all interfaces (devices)",
+      "ok": true,
+      "detail": "addr=*:1883 ss=*:1883 users:((\"cca80-iot\",pid=30711,fd=8));"
+    },
+    {
+      "name": "config.json http_bind=127.0.0.1",
+      "ok": true,
+      "detail": "http_bind=127.0.0.1 mqtt_bind=0.0.0.0"
+    },
+    {
+      "name": "loopback root / is 404 JSON (no standalone console)",
+      "ok": true,
+      "detail": "root=404 application/json; charset=utf-8 root_assets+api(styles.css,js/app.js,api/healthz)=404&404&404"
+    },
+    {
+      "name": "loopback /iot/ serves console index + /iot/api 200",
+      "ok": true,
+      "detail": "app_div_hits=1 prefix=200"
+    },
+    {
+      "name": "loopback /iot?x=1 -> 301 /iot/?x=1",
+      "ok": true,
+      "detail": "curl: 301 http://127.0.0.1:8090/iot/?x=1"
+    },
+    {
+      "name": "panel :80 gates /iot/api without panel session (401 sso_required)",
+      "ok": true,
+      "detail": "panel_iot80={\"error\":{\"code\":\"sso_required\",\"message\":\"请先登录 firerouter\"}}|401"
+    },
+    {
+      "name": "gateway RSS <= 30MB (basic mode)",
+      "ok": true,
+      "detail": "rss=20.6MB peak=11.5MB"
+    },
+    {
+      "name": "gateway RSS <= 50MB (hard target)",
+      "ok": true,
+      "detail": "rss_kb=21060"
+    },
+    {
+      "name": "data dir footprint small",
+      "ok": true,
+      "detail": "data=1.4M disk=1.8G/7.0G used, 5.2G avail, 26%"
+    },
+    {
+      "name": "BLE controller still UP",
+      "ok": true,
+      "detail": "ble=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]"
+    },
+    {
+      "name": "panel console http://192.168.1.253/ 200 (not standalone IoT)",
+      "ok": true,
+      "detail": "status=200 bytes=853 panel_title=firerouter · Armbian 设备管理控制台"
+    },
+    {
+      "name": "unified entry /iot/devices serves panel SPA (panel session, final)",
+      "ok": true,
+      "detail": "status=200 title=firerouter · Armbian 设备管理控制台 bytes=823"
+    },
+    {
+      "name": "unified entry /iot/api/healthz anon -> 401 sso_required (final)",
+      "ok": true,
+      "detail": "status=401 code=sso_required"
+    },
+    {
+      "name": "external http://192.168.1.253:8090/#/login closed",
+      "ok": true,
+      "detail": "tcp_connected=False curl_exit=7 code=000 err=無法連線，因為目標電腦拒絕連線。"
+    },
+    {
+      "name": "sso key dir 0755 root:root + key 0640 root:firerouter-sso 64hex",
+      "ok": true,
+      "detail": "dir=root:root 755 key=root:firerouter-sso 640 bytes=65 fmt_ok=1 key_sha256=01a121863a92100c776952830bea0b69fe13ad7607aca7f82db4cbb617f4584d"
+    },
+    {
+      "name": "sso group firerouter-sso contains cca80 + cca80-iot",
+      "ok": true,
+      "detail": "group=firerouter-sso:cca80,cca80-iot cca80=cca80,audio,bluetooth,firerouter-sso cca80-iot=cca80-iot,bluetooth,firerouter-sso"
+    },
+    {
+      "name": "sso unit SupplementaryGroups + service can read key only via group",
+      "ok": true,
+      "detail": "unit=[bluetooth firerouter-sso] read_as_cca80-iot=yes read_as_nobody=no"
+    },
+    {
+      "name": "sso loopback valid HMAC -> me 200 sso:true admin + devices 200",
+      "ok": true,
+      "detail": "me=200 devices=200 body={\"expires_at\":0,\"must_change_password\":false,\"sso\":true,\"sso_user\":\"admin\",\"username\":\"admin\"}"
+    },
+    {
+      "name": "sso forged / wrong-user / no-header -> 401 unauthorized",
+      "ok": true,
+      "detail": "forged=401/unauthorized wrong_user=401 no_hdr=401"
+    },
+    {
+      "name": "sso writes need X-CSRF; password change disabled (sso_managed)",
+      "ok": true,
+      "detail": "pw_no_csrf=403/csrf_failed pw_with_csrf=403/sso_managed sso_logout=200"
+    },
+    {
+      "name": "sso single-login JS served (api.js sso_required, app.js panel redirect)",
+      "ok": true,
+      "detail": "api.js hits=4 app.js hits=2"
+    },
+    {
+      "name": "sso manifest link carries crossorigin=use-credentials (served index)",
+      "ok": true,
+      "detail": "index hits=1"
+    }
+  ],
+  "evidence": {
+    "healthz": {
+      "build_time": "2026-12-25T17:34:36Z",
+      "commit": "nogit",
+      "status": "ok",
+      "time": 1798253233550,
+      "uptime_sec": 33100,
+      "version": "0.1.0"
+    },
+    "root_console_removed": {
+      "probes": {
+        "PREFIX_ME": "200",
+        "/iotx": "404|application/json",
+        "/api/events/stream": "404|application/json",
+        "/api/auth/me": "404|application/json",
+        "/": "404|application/json",
+        "/js/app.js": "404|application/json",
+        "/styles.css": "404|application/json",
+        "/manifest.webmanifest": "404|application/json",
+        "/api/healthz": "404|application/json",
+        "ROOT_BODY_META": "404 application/json; charset=utf-8 140",
+        "/favicon.svg": "404|application/json",
+        "ROOT_BODY": "{\"error\":{\"code\":\"not_found\",\"message\":\"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）\"}}",
+        "/devices": "404|application/json",
+        "PREFIX_INDEX_HTML": "1",
+        "/index.html": "404|application/json"
+      },
+      "root_paths": [
+        "/",
+        "/index.html",
+        "/styles.css",
+        "/js/app.js",
+        "/favicon.svg",
+        "/manifest.webmanifest",
+        "/devices",
+        "/api/healthz",
+        "/api/auth/me",
+        "/api/events/stream",
+        "/iotx"
+      ]
+    },
+    "exposure": {
+      "board_8090_tcp_connected": false,
+      "curl_http_code": "000",
+      "curl_exit": 7,
+      "curl_error": "無法連線，因為目標電腦拒絕連線。"
+    },
+    "system_status": {
+      "arch": "arm",
+      "ble": {
+        "available": true,
+        "controller": "hci0",
+        "discovered_count": 62,
+        "enabled": true,
+        "error": "",
+        "reason_code": "",
+        "state": "available"
+      },
+      "build_time": "2026-12-25T17:34:36Z",
+      "bus": {
+        "dropped": 0,
+        "last_event": 1798253238775,
+        "published": 166166,
+        "subscribers": 1
+      },
+      "commit": "nogit",
+      "counts": {
+        "audit_logs": 319,
+        "ble_devices": 62,
+        "devices": 176,
+        "enabled_rules": 6,
+        "events": 0,
+        "mqtt_users": 0,
+        "online": 2,
+        "rule_logs": 34,
+        "rules": 6,
+        "telemetry_rows": 0
+      },
+      "cpu_temp_c": null,
+      "cpus": 8,
+      "data_dir": "/var/lib/cca80-iot",
+      "data_dir_mb": 1.35,
+      "db_mb": 0.22,
+      "disk": {
+        "total_mb": 7158,
+        "used_mb": 1885.7,
+        "avail_mb": 5272.3,
+        "use_percent": 26.3
+      },
+      "go_version": "go1.27.1",
+      "goroutines": 21,
+      "heap_mb": 2.4,
+      "hostname": "cubieboard4",
+      "ingest": {
+        "ingested": 164930,
+        "telemetry_buffered": 0,
+        "unknown_dropped": 60
+      },
+      "kernel": "6.12.123-legacy-sunxi",
+      "load": {
+        "load1": 0.62,
+        "load5": 0.27,
+        "load15": 0.1
+      },
+      "mem": {
+        "total_mb": 2007.5,
+        "used_mb": 219.3,
+        "available_mb": 1788.2,
+        "swap_total_mb": 2007.5,
+        "swap_used_mb": 0
+      },
+      "mqtt": {
+        "bind": "0.0.0.0",
+        "clients": 0,
+        "enabled": true,
+        "error": "",
+        "msgs_dropped": 0,
+        "msgs_received": 12,
+        "msgs_sent": 12,
+        "port": 1883,
+        "running": true,
+        "subscriptions": 0
+      },
+      "num_gc": 1101,
+      "os": "linux",
+      "rss_mb": 20.6,
+      "rss_peak_mb": 20.6,
+      "services": {
+        "bluetooth": "active",
+        "cca80-panel": "active",
+        "relayd": "active",
+        "systemd-networkd": "active"
+      },
+      "started_at": 1798220132750,
+      "sys_mb": 15.9,
+      "uptime_sec": 33118,
+      "version": "0.1.0",
+      "wal_mb": 1.1
+    },
+    "board_final": "SERVICES=cca80-panel=active relayd=active bluetooth=active cca80-iot=active \nPANEL_HTTP_8080=000\nPANEL_HTTP_80=200\nPANEL_IOT80={\"error\":{\"code\":\"sso_required\",\"message\":\"请先登录 firerouter\"}}|401\nIOT_ROOT_LOOPBACK=404 application/json; charset=utf-8\nIOT_ROOT_ASSET=404&404&404\nIOT_PREFIX_INDEX=1\nIOT_PREFIX_LOOPBACK=200\nIOT_LOOPBACK_301=301 http://127.0.0.1:8090/iot/?x=1\nIOT_WLAN8090=000\nIOT_BR08090=000\nHTTP_8090_ADDR=127.0.0.1:8090\nMQTT_1883_ADDR=*:1883\nHTTP_8090_SS=127.0.0.1:8090 users:((\"cca80-iot\",pid=30711,fd=10));\nMQTT_1883_SS=*:1883 users:((\"cca80-iot\",pid=30711,fd=8));\nCONFIG_HTTP_BIND=127.0.0.1\nCONFIG_MQTT_BIND=0.0.0.0\nPID=30711\nRSS_KB=21060\nMEM_CURRENT=10293248\nMEM_PEAK=12083200\nUPTIME=up 1 day, 9 hours, 53 minutes\nBOOT=2026-12-24 16:54:12\nDISK=1.8G/7.0G used, 5.2G avail, 26%\nDATA=1.4M\nBR0=UP 192.168.1.253/24\nWLAN0=UP 192.168.1.45/24\nPORTS=0.0.0.0:22 127.0.0.1:8090 *:1883 [::]:22 *:80 \nSSH_OK=yes\nBLE=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]",
+    "unified_entry": {
+      "panel_root_status": 200,
+      "panel_spa_devices_status": "200",
+      "board_8090_tcp_connected": false,
+      "board_8090_curl_exit": 7
+    },
+    "sso": "SSO_DIR=root:root 755\nSSO_KEY=root:firerouter-sso 640\nSSO_KEY_BYTES=65\nSSO_KEY_SHA=01a121863a92100c776952830bea0b69fe13ad7607aca7f82db4cbb617f4584d\nSSO_KEY_FORMAT=1\nSSO_GROUP=firerouter-sso:cca80,cca80-iot\nSSO_ID_CCA80=cca80,audio,bluetooth,firerouter-sso\nSSO_ID_IOT=cca80-iot,bluetooth,firerouter-sso\nSSO_UNIT_SUPP=bluetooth firerouter-sso\nSSO_READ_IOT=yes\nSSO_READ_NOBODY=no\nSSO_ME_OK=200\nSSO_ME_OK_BODY={\"expires_at\":0,\"must_change_password\":false,\"sso\":true,\"sso_user\":\"admin\",\"username\":\"admin\"}\nSSO_DEVICES_OK=200\nSSO_ME_FORGED=401\nSSO_ME_FORGED_CODE=unauthorized\nSSO_ME_WRONGUSER=401\nSSO_ME_NOHDR=401\nSSO_PW_CSRF=403\nSSO_PW_CSRF_CODE=csrf_failed\nSSO_PW_MANAGED=403\nSSO_PW_MANAGED_CODE=sso_managed\nSSO_LOGOUT=200\nSSO_CLIENT_JS=4\nSSO_APP_JS=2\nSSO_INDEX_CREDS=1"
+  },
+  "readonly": true,
+  "finished": "2026-12-26T10:47:45.1439597+08:00",
+  "passed": 48,
+  "failed": 0
+}

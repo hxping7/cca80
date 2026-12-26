@@ -1,0 +1,2 @@
+=== cca80-iot live acceptance 20261225-091634  base=http://192.168.1.253:8090 mqtt=192.168.1.253:1883 ===
+--- A. auth / static console ---

@@ -1,0 +1,22 @@
+=== gateway behind verbatim reverse proxy emulation  2026-12-25T13:17:00.1322995+08:00 ===
+proxy base: http://127.0.0.1:18080  -> upstream http://192.168.1.253:8090 (path/headers/body unchanged, streaming)
+PASS  GET /iot -> 301 /iot/                          curl: 301 http://127.0.0.1:18080/iot/
+PASS  GET /iot/ -> gateway console index             bytes=487 csp=True
+PASS  /iot/ index uses relative assets               
+PASS  /iot/ all 13 static assets 200                 files=13 bad=
+PASS  /iot/api/healthz via proxy                     {"build_time":"2026-12-25T05:08:50Z","commit":"nogit","status":"ok","time":1798175820631,"uptime_sec":75,"version":"0.1.0"}
+
+PASS  /iot/api unauth 401 via proxy                  status=401
+PASS  /iot/api login via proxy                       token_len=64
+PASS  /iot/api auth/me via proxy                     username=admin
+PASS  /iot/api system/status via proxy               version=0.1.0 arch=arm rss_mb=18.3
+PASS  /iot/api devices list via proxy                total=18 online=1
+PASS  /iot/api create device via proxy (201)         id=mqtt-iotproxy-1
+PASS  /iot/api delete device via proxy (cleanup)     status=200
+PASS  /iot/api SSE hello event via proxy (streaming) bytes=58 first=event: hello
+PASS  root / via same proxy still serves console     bytes=487
+PASS  root /api/healthz via same proxy               
+PROXY_EMULATION_DONE pass=15 fail=0
+
+note: emulates the panel-side nginx location /iot/ { proxy_pass http://127.0.0.1:8090; proxy_buffering off; }.
+On the board itself, port 80 (cca80-panel) does not yet proxy /iot/*; see docs/ACCEPTANCE_REPORT.md section 12.

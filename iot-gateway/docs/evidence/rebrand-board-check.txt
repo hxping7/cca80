@@ -1,0 +1,52 @@
+Warning: Permanently added '192.168.1.253' (ED25519) to the list of known hosts.
+== time: 2026-12-25T17:18:49Z ==
+== binary: aacc01921dc9711685908d3bede608688d3687f587022cbba4bc758d798dac7b bytes=13893792
+cca80-iot 0.1.0 (commit nogit, built 2026-12-25T17:16:23Z)
+== service: active mainpid=26887 desc=firerouterIoT Gateway (cca80-iot)
+== unit sha: 39b83a0a0cb3f862f9050a8a2094d9e3dac1f7401afda715040099b2750dd573
+== loopback index (grep):
+7:  <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">
+9:  <title>firerouterIoT</title>
+10:  <link rel="stylesheet" href="./styles.css">
+14:  <script type="module" src="./js/app.js"></script>
+== loopback manifest:
+status=200 ct=application/manifest+json bytes=322
+{
+  "name": "firerouterIoT",
+  "short_name": "firerouterIoT",
+  "description": "firerouterIoT 网关控制台",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
+== loopback favicon:
+status=200
+== loopback SSO settings (site_name):
+keys= ['auto_register', 'ble', 'mqtt', 'notify', 'online_timeout_sec', 'retention', 'site_name']
+site_name= firerouterIoT auto_register= True mqtt= {'enabled': True, 'bind': '0.0.0.0', 'port': 1883} notify_enabled= False webhook= '' ble_enabled= True
+== loopback JS brand: app.js=2 auth.js=1 legacy_index=0
+== loopback notify/test default message (SSO + CSRF; notify disabled so send fails gracefully; capture echo?) skip
+== listeners:
+LISTEN 0      4096       127.0.0.1:8090      0.0.0.0:*    users:(("cca80-iot",pid=26887,fd=10))    
+LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=26887,fd=8))     
+LISTEN 0      4096               *:80              *:*    users:(("cca80-panel",pid=26301,fd=3))   
+== db counts (ro):
+devices 105
+rules 0
+mqtt_users 0
+users 1
+sessions 21
+audit_logs 243
+rule_logs 22
+telemetry 0
+events 0
+Traceback (most recent call last):
+  File "<stdin>", line 6, in <module>
+sqlite3.OperationalError: no such column: protocol
+== backup db to /tmp:
+-rw------- 1 cca80-iot cca80-iot 176128 Dec 25 17:17 /tmp/iot.db.bak-20261225T171852Z
+== files in /tmp (acc*): 1

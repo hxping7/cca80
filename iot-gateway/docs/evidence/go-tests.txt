@@ -1,0 +1,151 @@
+# go-tests.txt - refreshed 2026-12-26 01:49:15 (MQTT walkthrough round + manifest/rebrand; go version go1.27.1 windows/amd64)
+gofmt -l internal cmd web: (clean, no files listed)
+
+## go vet ./...
+exit=0 lines=0
+
+## go test -count=1 -cover (per package)
+ok  	cca80-iot/internal/config	0.185s	coverage: 58.0% of statements
+exit=0
+ok  	cca80-iot/internal/model	0.121s	coverage: 100.0% of statements
+exit=0
+ok  	cca80-iot/internal/store	7.065s	coverage: 79.4% of statements
+exit=0
+ok  	cca80-iot/internal/registry	1.364s	coverage: 72.9% of statements
+exit=0
+ok  	cca80-iot/internal/api	16.043s	coverage: 81.5% of statements
+exit=0
+ok  	cca80-iot/internal/rules	5.174s	coverage: 84.2% of statements
+exit=0
+ok  	cca80-iot/internal/notify	2.187s	coverage: 95.5% of statements
+exit=0
+ok  	cca80-iot/internal/mqttbroker	6.343s	coverage: 88.0% of statements
+exit=0
+ok  	cca80-iot/internal/ble	1.377s	coverage: 72.1% of statements
+exit=0
+ok  	cca80-iot/web	0.160s	coverage: 75.0% of statements
+exit=0
+
+## go test -count=1 -v -run 'TestPublishIngestedExactlyOnce|TestSameClientIDTakeoverKeepsNewEntry|TestStatusClientsJSONIsEmptyArray|TestCommandContextCanceledDoesNotPublish|TestBuildCommandRejectsInjectedTopics|TestBuildCommandValidStillWorks|TestReconfigureWaitsWorkerAndDropsStaleInbound|TestParseInboundRobustness|TestValidateTopics|TestApplyUserChangeRefreshes|TestClientLifecycleEvents|FuzzParseInbound' ./internal/mqttbroker
+=== RUN   TestPublishIngestedExactlyOnce
+--- PASS: TestPublishIngestedExactlyOnce (1.90s)
+=== RUN   TestSameClientIDTakeoverKeepsNewEntry
+--- PASS: TestSameClientIDTakeoverKeepsNewEntry (0.46s)
+=== RUN   TestStatusClientsJSONIsEmptyArray
+--- PASS: TestStatusClientsJSONIsEmptyArray (0.00s)
+=== RUN   TestCommandContextCanceledDoesNotPublish
+--- PASS: TestCommandContextCanceledDoesNotPublish (0.30s)
+=== RUN   TestBuildCommandRejectsInjectedTopics
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_addr_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_addr_plus
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_addr_hash
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_addr_ctrl
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_set_key_empty
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_set_key_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_set_key_plus
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_set_key_hash
+=== RUN   TestBuildCommandRejectsInjectedTopics/cca80_set_key_ctrl
+=== RUN   TestBuildCommandRejectsInjectedTopics/tasmota_addr_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/tasmota_param_key_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/tasmota_param_key_hash
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_addr_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_key_slash
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_key_hash
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_prefix_inject
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_override_wildcard
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_override_plus
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_override_ctrl
+=== RUN   TestBuildCommandRejectsInjectedTopics/esphome_override_empty
+--- PASS: TestBuildCommandRejectsInjectedTopics (0.00s)
+=== RUN   TestBuildCommandValidStillWorks
+--- PASS: TestBuildCommandValidStillWorks (0.00s)
+=== RUN   TestReconfigureWaitsWorkerAndDropsStaleInbound
+--- PASS: TestReconfigureWaitsWorkerAndDropsStaleInbound (0.65s)
+=== RUN   TestParseInboundRobustness
+=== RUN   TestParseInboundRobustness/trailing_garbage
+=== RUN   TestParseInboundRobustness/two_objects
+=== RUN   TestParseInboundRobustness/json_null_meta
+=== RUN   TestParseInboundRobustness/json_null_telemetry
+=== RUN   TestParseInboundRobustness/json_array
+=== RUN   TestParseInboundRobustness/empty_payload_object
+=== RUN   TestParseInboundRobustness/oversize_meta_payload
+=== RUN   TestParseInboundRobustness/deep_nested_json
+=== RUN   TestParseInboundRobustness/empty_topic
+=== RUN   TestParseInboundRobustness/empty_topic_segment
+=== RUN   TestParseInboundRobustness/double_slash_segment
+=== RUN   TestParseInboundRobustness/trailing_slash_telemetry
+=== RUN   TestParseInboundRobustness/gateway_namespace_ignored
+=== RUN   TestParseInboundRobustness/esphome_binary_sensor_1
+=== RUN   TestParseInboundRobustness/esphome_binary_sensor_0
+=== RUN   TestParseInboundRobustness/esphome_binary_sensor_ON
+=== RUN   TestParseInboundRobustness/esphome_sensor_numeric
+=== RUN   TestParseInboundRobustness/esphome_unknown_component
+=== RUN   TestParseInboundRobustness/tasmota_bad_json
+=== RUN   TestParseInboundRobustness/tasmota_lwt
+=== RUN   TestParseInboundRobustness/cca80_result_not_object
+=== RUN   TestParseInboundRobustness/cca80_unknown_kind
+--- PASS: TestParseInboundRobustness (0.00s)
+=== RUN   TestApplyUserChangeRefreshesLiveACL
+--- PASS: TestApplyUserChangeRefreshesLiveACL (0.02s)
+=== RUN   TestApplyUserChangeRefreshesReadACL
+--- PASS: TestApplyUserChangeRefreshesReadACL (0.37s)
+=== RUN   TestValidateTopics
+=== RUN   TestValidateTopics/device_empty
+=== RUN   TestValidateTopics/device_own_subtree
+=== RUN   TestValidateTopics/device_address_subtree
+=== RUN   TestValidateTopics/device_plus_inside_subtree
+=== RUN   TestValidateTopics/device_trim_dedup
+=== RUN   TestValidateTopics/reject_hash
+=== RUN   TestValidateTopics/reject_cca80_plus_hash
+=== RUN   TestValidateTopics/reject_other_ns
+=== RUN   TestValidateTopics/reject_sys
+=== RUN   TestValidateTopics/reject_prefix_only
+=== RUN   TestValidateTopics/reject_prefix_boundary
+=== RUN   TestValidateTopics/reject_empty_entry
+=== RUN   TestValidateTopics/reject_blank_entry
+=== RUN   TestValidateTopics/reject_invalid_filter_+mid
+=== RUN   TestValidateTopics/reject_hash_mid
+=== RUN   TestValidateTopics/reject_admin_topics
+=== RUN   TestValidateTopics/admin_empty_ok
+=== RUN   TestValidateTopics/readonly_topics_rejected
+--- PASS: TestValidateTopics (0.00s)
+=== RUN   TestClientLifecycleEvents
+--- PASS: TestClientLifecycleEvents (0.00s)
+=== RUN   FuzzParseInbound
+=== RUN   FuzzParseInbound/seed#0
+=== RUN   FuzzParseInbound/seed#1
+=== RUN   FuzzParseInbound/seed#2
+=== RUN   FuzzParseInbound/seed#3
+=== RUN   FuzzParseInbound/seed#4
+=== RUN   FuzzParseInbound/seed#5
+=== RUN   FuzzParseInbound/seed#6
+=== RUN   FuzzParseInbound/seed#7
+=== RUN   FuzzParseInbound/seed#8
+=== RUN   FuzzParseInbound/seed#9
+=== RUN   FuzzParseInbound/seed#10
+=== RUN   FuzzParseInbound/seed#11
+=== RUN   FuzzParseInbound/seed#12
+=== RUN   FuzzParseInbound/seed#13
+=== RUN   FuzzParseInbound/seed#14
+=== RUN   FuzzParseInbound/seed#15
+--- PASS: FuzzParseInbound (0.00s)
+PASS
+ok  	cca80-iot/internal/mqttbroker	3.881s
+exit=0
+
+## go test -count=1 -v -run 'TestMQTT' ./internal/api
+=== RUN   TestMQTTUserAPI
+--- PASS: TestMQTTUserAPI (2.07s)
+=== RUN   TestMQTTStatusClientsArrayWhenEmpty
+--- PASS: TestMQTTStatusClientsArrayWhenEmpty (0.32s)
+=== RUN   TestMQTTUserTopicsValidation
+--- PASS: TestMQTTUserTopicsValidation (0.47s)
+=== RUN   TestMQTTUserChangeNotifiesBroker
+--- PASS: TestMQTTUserChangeNotifiesBroker (0.47s)
+PASS
+ok  	cca80-iot/internal/api	3.498s
+exit=0
+
+## go test -race attempt
+go: -race requires cgo; enable cgo by setting CGO_ENABLED=1
+exit=2 (race unavailable: no usable cgo C compiler on this Windows host)

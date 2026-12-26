@@ -1,0 +1,26 @@
+
+=== browser check: old direct entry http://192.168.1.253:8090 (must be closed) ===
+PASS  http://192.168.1.253:8090/ unreachable from LAN      Error: page.goto: net::ERR_CONNECTION_REFUSED at http://192.168.1.253:8090/#/login
+
+=== browser check: panel console http://192.168.1.253/ (must be the panel, not IoT) ===
+PASS  panel console loads on http://192.168.1.253/         status=200 title="CC-A80 面板"
+
+=== browser check: unified entry /iot/ via panel :80   entry=http://192.168.1.253/iot/#/login ===
+PASS  login page rendered                                  title="CC-A80 IoT Gateway" h1="CC-A80 IoT 网关" url=/iot/#/login
+PASS  static assets requested under /iot/                  13 assets: /iot/ /iot/styles.css /iot/js/app.js /iot/js/api.js /iot/js/store.js /iot/js/ui.js /iot/js/views/auth.js /iot/js/views/devices.js /iot/js/views/rules.js /iot/js/views/logs.js /iot/js/views/settings.js /iot/js/views/system.js /iot/favicon.svg
+PASS  favicon resolves under /iot/                         /iot/favicon.svg
+PASS  bootstrap GET auth/me uses /iot/api prefix           /iot/api/auth/me
+PASS  initial auth/me 401 handled (login shown, no crash)  401 /iot/api/auth/me
+PASS  login POST /iot/api/auth/login 200                   200 /iot/api/auth/login
+PASS  hash route -> #/devices, pathname stays /iot/        hash=#/devices pathname=/iot/
+PASS  console shell rendered (sidebar nav)                 sidebar nav ok
+PASS  devices view calls /iot/api                          /iot/api/devices /iot/api/rooms
+PASS  SSE opened under /iot/api (via :80)                  /iot/api/events/stream?token=<64hex>
+PASS  SSE hello received (connection dot ok)               
+PASS  system view loads /iot/api and shows 0.1.0           version shown=true req=1
+PASS  logout via UI returns to #/login, token cleared      hash=#/login token_len=0
+PASS  no failed requests besides initial 401 auth/me       
+PASS  no page errors / console errors                      
+
+BROWSER_IOT80_DONE pass=17 fail=0  (2026-12-25T13:18:53.059Z)
+screenshots: docs/evidence/screenshots/iot80-{login,devices,system}.png

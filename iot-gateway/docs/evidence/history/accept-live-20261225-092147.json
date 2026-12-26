@@ -1,0 +1,696 @@
+{
+  "started": "2026-12-25T09:21:47.5452211+08:00",
+  "base": "http://192.168.1.253:8090",
+  "checks": [
+    {
+      "name": "healthz 200 ok",
+      "ok": true,
+      "detail": "version=0.1.0 uptime=8s"
+    },
+    {
+      "name": "unauthenticated api 401",
+      "ok": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "login wrong password 401",
+      "ok": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "admin login 200",
+      "ok": true,
+      "detail": "token_len=64 must_change=False"
+    },
+    {
+      "name": "auth/me admin",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "console index 200 + CSP + no external",
+      "ok": true,
+      "detail": "csp=True"
+    },
+    {
+      "name": "all static assets 200",
+      "ok": true,
+      "detail": "13 files "
+    },
+    {
+      "name": "SPA route fallback 200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "unknown api 404 json",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "settings get 200",
+      "ok": true,
+      "detail": "mqtt=0.0.0.0:1883 ble.enabled=True site=CC-A80 IoT 网关"
+    },
+    {
+      "name": "settings invalid port 400",
+      "ok": true,
+      "detail": "msg=mqtt.port 需在 1024..65535 之间（服务以非 root 用户运行，不能绑定特权端口）"
+    },
+    {
+      "name": "settings invalid retention 400",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "system status 200",
+      "ok": true,
+      "detail": "version=0.1.0 rss_mb=14.4 go=go1.27.1 arch=arm"
+    },
+    {
+      "name": "create device 201",
+      "ok": true,
+      "detail": "id=mqtt-acc-esp32-1"
+    },
+    {
+      "name": "create mqtt device user 201",
+      "ok": true,
+      "detail": "username=dev-acc-esp32-1 device_id=mqtt-acc-esp32-1"
+    },
+    {
+      "name": "MQTT anonymous rejected",
+      "ok": true,
+      "detail": "error=not Authorized"
+    },
+    {
+      "name": "MQTT wrong password rejected",
+      "ok": true,
+      "detail": "error=not Authorized"
+    },
+    {
+      "name": "MQTT device own subscribe/publish ok",
+      "ok": true,
+      "detail": "topic=cca80/acc-esp32-1/telemetry"
+    },
+    {
+      "name": "MQTT ACL denies foreign wildcard sub",
+      "ok": true,
+      "detail": "codes={\"cca80/#\":128,\"cca80/+/telemetry\":128,\"cca80/other-dev/#\":128,\"telemetry/#\":128}"
+    },
+    {
+      "name": "MQTT ACL denies foreign namespace pub",
+      "ok": true,
+      "detail": "topic=cca80/other-dev/telemetry"
+    },
+    {
+      "name": "mqtt probe overall pass",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "acceptance webhook receiver up",
+      "ok": true,
+      "detail": "WEBHOOK_UP"
+    },
+    {
+      "name": "notify webhook configured 200",
+      "ok": true,
+      "detail": "enabled=True"
+    },
+    {
+      "name": "create rule 201",
+      "ok": true,
+      "detail": "id=rule-d60b193a"
+    },
+    {
+      "name": "telemetry ingested via MQTT -> device state",
+      "ok": true,
+      "detail": "temperature=24.5 source=manual"
+    },
+    {
+      "name": "retained meta applied (name/room)",
+      "ok": true,
+      "detail": "name=ACC 模拟温湿度 room=验收"
+    },
+    {
+      "name": "device online via availability",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "telemetry history persisted",
+      "ok": true,
+      "detail": "count=2"
+    },
+    {
+      "name": "rule not fired below threshold",
+      "ok": false,
+      "detail": "logs=1"
+    },
+    {
+      "name": "rule fired on threshold",
+      "ok": true,
+      "detail": "status=success trigger=threshold duration=11ms"
+    },
+    {
+      "name": "rule action device_command ok",
+      "ok": true,
+      "detail": "target=mqtt-acc-esp32-1"
+    },
+    {
+      "name": "rule action webhook notify ok",
+      "ok": true,
+      "detail": "detail="
+    },
+    {
+      "name": "webhook received on board",
+      "ok": false,
+      "detail": "body={\"message\":\"ACC 模拟温湿度 温度 24.5 temperature 超过 20 (2026-12-25 01:22:15)\",\"rule_id\":\"rule-d60b193a\",\"source\":\"cca80-iot\",\"title\":\"ACC 规则触发: ACC 高温开继电器\",\"ts\":1798161735225}"
+    },
+    {
+      "name": "device state updated to 33.5",
+      "ok": true,
+      "detail": "temperature=33.5"
+    },
+    {
+      "name": "command event recorded on device",
+      "ok": true,
+      "detail": "name=set ts=1798161735226"
+    },
+    {
+      "name": "device received command on cca80/<addr>/set",
+      "ok": true,
+      "detail": "watch_exit=True"
+    },
+    {
+      "name": "ble status available",
+      "ok": true,
+      "detail": "state=available backend=bluez-dbus hci=hci0 addr=02:2C:18:7D:3D:92 powered=True"
+    },
+    {
+      "name": "ble scan start 200",
+      "ok": true,
+      "detail": "duration=8s"
+    },
+    {
+      "name": "ble scan found real devices",
+      "ok": true,
+      "detail": "count=2 names=UAF028/20:23:07:38:EB:5B/rssi=-69; NGMb+tLA6DSFwJIadrKVxBhYY/75:DC:79:60:49:EB/rssi=-84"
+    },
+    {
+      "name": "ble devices endpoint lists results",
+      "ok": true,
+      "detail": "count=2"
+    },
+    {
+      "name": "ble GATT read",
+      "ok": true,
+      "detail": "addr=20:23:07:38:EB:5B name=UAF028 services=2 readings={}"
+    },
+    {
+      "name": "ble import device 201",
+      "ok": false,
+      "detail": "id="
+    },
+    {
+      "name": "service back up after restart",
+      "ok": true,
+      "detail": "healthz_ok=True"
+    },
+    {
+      "name": "restart did not reboot the board",
+      "ok": true,
+      "detail": "boot=2026-12-24 16:54:12"
+    },
+    {
+      "name": "login after restart",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "device persisted after restart (state+online)",
+      "ok": true,
+      "detail": "temp=33.5 online=False"
+    },
+    {
+      "name": "rule persisted after restart",
+      "ok": true,
+      "detail": "rules=1"
+    },
+    {
+      "name": "settings persisted after restart",
+      "ok": true,
+      "detail": "site=CC-A80 IoT 网关"
+    },
+    {
+      "name": "mqtt accounts persisted after restart",
+      "ok": true,
+      "detail": "users=1"
+    },
+    {
+      "name": "MQTT auth/ACL works after restart",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "rule still fires after restart (control+notify)",
+      "ok": true,
+      "detail": "logs=2 latest=success"
+    },
+    {
+      "name": "relayd active",
+      "ok": true,
+      "detail": "cca80-panel=active relayd=active bluetooth=active cca80-iot=active"
+    },
+    {
+      "name": "panel active + 8080 200",
+      "ok": true,
+      "detail": "panel_http=200"
+    },
+    {
+      "name": "management IP intact",
+      "ok": true,
+      "detail": "br0=UP 192.168.1.253/24 wlan0=UP 192.168.1.45/24"
+    },
+    {
+      "name": "ssh + ports 22/8080/8090/1883 listening",
+      "ok": true,
+      "detail": "ports=0.0.0.0:22 *:1883 *:8090 *:8080 [::]:22"
+    },
+    {
+      "name": "gateway RSS <= 30MB (basic mode)",
+      "ok": true,
+      "detail": "rss=15.4MB peak=5.1MB"
+    },
+    {
+      "name": "gateway RSS <= 50MB (hard target)",
+      "ok": true,
+      "detail": "rss_kb=15776"
+    },
+    {
+      "name": "data dir footprint small",
+      "ok": true,
+      "detail": "data=256K disk=1.4G/7.0G used, 5.6G avail, 20%"
+    },
+    {
+      "name": "BLE controller still UP",
+      "ok": true,
+      "detail": "ble=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]"
+    },
+    {
+      "name": "cleanup: rule/device/mqtt user removed, notify disabled",
+      "ok": true,
+      "detail": "site_name=CC-A80 IoT 网关"
+    }
+  ],
+  "evidence": {
+    "healthz": {
+      "build_time": "2026-12-25T01:20:49Z",
+      "commit": "nogit",
+      "status": "ok",
+      "time": 1798161707602,
+      "uptime_sec": 8,
+      "version": "0.1.0"
+    },
+    "system_status": {
+      "arch": "arm",
+      "ble": {
+        "available": true,
+        "controller": "hci0",
+        "discovered_count": 0,
+        "enabled": true,
+        "error": "",
+        "reason_code": "",
+        "state": "available"
+      },
+      "build_time": "2026-12-25T01:20:49Z",
+      "bus": {
+        "dropped": 0,
+        "last_event": 1798161699625,
+        "published": 1,
+        "subscribers": 1
+      },
+      "commit": "nogit",
+      "counts": {
+        "audit_logs": 8,
+        "ble_devices": 0,
+        "devices": 4,
+        "enabled_rules": 1,
+        "events": 0,
+        "mqtt_users": 1,
+        "online": 2,
+        "rule_logs": 0,
+        "rules": 1,
+        "telemetry_rows": 0
+      },
+      "cpu_temp_c": null,
+      "cpus": 8,
+      "data_dir": "/var/lib/cca80-iot",
+      "data_dir_mb": 0.17,
+      "db_mb": 0.1,
+      "disk": {
+        "total_mb": 7158,
+        "used_mb": 1503.8,
+        "avail_mb": 5654.2,
+        "use_percent": 21
+      },
+      "go_version": "go1.27.1",
+      "goroutines": 20,
+      "heap_mb": 2,
+      "hostname": "cubieboard4",
+      "ingest": {
+        "ingested": 0,
+        "telemetry_buffered": 0,
+        "unknown_dropped": 0
+      },
+      "kernel": "6.12.123-legacy-sunxi",
+      "load": {
+        "load1": 0.28,
+        "load5": 0.16,
+        "load15": 0.08
+      },
+      "mem": {
+        "total_mb": 2007.5,
+        "used_mb": 217.7,
+        "available_mb": 1789.8,
+        "swap_total_mb": 2007.5,
+        "swap_used_mb": 0
+      },
+      "mqtt": {
+        "bind": "0.0.0.0",
+        "clients": 0,
+        "enabled": true,
+        "error": "",
+        "msgs_dropped": 0,
+        "msgs_received": 0,
+        "msgs_sent": 0,
+        "port": 1883,
+        "running": true,
+        "subscriptions": 0
+      },
+      "num_gc": 0,
+      "os": "linux",
+      "rss_mb": 14.4,
+      "rss_peak_mb": 14.4,
+      "services": {
+        "bluetooth": "active",
+        "cca80-panel": "active",
+        "relayd": "active",
+        "systemd-networkd": "active"
+      },
+      "started_at": 1798161699550,
+      "sys_mb": 10.7,
+      "uptime_sec": 12,
+      "version": "0.1.0",
+      "wal_mb": 0.04
+    },
+    "mqtt_probe": {
+      "anonymous_error": "not Authorized",
+      "anonymous_rejected": true,
+      "connected_after_foreign_publish": false,
+      "device_connect": true,
+      "foreign_publish_denied": true,
+      "foreign_publish_error": "connection lost before Publish completed",
+      "foreign_publish_topic": "cca80/other-dev/telemetry",
+      "foreign_subscribe_codes": {
+        "cca80/#": 128,
+        "cca80/+/telemetry": 128,
+        "cca80/other-dev/#": 128,
+        "telemetry/#": 128
+      },
+      "foreign_subscribe_denied": true,
+      "own_publish_ok": true,
+      "own_publish_topic": "cca80/acc-esp32-1/telemetry",
+      "own_subscribe": {
+        "cca80/acc-esp32-1/set": 1,
+        "cca80/acc-esp32-1/set/#": 1
+      },
+      "pass": true,
+      "wrong_password_error": "not Authorized",
+      "wrong_password_rejected": true
+    },
+    "device_after_first": {
+      "id": "mqtt-acc-esp32-1",
+      "name": "ACC 模拟温湿度",
+      "room": "验收",
+      "protocol": "mqtt",
+      "model": "ESP32-DevKit",
+      "vendor": "simulator",
+      "firmware": "sim-1.0.0",
+      "source": "manual",
+      "address": "acc-esp32-1",
+      "style": "cca80",
+      "capabilities": [
+        {
+          "key": "temperature",
+          "kind": "sensor",
+          "unit": "°C"
+        },
+        {
+          "key": "humidity",
+          "kind": "sensor",
+          "unit": "%"
+        },
+        {
+          "key": "battery",
+          "kind": "sensor",
+          "unit": "%"
+        },
+        {
+          "key": "rssi",
+          "kind": "sensor",
+          "unit": "dBm"
+        },
+        {
+          "key": "power",
+          "kind": "binary",
+          "writable": true,
+          "options": [
+            "ON",
+            "OFF"
+          ]
+        }
+      ],
+      "state": {
+        "accept_probe": {
+          "key": "accept_probe",
+          "value": 1,
+          "ts": 1798161723954
+        },
+        "battery": {
+          "key": "battery",
+          "value": 87,
+          "ts": 1798161735224
+        },
+        "humidity": {
+          "key": "humidity",
+          "value": 52,
+          "ts": 1798161735224
+        },
+        "power": {
+          "key": "power",
+          "value": "OFF",
+          "ts": 1798161735224
+        },
+        "rssi": {
+          "key": "rssi",
+          "value": -58,
+          "ts": 1798161735224
+        },
+        "temperature": {
+          "key": "temperature",
+          "value": 24.5,
+          "ts": 1798161735224
+        }
+      },
+      "online": false,
+      "last_seen": 1798161735224,
+      "rssi": -58,
+      "battery": 87,
+      "enabled": true,
+      "created_at": 1798161712448,
+      "updated_at": 1798161735226
+    },
+    "rule_log": {
+      "id": 1,
+      "rule_id": "rule-d60b193a",
+      "rule_name": "ACC 高温开继电器",
+      "ts": 1798161735225,
+      "status": "success",
+      "trigger": "threshold",
+      "steps": [
+        {
+          "type": "device_command",
+          "target": "mqtt-acc-esp32-1",
+          "ok": true,
+          "ts": 1798161735225
+        },
+        {
+          "type": "notify",
+          "ok": true,
+          "ts": 1798161735225
+        }
+      ],
+      "duration_ms": 11
+    },
+    "webhook_body": "{\"message\":\"ACC 模拟温湿度 温度 24.5 temperature 超过 20 (2026-12-25 01:22:15)\",\"rule_id\":\"rule-d60b193a\",\"source\":\"cca80-iot\",\"title\":\"ACC 规则触发: ACC 高温开继电器\",\"ts\":1798161735225}",
+    "device_events": {
+      "id": 1,
+      "device_id": "mqtt-acc-esp32-1",
+      "type": "command",
+      "name": "set",
+      "data": {
+        "command": "set",
+        "ok": true,
+        "params": {
+          "power": "ON"
+        },
+        "source": "rule:rule-d60b193a"
+      },
+      "ts": 1798161735226
+    },
+    "watch_output": "SUB cca80/acc-esp32-1/set -> 0x01\nSUB cca80/acc-esp32-1/set/# -> 0x01\nWATCHING device=acc-esp32-1 style=cca80 seconds=24\nCMD topic=cca80/acc-esp32-1/set payload={\"command\":\"set\",\"params\":{\"power\":\"ON\"}}\nCMD topic=cca80/acc-esp32-1/set payload={\"command\":\"set\",\"params\":{\"power\":\"ON\"}}\nRESULT {\"received\":[{\"payload\":\"{\\\"command\\\":\\\"set\\\",\\\"params\\\":{\\\"power\\\":\\\"ON\\\"}}\",\"topic\":\"cca80/acc-esp32-1/set\",\"ts\":1798161735379},{\"payload\":\"{\\\"command\\\":\\\"set\\\",\\\"params\\\":{\\\"power\\\":\\\"ON\\\"}}\",\"topic\":\"cca80/acc-esp32-1/set\",\"ts\":1798161735380}]}",
+    "ble_status": {
+      "enabled": true,
+      "available": true,
+      "state": "available",
+      "state_values": [
+        "initializing",
+        "available",
+        "unavailable",
+        "no_controller",
+        "recovering",
+        "disabled",
+        "fake"
+      ],
+      "backend": "bluez-dbus",
+      "controller": {
+        "hci": "hci0",
+        "path": "/org/bluez/hci0",
+        "address": "02:2C:18:7D:3D:92",
+        "powered": true,
+        "discovering": false
+      },
+      "recovery": {
+        "supported": true,
+        "attempts": 0,
+        "last_attempt_at": 0,
+        "last_ok": false,
+        "last_steps": null,
+        "cooldown_sec": 30,
+        "next_allowed_at": 0
+      },
+      "scan": {
+        "scanning": true,
+        "started_at": 1798161759626,
+        "duration_sec": 8,
+        "remaining_sec": 5,
+        "auto": true
+      },
+      "discovered_count": 2,
+      "tracking": {
+        "periodic_scan": true,
+        "interval_sec": 60,
+        "online_timeout_sec": 90
+      },
+      "last_scan_at": 1798161759626
+    },
+    "board_ble_pre": "hci0:\tType: Primary  Bus: UART\n\tBD Address: 02:2C:18:7D:3D:92  ACL MTU: 1021:8  SCO MTU: 64:1\n\tUP RUNNING \nController 02:2C:18:7D:3D:92 cubieboard4 [default]",
+    "ble_scan": {
+      "auto": true,
+      "duration_sec": 8,
+      "remaining_sec": 0,
+      "results": [
+        {
+          "address": "20:23:07:38:EB:5B",
+          "address_type": "public",
+          "name": "UAF028",
+          "rssi": -69,
+          "services": [
+            "0000ffb0-0000-1000-8000-00805f9b34fb"
+          ],
+          "connectable": true,
+          "first_seen": 1798161759801,
+          "last_seen": 1798161767530,
+          "seen_count": 94
+        },
+        {
+          "address": "75:DC:79:60:49:EB",
+          "address_type": "random",
+          "name": "NGMb+tLA6DSFwJIadrKVxBhYY",
+          "rssi": -84,
+          "connectable": true,
+          "first_seen": 1798161760217,
+          "last_seen": 1798161767530,
+          "seen_count": 92
+        }
+      ],
+      "scanning": false,
+      "started_at": 1798161759626
+    },
+    "ble_gatt": {
+      "address": "20:23:07:38:EB:5B",
+      "name": "UAF028",
+      "rssi": 0,
+      "connected": true,
+      "services": [
+        {
+          "uuid": "00001800-0000-1000-8000-00805f9b34fb",
+          "characteristics": [
+            {
+              "uuid": "00002a00-0000-1000-8000-00805f9b34fb",
+              "value_hex": "554146303238",
+              "value_num": null,
+              "value_text": "UAF028"
+            }
+          ]
+        },
+        {
+          "uuid": "0000ffb0-0000-1000-8000-00805f9b34fb",
+          "characteristics": [
+            {
+              "uuid": "0000ffb2-0000-1000-8000-00805f9b34fb",
+              "value_hex": "",
+              "value_num": null,
+              "value_text": ""
+            },
+            {
+              "uuid": "0000ffb1-0000-1000-8000-00805f9b34fb",
+              "value_hex": "",
+              "value_num": null,
+              "value_text": ""
+            }
+          ]
+        }
+      ],
+      "readings": {},
+      "meta": {}
+    },
+    "rule_log_after_restart": {
+      "id": 2,
+      "rule_id": "rule-d60b193a",
+      "rule_name": "ACC 高温开继电器",
+      "ts": 1798161791215,
+      "status": "success",
+      "trigger": "threshold",
+      "steps": [
+        {
+          "type": "device_command",
+          "target": "mqtt-acc-esp32-1",
+          "ok": true,
+          "ts": 1798161791215
+        },
+        {
+          "type": "notify",
+          "ok": true,
+          "ts": 1798161791215
+        }
+      ],
+      "duration_ms": 10
+    },
+    "board_final": "SERVICES=cca80-panel=active relayd=active bluetooth=active cca80-iot=active \nPANEL_HTTP=200\nIOT_HTTP=200\nPID=28476\nRSS_KB=15776\nMEM_CURRENT=4308992\nMEM_PEAK=5373952\nUPTIME=up 8 hours, 29 minutes\nBOOT=2026-12-24 16:54:12\nDISK=1.4G/7.0G used, 5.6G avail, 20%\nDATA=256K\nBR0=UP 192.168.1.253/24\nWLAN0=UP 192.168.1.45/24\nPORTS=0.0.0.0:22 *:1883 *:8090 *:8080 [::]:22 \nSSH_OK=yes\nBLE=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]"
+  },
+  "finished": "2026-12-25T09:23:18.5691147+08:00",
+  "passed": 56,
+  "failed": 4
+}

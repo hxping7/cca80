@@ -1,0 +1,85 @@
+== time: 2026-12-25T16:35:59Z  boot: 2026-12-24 16:54:12  uptime: up 23 hours, 41 minutes
+== services: cca80-panel=active relayd=active bluetooth=active cca80-iot=active 
+== cca80-iot MainPID=20177 ExecMainStart=Fri 2026-12-25 16:33:03 UTC
+== binary: sha256=535426dd11dfd52bb96ec3f2a57910fbd74824c524563b47b10658c26361d78d bytes=13893792 owner=root:root 755
+== /opt/cca80-iot/cca80-iot -version: cca80-iot 0.1.0 (commit nogit, built 2026-12-25T16:28:35Z) 
+== config: /etc/cca80-iot/config.json root:cca80-iot 640 sha256=75c7c3050b57dd08c3bddcf7058059d9cb04c6ff07700cc022f62bcb551c0dbd http_bind=127.0.0.1
+== unit: root:root 644 sha256=e4beedf3f8149f73f4ee6b18f97f5ba9953f94a1d9c445cffe68b3067a88a4e6
+== unit groups: User=cca80-iot Group=cca80-iot SupplementaryGroups=bluetooth firerouter-sso 
+== systemctl SupplementaryGroups=bluetooth firerouter-sso
+== proc groups: Groups:	982 983 989  (gid 982=firerouter-sso)
+== sso dir: /etc/firerouter root:root 755
+== sso key: /etc/firerouter/sso.key root:firerouter-sso 640 bytes=65 sha256=01a121863a92100c776952830bea0b69fe13ad7607aca7f82db4cbb617f4584d keylen=64
+== sso key format: 64 lowercase hex
+== group firerouter-sso: firerouter-sso:x:982:cca80,cca80-iot
+== id cca80: uid=999(cca80) gid=984(cca80) groups=984(cca80),29(audio),989(bluetooth),982(firerouter-sso)
+== id cca80-iot: uid=997(cca80-iot) gid=983(cca80-iot) groups=983(cca80-iot),989(bluetooth),982(firerouter-sso)
+== read key as cca80-iot: OK; as nobody: DENIED
+== listeners:
+   State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                                   
+   LISTEN 0      4096       127.0.0.1:8090      0.0.0.0:*    users:(("cca80-iot",pid=20177,fd=10))    
+   LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=790,fd=6))            
+   LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=20177,fd=8))     
+   LISTEN 0      4096               *:80              *:*    users:(("cca80-panel",pid=20705,fd=3))   
+   LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=790,fd=7))            
+== journal (sso/start):
+   Dec 25 16:30:52 cubieboard4 cca80-iot[19858]: time=2026-12-25T16:30:52.734Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=101 ble_available=true ble_state=available
+   Dec 25 16:33:03 cubieboard4 cca80-iot[20177]: time=2026-12-25T16:33:03.626Z level=INFO msg="panel sso authenticator" component=api key_file=/etc/firerouter/sso.key available=true
+   Dec 25 16:33:03 cubieboard4 cca80-iot[20177]: time=2026-12-25T16:33:03.719Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=102 ble_available=true ble_state=available
+
+== HMAC probes (loopback 127.0.0.1:8090, /iot/ public handler)
+   valid  (user=admin, HMAC ok)    /iot/api/auth/me -> 200 {"expires_at":0,"must_change_password":false,"sso":true,"sso_user":"admin","username":"admin"}
+   valid  (user=alice, HMAC ok)    /iot/api/auth/me -> 200 {"expires_at":0,"must_change_password":false,"sso":true,"sso_user":"alice","username":"admin"}
+   valid  devices                  /iot/api/devices -> 200 {"items":[{"id":"ble-4098bf285ecc","name":"40-98-BF-28-5E-CC","room":"","protocol":"ble","source":"auto","address":"40:98:BF:28:5E:CC","config":{"address_type":"random"},"capabilities":[{"key":"rssi",
+   forged (random 64 hex)          /iot/api/auth/me -> 401 {"error":{"code":"unauthorized","message":"请先登录"}}
+   wrong-user (sig of admin)       /iot/api/auth/me -> 401 {"error":{"code":"unauthorized","message":"请先登录"}}
+   wrong key (hmac with other key) /iot/api/auth/me -> 401 {"error":{"code":"unauthorized","message":"请先登录"}}
+   no-headers -> 401 (expect 401)
+   wrong-key check: X-FireRouter-Auth must be HMAC-SHA256(key, username) lowercase hex; header=64 chars
+
+== SSO write guards (loopback)
+   POST password no X-CSRF   -> 403 (expect 403 csrf_failed)
+   POST password X-CSRF:1    -> {"error":{"code":"sso_managed","message":"SSO 模式下账号由管理面板管理，IoT 密码修改已停用"}}
+ 403 (expect 403 sso_managed)
+   POST logout no X-CSRF     -> 403 (expect 403 csrf_failed)
+   POST logout X-CSRF:1      -> {"ok":true,"sso":true}
+ 200 (expect 200 ok+sso)
+
+== fallback login on loopback (no SSO headers; session revoked right after)
+   login -> 200 token_len=64
+   me (Bearer) -> {"expires_at":1798259766200,"must_change_password":false,"sso":false,"username":"admin"}
+ 200
+   logout -> 200
+
+== root path on loopback (unchanged contract)
+   / -> 404
+   /styles.css -> 404
+   /api/healthz -> 404
+   /iot/api/healthz -> 200
+   /js/api.js -> 404
+   /js/app.js -> 404
+   api.js has sso_required: 4  app.js has redirectToPanelLogin: 2
+
+== panel :80 behaviour at snapshot time (panel team may be rolling out SSO concurrently)
+   GET :80/iot/ (no session)        -> 302 redirect=http://127.0.0.1/login?redirect=%2Fiot%2F
+   GET :80/iot/api/auth/me (no sess)-> {"error":{"code":"sso_required","message":"请先登录 firerouter"}}
+ 401
+   GET :80/iot/api/healthz (no sess)-> {"error":{"code":"sso_required","message":"请先登录 firerouter"}}
+ 401
+   GET :80/ (panel console)         -> 200
+   GET :80/login (panel login page) -> 200
+   board IP 192.168.1.253:8090      -> 000
+   wlan0 192.168.1.45:8090          -> 000
+
+== sqlite counts (read-only)
+   devices=102
+   rules=0
+   rule_logs=22
+   audit_logs=241
+   mqtt_users=0
+   users=1
+   sessions=27
+   telemetry=0
+   non_ble_devices= 0
+   db files: -rw------- cca80-iot:cca80-iot 176128 /var/lib/cca80-iot/iot.db|-rw------- cca80-iot:cca80-iot 32768 /var/lib/cca80-iot/iot.db-shm|-rw------- cca80-iot:cca80-iot 490312 /var/lib/cca80-iot/iot.db-wal|
+== done

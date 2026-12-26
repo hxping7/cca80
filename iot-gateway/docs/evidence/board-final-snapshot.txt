@@ -1,0 +1,83 @@
+Warning: Permanently added '192.168.1.253' (ED25519) to the list of known hosts.
+=== final snapshot 2026-12-25T01:28:15Z ===
+-- services --
+cca80-panel=active
+relayd=active
+bluetooth=active
+cca80-iot=active
+-- uptime --
+ 01:28:16 up  8:34,  3 users,  load average: 0.30, 0.30, 0.17
+boot: 2026-12-24 16:54:12
+-- ports --
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                                   
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=790,fd=6))            
+LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=29048,fd=8))     
+LISTEN 0      4096               *:8090            *:*    users:(("cca80-iot",pid=29048,fd=10))    
+LISTEN 0      4096               *:8080            *:*    users:(("cca80-panel",pid=24182,fd=3))   
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=790,fd=7))            
+-- ip --
+br0              UP             192.168.1.253/24 fe80::6e6:76ff:fe32:f775/64 
+wlan0            UP             192.168.1.45/24 metric 600 fe80::6e6:76ff:fe32:f775/64 
+-- cca80-iot proc --
+  PID USER       RSS    VSZ %MEM     ELAPSED COMMAND
+29048 cca80-i+ 17556 581940  0.8       00:59 /opt/cca80-iot/cca80-iot -config /etc/cca80-iot/config.json
+-- systemd mem --
+MainPID=29048
+NRestarts=0
+MemoryCurrent=6230016
+MemoryPeak=7794688
+ActiveState=active
+-- data dir --
+total 364
+drwxr-x---  2 cca80-iot cca80-iot   4096 Dec 25 01:27 .
+drwxr-xr-x 23 root      root        4096 Dec 25 01:14 ..
+-rw-------  1 cca80-iot cca80-iot 106496 Dec 25 01:27 iot.db
+-rw-------  1 cca80-iot cca80-iot  32768 Dec 25 01:27 iot.db-shm
+-rw-------  1 cca80-iot cca80-iot 222512 Dec 25 01:27 iot.db-wal
+360K	/var/lib/cca80-iot
+-- disk --
+/dev/mmcblk2p1  7.0G  1.4G  5.6G  20% /
+-- mem --
+               total        used        free      shared  buff/cache   available
+Mem:            2007         213        1627          22         249        1793
+-- ble --
+hci0:	Type: Primary  Bus: UART
+	BD Address: 02:2C:18:7D:3D:92  ACL MTU: 1021:8  SCO MTU: 64:1
+	UP RUNNING 
+Controller 02:2C:18:7D:3D:92 cubieboard4 [default]
+-- panel --
+panel_8080=200
+-- iot healthz --
+{"build_time":"2026-12-25T01:20:49Z","commit":"nogit","status":"ok","time":1798162097011,"uptime_sec":59,"version":"0.1.0"}
+
+-- gateway journal tail --
+Dec 25 01:27:24 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:24.759Z level=WARN msg="mqtt authentication rejected" component=mqtt client_id=acc-badpass username=dev-acc-esp32-1
+Dec 25 01:27:24 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:24.760Z level=WARN msg="" component=mqtt listener=cca80-mqtt error="bad username or password"
+Dec 25 01:27:26 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:26.767Z level=WARN msg="mqtt authentication rejected" component=mqtt client_id=acc-badpass username=dev-acc-esp32-1
+Dec 25 01:27:26 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:26.767Z level=WARN msg="" component=mqtt listener=cca80-mqtt error="bad username or password"
+Dec 25 01:27:28 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:28.819Z level=WARN msg="error processing packet" component=mqtt error="not authorized" client=acc-esp32-1 listener=cca80-mqtt pk="{C
+Dec 25 01:27:28 cubieboard4 cca80-iot[29048]: time=2026-12-25T01:27:28.820Z level=WARN msg="" component=mqtt listener=cca80-mqtt error="not authorized"
+-- helper log --
+2026-12-25 00:58:29 STEP|hciconfig_up|OK|hci0 is UP and visible to BlueZ
+2026-12-25 00:58:29 STEP|final_summary|OK|hci0:	Type: Primary  Bus: UART;	BD Address: 02:2C:18:7D:3D:92  ACL MTU: 1021:8  SCO MTU: 64:1;	UP RUNNING ;	RX bytes:11923 acl:15 sco:0 events:592 errors:0;	TX bytes:57707 acl:14 sco:0 commands:311 errors:0;	Features: 0xbf 0xfe 0xcf 0xfe 0xdb 0xff 0x7b 0x87;	Packet type: DM1 DM3 DM5 DH1 DH3 DH5 HV1 HV2 HV3 ;	Link policy: RSWITCH SNIFF ;	Link mode: PERIPHERAL ACCEPT ;	Name: 'cubieboard4';	Class: 0x400000;	Service Classes: Telephony;	Device Class: Miscellaneous, ;	HCI Version: 4.0 (0x6)  Revision: 0x1000;	LMP Version: 4.0 (0x6)  Subversion: 0x4103;	Manufacturer: Broadcom Corporation (15);;
+2026-12-25 00:59:31 STEP|rfkill_unblock|OK|bluetooth soft block cleared
+2026-12-25 00:59:32 STEP|hciconfig_up|OK|hci0 is UP and visible to BlueZ
+2026-12-25 00:59:32 STEP|final_summary|OK|hci0:	Type: Primary  Bus: UART;	BD Address: 02:2C:18:7D:3D:92  ACL MTU: 1021:8  SCO MTU: 64:1;	UP RUNNING ;	RX bytes:12203 acl:15 sco:0 events:595 errors:0;	TX bytes:57719 acl:14 sco:0 commands:314 errors:0;	Features: 0xbf 0xfe 0xcf 0xfe 0xdb 0xff 0x7b 0x87;	Packet type: DM1 DM3 DM5 DH1 DH3 DH5 HV1 HV2 HV3 ;	Link policy: RSWITCH SNIFF ;	Link mode: PERIPHERAL ACCEPT ;	Name: 'cubieboard4';	Class: 0x400000;	Service Classes: Telephony;	Device Class: Miscellaneous, ;	HCI Version: 4.0 (0x6)  Revision: 0x1000;	LMP Version: 4.0 (0x6)  Subversion: 0x4103;	Manufacturer: Broadcom Corporation (15);;
+-- sudoers --
+-r--r----- 1 root root 404 Dec 25 01:21 /etc/sudoers.d/cca80-iot
+Defaults:cca80-iot !requiretty
+cca80-iot ALL=(root) NOPASSWD: /usr/local/libexec/cca80-iot-helper
+-- unit --
+# /etc/systemd/system/cca80-iot.service
+[Unit]
+Description=CC-A80 IoT Gateway (cca80-iot)
+Documentation=file:///opt/cca80-iot/README.md
+After=network-online.target bluetooth.service
+Wants=network-online.target bluetooth.service
+
+[Service]
+-- ble probe non-root (service user via sudo helper) --
+STATUS|hci0
+hci0:	Type: Primary  Bus: UART
+	BD Address: 02:2C:18:7D:3D:92  ACL MTU: 1021:8  SCO MTU: 64:1
+	UP RUNNING 

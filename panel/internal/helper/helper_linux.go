@@ -1,0 +1,1340 @@
+//go:build linux
+
+package helper
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	netplanDir       = "/etc/netplan"
+	netplanFile      = "20-br0-cca80.yaml"
+	pendingFile      = "/run/cca80-panel-net.json"
+	runtimeProxy     = "/run/cca80-panel-proxy.json"
+	backupRoot       = "/var/lib/cca80-panel/backups"
+	runtimeDir       = "/var/lib/cca80-panel"
+	extraConf        = "/etc/systemd/network/10-netplan-br0.network.d/20-panel-extra.conf"
+	mgmtLabelConf    = "/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
+	relaydEnvFile    = "/etc/default/cca80-relayd"
+	rollbackSecs     = 120
+	mgmtRollbackSecs = 180
+)
+
+func runCmd(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	out, err := cmd.Output()
+	return string(out), err
+}
+
+func runLinux(cmd string, args []string) int {
+	switch cmd {
+	case "wifi-scan":
+		return cmdWifiScan()
+	case "wifi-status":
+		return cmdWifiStatus()
+	case "bt-status":
+		return cmdBTStatus()
+	case "bt-power":
+		return cmdBTPower(args)
+	case "bt-scan":
+		return cmdBTScan(args)
+	case "bt-pair":
+		return cmdBTPair(args)
+	case "bt-connect":
+		return cmdBTConnect(args)
+	case "bt-disconnect":
+		return cmdBTDisconnect(args)
+	case "bt-remove":
+		return cmdBTRemove(args)
+	case "wifi-connect":
+		return cmdWifiConnect(args)
+	case "extra-set":
+		return cmdExtraSet(args)
+	case "mgmt-set":
+		return cmdMgmtSet(args)
+	case "net-confirm":
+		return cmdNetConfirm(args)
+	case "net-rollback":
+		return cmdNetRollback(args)
+	case "proxy-start":
+		return cmdProxyStart(args)
+	case "proxy-stop":
+		return cmdProxyStop()
+	case "proxy-status":
+		return cmdProxyStatus()
+	case "audio-status":
+		return cmdAudioStatus()
+	}
+	return writeErr("unknown_command", cmd)
+}
+
+// --- WiFi 扫描 / 状态 ---
+
+func cmdWifiScan() int {
+	// 先触发一次扫描；EBUSY 时再 dump 缓存
+	_, _ = runCmd("iw", "dev", "wlan0", "scan", "trigger")
+	time.Sleep(3 * time.Second)
+	out, err := runCmd("iw", "dev", "wlan0", "scan", "dump")
+	if err != nil {
+		out, err = runCmd("iw", "dev", "wlan0", "scan")
+		if err != nil {
+			return writeErr("iw_failed", "扫描失败: "+err.Error())
+		}
+	}
+	writeOK(map[string]any{"networks": parseIwScan(out)})
+	return 0
+}
+
+func parseIwScan(out string) []map[string]any {
+	type netEnt struct {
+		ssid, bssid, security string
+		freq, channel         int
+		signal                float64
+	}
+	var list []netEnt
+	var cur *netEnt
+	flush := func() {
+		if cur != nil && cur.ssid != "" {
+			list = append(list, *cur)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "BSS ") {
+			flush()
+			bssid := strings.TrimSpace(strings.TrimPrefix(t, "BSS "))
+			if i := strings.Index(bssid, "("); i >= 0 {
+				bssid = strings.TrimSpace(bssid[:i])
+			}
+			cur = &netEnt{bssid: bssid}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(t, "SSID:"):
+			cur.ssid = strings.TrimSpace(strings.TrimPrefix(t, "SSID:"))
+		case strings.HasPrefix(t, "signal:"):
+			fmt.Sscanf(strings.TrimPrefix(t, "signal:"), "%f", &cur.signal)
+		case strings.HasPrefix(t, "freq:"):
+			fmt.Sscanf(strings.TrimPrefix(t, "freq:"), "%d", &cur.freq)
+			cur.channel = channelFromFreq(cur.freq)
+		case strings.HasPrefix(t, "capability:"):
+			if strings.Contains(t, "Privacy") {
+				cur.security = "wep"
+			}
+		case strings.HasPrefix(t, "RSN:"):
+			cur.security = "wpa2"
+		case strings.HasPrefix(t, "WPA:"):
+			if cur.security == "" || cur.security == "wep" {
+				cur.security = "wpa"
+			}
+		}
+	}
+	flush()
+
+	// 同 SSID 保留信号最强；按信号降序
+	best := map[string]int{}
+	filtered := make([]map[string]any, 0, len(list))
+	for i, n := range list {
+		if n.ssid == "" {
+			continue
+		}
+		if j, ok := best[n.ssid]; ok {
+			if list[j].signal >= n.signal {
+				continue
+			}
+		}
+		best[n.ssid] = i
+	}
+	for _, i := range best {
+		n := list[i]
+		if n.security == "" {
+			n.security = "open"
+		}
+		filtered = append(filtered, map[string]any{
+			"ssid": n.ssid, "bssid": n.bssid, "freq_mhz": n.freq,
+			"channel": n.channel, "signal_dbm": n.signal, "security": n.security,
+		})
+	}
+	// 降序
+	for i := 0; i < len(filtered); i++ {
+		for j := i + 1; j < len(filtered); j++ {
+			a, _ := filtered[i]["signal_dbm"].(float64)
+			b, _ := filtered[j]["signal_dbm"].(float64)
+			if b > a {
+				filtered[i], filtered[j] = filtered[j], filtered[i]
+			}
+		}
+	}
+	return filtered
+}
+
+func cmdWifiStatus() int {
+	status := map[string]any{"interface": "wlan0", "connected": false}
+	link, err := runCmd("iw", "dev", "wlan0", "link")
+	if err == nil && !strings.Contains(link, "Not connected") {
+		for _, line := range strings.Split(link, "\n") {
+			f := strings.Fields(line)
+			if len(f) == 0 {
+				continue
+			}
+			switch f[0] {
+			case "Connected":
+				status["connected"] = true
+				if len(f) >= 3 && f[1] == "to" {
+					status["bssid"] = f[2]
+				}
+			case "SSID:":
+				status["ssid"] = strings.TrimSpace(strings.Join(f[1:], " "))
+				status["connected"] = true
+			case "BSSID:", "bssid":
+				if len(f) >= 2 {
+					status["bssid"] = f[1]
+				}
+			case "signal:":
+				var v float64
+				fmt.Sscanf(strings.Join(f[1:], " "), "%f", &v)
+				status["signal_dbm"] = v
+			case "freq:":
+				var v int
+				fmt.Sscanf(strings.Join(f[1:], " "), "%d", &v)
+				status["freq_mhz"] = v
+			}
+		}
+	}
+	if addr, err := runCmd("ip", "-4", "addr", "show", "dev", "wlan0"); err == nil {
+		for _, line := range strings.Split(addr, "\n") {
+			if strings.Contains(line, "inet ") {
+				f := strings.Fields(line)
+				if len(f) >= 2 {
+					status["ip"] = strings.Split(f[1], "/")[0]
+				}
+			}
+		}
+	}
+	if rt, err := runCmd("ip", "route", "show", "default", "dev", "wlan0"); err == nil {
+		f := strings.Fields(rt)
+		for i, v := range f {
+			if v == "via" && i+1 < len(f) {
+				status["gateway"] = f[i+1]
+			}
+		}
+	}
+	if raw, err := os.ReadFile("/etc/resolv.conf"); err == nil {
+		var dns []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && f[0] == "nameserver" {
+				dns = append(dns, f[1])
+			}
+		}
+		if len(dns) > 0 {
+			status["dns"] = dns
+		}
+	}
+	writeOK(map[string]any{"status": status})
+	return 0
+}
+
+// --- 蓝牙 ---
+
+// runBT 调用 bluetoothctl 并清理 ANSI/CR 输出。
+func runBT(args ...string) (string, error) {
+	out, err := runCmd("bluetoothctl", args...)
+	return cleanBTOutput(out), err
+}
+
+func collectBTStatus() map[string]any {
+	st := map[string]any{"hci": "hci0", "available": false, "powered": false}
+	out, err := runBT("show")
+	if err != nil {
+		st["error"] = "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）"
+		return st
+	}
+	avail, powered, address, name, discovering := parseBTShow(out)
+	if !avail {
+		st["error"] = "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）"
+		return st
+	}
+	st["available"] = true
+	st["powered"] = powered
+	st["address"] = address
+	st["name"] = name
+	st["discovering"] = discovering
+	return st
+}
+
+func cmdBTStatus() int {
+	writeOK(map[string]any{"status": collectBTStatus()})
+	return 0
+}
+
+func btControllerAvailable() bool {
+	out, err := runBT("show")
+	if err != nil {
+		return false
+	}
+	avail, _, _, _, _ := parseBTShow(out)
+	return avail
+}
+
+// btReadyError 检查控制器可用且已上电；返回空串表示可用。
+func btReadyError() string {
+	out, err := runBT("show")
+	if err != nil {
+		return "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）"
+	}
+	avail, powered, _, _, _ := parseBTShow(out)
+	if !avail {
+		return "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）"
+	}
+	if !powered {
+		return "蓝牙未开启，请先开启蓝牙电源"
+	}
+	return ""
+}
+
+func cmdBTPower(args []string) int {
+	on, ok := flagBool(args, "on")
+	if !ok {
+		return writeErr("missing_argument", "缺少 --on")
+	}
+	if !btControllerAvailable() {
+		return writeErr("bluetooth_unavailable", "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）")
+	}
+	action := "off"
+	if on {
+		action = "on"
+	}
+	if out, err := runBT("power", action); err != nil {
+		return writeErr("bluetooth_unavailable", "电源操作失败: "+btFailureReason(out, err.Error()))
+	}
+	return cmdBTStatus()
+}
+
+func cmdBTScan(args []string) int {
+	secs := 8
+	if v, ok := flagString(args, "seconds"); ok {
+		fmt.Sscanf(v, "%d", &secs)
+	}
+	if secs < 3 || secs > 15 {
+		return writeErr("invalid_argument", "seconds 需在 3–15")
+	}
+	if !btControllerAvailable() {
+		return writeErr("bluetooth_unavailable", "蓝牙控制器未就绪（hci0 DOWN 或固件未加载）")
+	}
+	// 单次阻塞扫描（--timeout N 自行退出），不再额外 sleep
+	if out, err := runBT("--timeout", fmt.Sprint(secs), "scan", "on"); err != nil {
+		return writeErr("bluetooth_unavailable", "扫描失败: "+btFailureReason(out, err.Error()))
+	}
+	devices, err := listBTDevices()
+	if err != nil {
+		return writeErr("bluetooth_unavailable", "读取设备失败: "+err.Error())
+	}
+	writeOK(map[string]any{"devices": devices, "status": collectBTStatus()})
+	return 0
+}
+
+// listBTDevices 共享读取蓝牙设备列表并标注 paired/connected。
+func listBTDevices() ([]map[string]any, error) {
+	paired := map[string]bool{}
+	connected := map[string]bool{}
+	if out, err := runBT("devices", "Paired"); err == nil {
+		for _, d := range parseBTDevices(out) {
+			paired[d["mac"].(string)] = true
+		}
+	}
+	if out, err := runBT("devices", "Connected"); err == nil {
+		for _, d := range parseBTDevices(out) {
+			connected[d["mac"].(string)] = true
+		}
+	}
+	out, err := runBT("devices")
+	if err != nil {
+		return nil, err
+	}
+	devices := parseBTDevices(out)
+	for _, d := range devices {
+		mac := d["mac"].(string)
+		d["paired"] = paired[mac]
+		d["connected"] = connected[mac]
+	}
+	return devices, nil
+}
+
+// readBTInfo 读取并解析 bluetoothctl info 输出。
+func readBTInfo(mac string) (btInfo, string, error) {
+	out, err := runBT("info", mac)
+	return parseBTInfo(out), out, err
+}
+
+// btMACArg 严格解析 --mac XX:XX:XX:XX:XX:XX。
+func btMACArg(args []string) (string, string) {
+	if len(args) != 2 || args[0] != "--mac" {
+		return "", "参数格式应为 --mac XX:XX:XX:XX:XX:XX"
+	}
+	mac, err := NormalizeBTMAC(args[1])
+	if err != nil {
+		return "", err.Error()
+	}
+	return mac, ""
+}
+
+func writeBTActionOK(devices []map[string]any, status map[string]any, message string) int {
+	if devices == nil {
+		devices = []map[string]any{}
+	}
+	payload := map[string]any{"devices": devices, "status": status}
+	if message != "" {
+		payload["message"] = message
+	}
+	writeOK(payload)
+	return 0
+}
+
+func btActionError(code, msg string) int {
+	return writeErr(code, msg)
+}
+
+func cmdBTPair(args []string) int {
+	mac, argErr := btMACArg(args)
+	if argErr != "" {
+		return writeErr("invalid_argument", argErr)
+	}
+	if msg := btReadyError(); msg != "" {
+		return writeErr("bluetooth_unavailable", msg)
+	}
+	// 未知/未扫描 MAC 直接返回可读失败，不等待 12s 配对超时。
+	info, infoOut, _ := readBTInfo(mac)
+	if !info.Found {
+		return btActionError("bluetooth_pair_failed", btPairErrMessage(infoOut))
+	}
+	if pout, perr := runBT("pairable", "on"); perr != nil {
+		return btActionError("bluetooth_pair_failed", btPairErrMessage(pout, perr.Error()))
+	}
+	out, err := runBT("--agent", "NoInputNoOutput", "--timeout", "12", "pair", mac)
+	info, infoOut, _ = readBTInfo(mac)
+	if !info.Paired {
+		outs := []string{out, infoOut}
+		if err != nil {
+			outs = append(outs, err.Error())
+		}
+		return btActionError("bluetooth_pair_failed", btPairErrMessage(outs...))
+	}
+	msg := "配对成功，已自动信任"
+	if tout, terr := runBT("trust", mac); terr != nil {
+		_ = tout
+		msg = "配对成功，但自动信任失败，请检查设备状态"
+	}
+	devices, lerr := listBTDevices()
+	if lerr != nil {
+		return writeErr("bluetooth_unavailable", "读取设备失败: "+lerr.Error())
+	}
+	st := collectBTStatus()
+	st["paired"] = true
+	return writeBTActionOK(devices, st, msg)
+}
+
+func cmdBTConnect(args []string) int {
+	mac, argErr := btMACArg(args)
+	if argErr != "" {
+		return writeErr("invalid_argument", argErr)
+	}
+	if msg := btReadyError(); msg != "" {
+		return writeErr("bluetooth_unavailable", msg)
+	}
+	info, infoOut, _ := readBTInfo(mac)
+	if !info.Found {
+		return btActionError("bluetooth_connect_failed", btConnectErrMessage(infoOut))
+	}
+	if !info.Paired {
+		return btActionError("bluetooth_connect_failed", "连接失败：设备尚未配对，请先配对")
+	}
+	msg := "设备已连接"
+	if !info.Connected {
+		out, err := runBT("--timeout", "12", "connect", mac)
+		info, infoOut, _ = readBTInfo(mac)
+		if !info.Connected {
+			outs := []string{out, infoOut}
+			if err != nil {
+				outs = append(outs, err.Error())
+			}
+			return btActionError("bluetooth_connect_failed", btConnectErrMessage(outs...))
+		}
+		msg = "连接成功"
+	}
+	devices, lerr := listBTDevices()
+	if lerr != nil {
+		return writeErr("bluetooth_unavailable", "读取设备失败: "+lerr.Error())
+	}
+	return writeBTActionOK(devices, collectBTStatus(), msg)
+}
+
+func cmdBTDisconnect(args []string) int {
+	mac, argErr := btMACArg(args)
+	if argErr != "" {
+		return writeErr("invalid_argument", argErr)
+	}
+	if msg := btReadyError(); msg != "" {
+		return writeErr("bluetooth_unavailable", msg)
+	}
+	before, beforeOut, _ := readBTInfo(mac)
+	if !before.Found {
+		return btActionError("bluetooth_disconnect_failed", "断开失败：设备不存在或不可用（尚未配对/未扫描到）")
+	}
+	out, err := runBT("--timeout", "10", "disconnect", mac)
+	after, afterOut, _ := readBTInfo(mac)
+	if after.Connected {
+		outs := []string{out, afterOut, beforeOut}
+		if err != nil {
+			outs = append(outs, err.Error())
+		}
+		return btActionError("bluetooth_disconnect_failed", btDisconnectErrMessage(outs...))
+	}
+	msg := "已断开连接"
+	if !before.Connected {
+		msg = "设备未连接"
+	}
+	devices, lerr := listBTDevices()
+	if lerr != nil {
+		return writeErr("bluetooth_unavailable", "读取设备失败: "+lerr.Error())
+	}
+	return writeBTActionOK(devices, collectBTStatus(), msg)
+}
+
+func cmdBTRemove(args []string) int {
+	mac, argErr := btMACArg(args)
+	if argErr != "" {
+		return writeErr("invalid_argument", argErr)
+	}
+	if msg := btReadyError(); msg != "" {
+		return writeErr("bluetooth_unavailable", msg)
+	}
+	before, beforeOut, _ := readBTInfo(mac)
+	if !before.Found || !before.Paired {
+		return btActionError("bluetooth_remove_failed", "移除配对失败：设备不存在或未配对")
+	}
+	out, err := runBT("remove", mac)
+	devices, lerr := listBTDevices()
+	if lerr != nil {
+		return writeErr("bluetooth_unavailable", "读取设备失败: "+lerr.Error())
+	}
+	for _, d := range devices {
+		if d["mac"].(string) == mac {
+			outs := []string{out, beforeOut}
+			if err != nil {
+				outs = append(outs, err.Error())
+			}
+			return btActionError("bluetooth_remove_failed", btRemoveErrMessage(outs...))
+		}
+	}
+	return writeBTActionOK(devices, collectBTStatus(), "已移除配对")
+}
+
+// --- 网络两阶段变更 ---
+
+func cmdWifiConnect(args []string) int {
+	ssidB64, code, ok := requireString(args, "ssid-b64")
+	if !ok {
+		return code
+	}
+	pwB64, code, ok := requireString(args, "password-b64")
+	if !ok {
+		return code
+	}
+	hidden, _ := flagBool(args, "hidden")
+	ssid, err := base64.StdEncoding.DecodeString(ssidB64)
+	if err != nil {
+		return writeErr("invalid_argument", "ssid base64 非法")
+	}
+	pw, _ := base64.StdEncoding.DecodeString(pwB64)
+	if len(ssid) == 0 || len(ssid) > 32 {
+		return writeErr("invalid_argument", "SSID 长度非法")
+	}
+	if len(pw) != 0 && (len(pw) < 8 || len(pw) > 63) {
+		return writeErr("invalid_argument", "密码长度非法")
+	}
+	if p := readPending(); p != nil {
+		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
+	}
+
+	original, err := os.ReadFile(filepath.Join(netplanDir, netplanFile))
+	if err != nil {
+		return writeErr("netplan_read_failed", "读取现有 netplan 失败: "+err.Error())
+	}
+	candidate, err := RenderNetplan(string(original), string(ssid), string(pw), hidden)
+	if err != nil {
+		return writeErr("invalid_argument", err.Error())
+	}
+
+	pendingID := newID()
+	backupDir := filepath.Join(backupRoot, "net-"+pendingID)
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return writeErr("backup_failed", err.Error())
+	}
+	backupNetplan(backupDir)
+
+	// 候选配置先在临时 root-dir 下校验：复制现有全部 netplan yaml，再覆盖目标文件
+	tmpRoot, err := os.MkdirTemp("", "netplan-validate-")
+	if err != nil {
+		return writeErr("internal", err.Error())
+	}
+	defer os.RemoveAll(tmpRoot)
+	tmpNetplan := filepath.Join(tmpRoot, "etc", "netplan")
+	if err := os.MkdirAll(tmpNetplan, 0o700); err != nil {
+		return writeErr("internal", err.Error())
+	}
+	if entries, err := os.ReadDir(netplanDir); err == nil {
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".yaml") {
+				continue
+			}
+			data, _ := os.ReadFile(filepath.Join(netplanDir, e.Name()))
+			_ = os.WriteFile(filepath.Join(tmpNetplan, e.Name()), data, 0o600)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(tmpNetplan, netplanFile), []byte(candidate), 0o600)
+	if _, err := runCmd("netplan", "generate", "--root-dir", tmpRoot); err != nil {
+		restoreBackup("wifi", backupDir)
+		return writeErr("netplan_invalid", "候选配置校验失败: "+err.Error())
+	}
+
+	if err := os.WriteFile(filepath.Join(netplanDir, netplanFile), []byte(candidate), 0o600); err != nil {
+		restoreBackup("wifi", backupDir)
+		return writeErr("write_failed", err.Error())
+	}
+	armedAt := time.Now()
+	if err := armRollbackTimer(pendingID, rollbackSecs); err != nil {
+		restoreBackup("wifi", backupDir)
+		return writeErr("rollback_timer_failed", err.Error())
+	}
+	if _, err := runCmd("netplan", "apply"); err != nil {
+		restoreBackup("wifi", backupDir)
+		stopTimer(pendingID)
+		return writeErr("netplan_apply_failed", err.Error())
+	}
+	if !waitForWifiConnect(string(ssid)) {
+		restoreBackup("wifi", backupDir)
+		stopTimer(pendingID)
+		return writeErr("validation_failed", "连接校验失败，已回滚")
+	}
+	expiresAt := armedAt.Add(rollbackSecs * time.Second)
+	writePending(pendingID, "wifi", backupDir, expiresAt, string(ssid))
+	writeOK(map[string]any{"pending_id": pendingID,
+		"expires_at": expiresAt.Format(time.RFC3339), "target": string(ssid)})
+	return 0
+}
+
+func waitForWifiConnect(ssid string) bool {
+	for i := 0; i < 20; i++ {
+		time.Sleep(500 * time.Millisecond)
+		link, err := runCmd("iw", "dev", "wlan0", "link")
+		linked := err == nil && !strings.Contains(link, "Not connected") &&
+			strings.Contains(link, "SSID: "+ssid)
+		addrOK, rulesOK, relaydOK := checkMgmt()
+		if linked && addrOK && relaydOK {
+			if !rulesOK {
+				_, _ = runCmd("systemctl", "restart", "relayd.service")
+				time.Sleep(500 * time.Millisecond)
+				_, rulesOK, relaydOK = checkMgmt()
+			}
+			if addrOK && rulesOK && relaydOK {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cmdExtraSet(args []string) int {
+	cidrsStr, ok := flagString(args, "cidrs")
+	if !ok {
+		return writeErr("missing_argument", "缺少 --cidrs")
+	}
+	if p := readPending(); p != nil {
+		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
+	}
+	_, curMgmtIP, err := readMgmtInfo()
+	if err != nil {
+		return writeErr("mgmt_config_read_failed", "读取当前管理 IP 失败: "+err.Error())
+	}
+	var cidrs []string
+	seen := map[string]bool{}
+	for _, c := range strings.Split(cidrsStr, ",") {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		norm, err := validateIPv4CIDR(c)
+		if err != nil {
+			return writeErr("invalid_argument", err.Error())
+		}
+		if seen[norm] {
+			return writeErr("invalid_argument", "重复的额外地址: "+c)
+		}
+		seen[norm] = true
+		if mgmtIPOf(norm) == curMgmtIP {
+			return writeErr("invalid_argument", "不能与当前管理 IP 重复: "+c)
+		}
+		cidrs = append(cidrs, norm)
+	}
+	if len(cidrs) > 4 {
+		return writeErr("invalid_argument", "最多 4 个额外地址")
+	}
+
+	pendingID := newID()
+	backupDir := filepath.Join(backupRoot, "net-"+pendingID)
+	_ = os.MkdirAll(backupDir, 0o700)
+	if old, err := os.ReadFile(extraConf); err == nil {
+		_ = os.WriteFile(filepath.Join(backupDir, "20-panel-extra.conf"), old, 0o600)
+	}
+
+	var b strings.Builder
+	for _, c := range cidrs {
+		b.WriteString("[Address]\nAddress=" + c + "\n\n")
+	}
+	if err := os.MkdirAll(filepath.Dir(extraConf), 0o755); err != nil {
+		return writeErr("internal", err.Error())
+	}
+	if len(cidrs) == 0 {
+		_ = os.Remove(extraConf)
+	} else if err := writeAtomic(extraConf, []byte(b.String()), 0o600); err != nil {
+		return writeErr("write_failed", err.Error())
+	}
+	armedAt := time.Now()
+	if err := armRollbackTimer(pendingID, rollbackSecs); err != nil {
+		restoreBackup("extra", backupDir)
+		return writeErr("rollback_timer_failed", err.Error())
+	}
+	_, _ = runCmd("networkctl", "reload")
+	_, _ = runCmd("systemctl", "restart", "relayd.service")
+	// networkd 的 reload 是异步的：轮询等待新地址生效，避免误判后回滚。
+	valid := false
+	for i := 0; i < 16; i++ {
+		if validateExtras(cidrs) {
+			valid = true
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !valid {
+		restoreBackup("extra", backupDir)
+		stopTimer(pendingID)
+		return writeErr("validation_failed", "额外地址校验失败，已回滚")
+	}
+	expiresAt := armedAt.Add(rollbackSecs * time.Second)
+	target := strings.Join(cidrs, ", ")
+	if target == "" {
+		target = "无（清空额外地址）"
+	}
+	writePending(pendingID, "extra", backupDir, expiresAt, target)
+	writeOK(map[string]any{"pending_id": pendingID,
+		"expires_at": expiresAt.Format(time.RFC3339), "target": target})
+	return 0
+}
+
+// cmdMgmtSet 两阶段修改 br0 管理 IP：校验 → 备份 → 写配置/env → 先武装回滚定时器 →
+// networkctl reload + 重启 relayd → 轮询校验（br0 新地址/旧地址移除、relayd active 且 -L 新 IP、
+// ip rule 16800/16802、table 16800 src 新 IP、原有额外地址保留）→ 写 pending(action=mgmt,target)。
+func cmdMgmtSet(args []string) int {
+	rawCIDR, ok := flagString(args, "cidr")
+	if !ok {
+		return writeErr("missing_argument", "缺少 --cidr")
+	}
+	cidr, err := ValidateMgmtCIDR(rawCIDR)
+	if err != nil {
+		return writeErr("invalid_argument", err.Error())
+	}
+	if p := readPending(); p != nil {
+		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
+	}
+	curCIDR, _, err := readMgmtInfo()
+	if err != nil {
+		return writeErr("mgmt_config_read_failed", "读取当前管理 IP 失败: "+err.Error())
+	}
+	newIP := mgmtIPOf(cidr)
+	existingExtras := readExtraAddresses()
+	if mgmtConflictsWithExtra(newIP, existingExtras) {
+		return writeErr("invalid_argument", "管理 IP 不能与现有额外静态 IP 重复: "+newIP)
+	}
+	if cidr == curCIDR {
+		writeOK(map[string]any{"ok": true, "unchanged": true, "target": cidr,
+			"message": "管理 IP 未变化（" + cidr + "）"})
+		return 0
+	}
+	extras := existingExtras
+
+	pendingID := newID()
+	backupDir := filepath.Join(backupRoot, "net-"+pendingID)
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return writeErr("backup_failed", err.Error())
+	}
+	oldLabel, err := os.ReadFile(mgmtLabelConf)
+	if err != nil {
+		return writeErr("mgmt_config_read_failed", "读取管理地址配置失败: "+err.Error())
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "10-mgmt-label.conf"), oldLabel, 0o600); err != nil {
+		return writeErr("backup_failed", err.Error())
+	}
+	if oldEnv, err := os.ReadFile(relaydEnvFile); err == nil {
+		_ = os.WriteFile(filepath.Join(backupDir, "relayd.env"), oldEnv, 0o600)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(mgmtLabelConf), 0o755); err != nil {
+		return writeErr("internal", err.Error())
+	}
+	if err := os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755); err != nil {
+		return writeErr("internal", err.Error())
+	}
+	if err := writeAtomic(mgmtLabelConf, []byte("[Address]\nAddress="+cidr+"\nLabel=br0:1\n"), 0o644); err != nil {
+		return writeErr("write_failed", err.Error())
+	}
+	if err := writeAtomic(relaydEnvFile, []byte(renderRelaydEnv(cidr, newIP)), 0o644); err != nil {
+		restoreBackup("mgmt", backupDir)
+		return writeErr("write_failed", err.Error())
+	}
+
+	armedAt := time.Now()
+	if err := armRollbackTimer(pendingID, mgmtRollbackSecs); err != nil {
+		restoreBackup("mgmt", backupDir)
+		return writeErr("rollback_timer_failed", err.Error())
+	}
+	_, _ = runCmd("networkctl", "reload")
+	_, _ = runCmd("systemctl", "restart", "relayd.service")
+
+	valid := false
+	lastErr := "timeout"
+	for i := 0; i < 24; i++ {
+		if err := validateMgmtApplied(cidr, curCIDR, newIP, extras); err == nil {
+			valid = true
+			break
+		} else {
+			lastErr = err.Error()
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !valid {
+		restoreBackup("mgmt", backupDir)
+		stopTimer(pendingID)
+		return writeErr("validation_failed", "管理 IP 校验失败，已回滚: "+lastErr)
+	}
+	expiresAt := armedAt.Add(mgmtRollbackSecs * time.Second)
+	writePending(pendingID, "mgmt", backupDir, expiresAt, cidr)
+	writeOK(map[string]any{
+		"pending_id": pendingID,
+		"expires_at": expiresAt.Format(time.RFC3339),
+		"target":     cidr,
+		"message":    "管理 IP 已应用，待确认",
+	})
+	return 0
+}
+
+func renderRelaydEnv(cidr, ip string) string {
+	return "MGMT_IP=" + ip + "\nMGMT_CIDR=" + cidr + "\n"
+}
+
+// parseMgmtLabel 从 10-mgmt-label.conf 内容解析 Address= 行并规范化。
+func parseMgmtLabel(raw string) (string, error) {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Address=") {
+			return ValidateMgmtCIDR(strings.TrimPrefix(line, "Address="))
+		}
+	}
+	return "", fmt.Errorf("未找到 Address=")
+}
+
+// readMgmtInfo 从权威配置 10-mgmt-label.conf 读取当前管理 IP（CIDR 与 IP）。
+func readMgmtInfo() (string, string, error) {
+	raw, err := os.ReadFile(mgmtLabelConf)
+	if err != nil {
+		return "", "", fmt.Errorf("读取 %s 失败: %w", mgmtLabelConf, err)
+	}
+	cidr, err := parseMgmtLabel(string(raw))
+	if err != nil {
+		return "", "", err
+	}
+	return cidr, mgmtIPOf(cidr), nil
+}
+
+func readMgmtCIDR() (string, error) {
+	cidr, _, err := readMgmtInfo()
+	return cidr, err
+}
+
+// readExtraAddresses 读取当前 20-panel-extra.conf 中的额外地址列表。
+func readExtraAddresses() []string {
+	raw, err := os.ReadFile(extraConf)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Address=") {
+			c := strings.TrimSpace(strings.TrimPrefix(line, "Address="))
+			if c != "" {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// validateMgmtApplied 校验管理 IP 切换后的运行态。
+func validateMgmtApplied(newCIDR, oldCIDR, newIP string, extras []string) error {
+	out, err := runCmd("ip", "-4", "addr", "show", "dev", "br0")
+	if err != nil {
+		return fmt.Errorf("读取 br0 地址失败: %v", err)
+	}
+	if !strings.Contains(out, "inet "+newCIDR+" ") && !strings.Contains(out, "inet "+newCIDR+"\n") {
+		return fmt.Errorf("br0 未出现新管理地址 %s", newCIDR)
+	}
+	if newCIDR != oldCIDR && strings.Contains(out, "inet "+oldCIDR+" ") {
+		return fmt.Errorf("旧管理地址 %s 仍存在", oldCIDR)
+	}
+	for _, ex := range extras {
+		exIP := mgmtIPOf(ex)
+		if exIP == "" {
+			continue
+		}
+		if !strings.Contains(out, "inet "+exIP+"/") {
+			return fmt.Errorf("原有额外地址 %s 丢失", ex)
+		}
+	}
+	if act, err := runCmd("systemctl", "is-active", "relayd.service"); err != nil || strings.TrimSpace(act) != "active" {
+		return fmt.Errorf("relayd 未处于 active")
+	}
+	if pidOut, err := runCmd("systemctl", "show", "relayd.service", "-p", "MainPID", "--value"); err == nil {
+		pid := strings.TrimSpace(pidOut)
+		if pid != "" && pid != "0" {
+			if raw, err := os.ReadFile("/proc/" + pid + "/cmdline"); err == nil {
+				cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
+				if !strings.Contains(cmdline, "-L "+newIP) {
+					return fmt.Errorf("relayd 启动参数未使用新管理 IP（-L %s）", newIP)
+				}
+			}
+		}
+	}
+	rules, err := runCmd("ip", "rule", "show")
+	if err != nil || !strings.Contains(rules, "16800") || !strings.Contains(rules, "16802") {
+		return fmt.Errorf("relayd 策略规则 16800/16802 缺失")
+	}
+	rt, err := runCmd("ip", "route", "show", "table", "16800")
+	if err != nil || !strings.Contains(rt, "src "+newIP) {
+		return fmt.Errorf("table 16800 路由未使用新管理 IP（src %s）", newIP)
+	}
+	return nil
+}
+
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func cmdNetConfirm(args []string) int {
+	id, code, ok := requireString(args, "id")
+	if !ok {
+		return code
+	}
+	pending := readPending()
+	if pending == nil || pending.ID != id {
+		return writeErr("no_pending", "没有匹配的待确认变更")
+	}
+	stopTimer(pending.ID)
+	_ = os.Remove(pendingFile)
+	pruneBackups(3)
+	writeOK(map[string]any{"ok": true})
+	return 0
+}
+
+func cmdNetRollback(args []string) int {
+	id, _ := flagString(args, "id")
+	pending := readPending()
+	if pending == nil || (id != "" && pending.ID != id) {
+		writeOK(map[string]any{"ok": true, "skipped": true})
+		return 0
+	}
+	restoreBackup(pending.Action, pending.Backup)
+	stopTimer(pending.ID)
+	_ = os.Remove(pendingFile)
+	writeOK(map[string]any{"ok": true})
+	return 0
+}
+
+// --- 代理核心 ---
+
+func cmdProxyStart(args []string) int {
+	core, code, ok := requireString(args, "core")
+	if !ok {
+		return code
+	}
+	configPath, code, ok := requireString(args, "config")
+	if !ok {
+		return code
+	}
+	if !allowedProxyConfig(configPath) {
+		return writeErr("invalid_argument", "配置路径不在允许目录内")
+	}
+	if core != "sing-box" && core != "xray" {
+		return writeErr("invalid_argument", "core 非法")
+	}
+	cfg, err := os.ReadFile(configPath)
+	if err != nil {
+		return writeErr("invalid_argument", "配置文件不存在: "+err.Error())
+	}
+	if !json.Valid(cfg) {
+		return writeErr("invalid_argument", "配置文件不是合法 JSON")
+	}
+	corePath, err := exec.LookPath(core)
+	if err != nil {
+		return writeErr("core_not_installed", "未找到核心 "+core)
+	}
+	_ = os.MkdirAll("/etc/cca80-panel/proxy", 0o755)
+	_ = os.WriteFile("/etc/cca80-panel/proxy/config.json", cfg, 0o644)
+	unit := renderProxyUnit(core, corePath)
+	_ = os.WriteFile("/etc/systemd/system/cca80-proxy.service", []byte(unit), 0o644)
+	_, _ = runCmd("systemctl", "daemon-reload")
+	_, _ = runCmd("systemctl", "enable", "cca80-proxy.service")
+	_, _ = runCmd("systemctl", "restart", "cca80-proxy.service")
+
+	active := false
+	for i := 0; i < 6; i++ {
+		time.Sleep(500 * time.Millisecond)
+		if out, err := runCmd("systemctl", "is-active", "cca80-proxy.service"); err == nil &&
+			strings.TrimSpace(out) == "active" {
+			active = true
+			break
+		}
+	}
+	if !active {
+		writeProxyRuntime(false, core, corePath, 0)
+		return writeErr("proxy_start_failed", "代理服务未处于 active")
+	}
+	pid := readMainPID()
+	writeProxyRuntime(true, core, corePath, pid)
+	writeOK(map[string]any{"status": map[string]any{
+		"running": true, "core": core, "core_path": corePath, "pid": pid,
+	}})
+	return 0
+}
+
+func cmdProxyStop() int {
+	_, _ = runCmd("systemctl", "stop", "cca80-proxy.service")
+	writeProxyRuntime(false, "", "", 0)
+	writeOK(map[string]any{"status": map[string]any{"running": false}})
+	return 0
+}
+
+func cmdProxyStatus() int {
+	st := map[string]any{"running": false}
+	if raw, err := os.ReadFile(runtimeProxy); err == nil {
+		_ = json.Unmarshal(raw, &st)
+	}
+	active := false
+	if out, err := runCmd("systemctl", "is-active", "cca80-proxy.service"); err == nil {
+		active = strings.TrimSpace(out) == "active"
+	}
+	st["running"] = active
+	writeOK(map[string]any{"status": st})
+	return 0
+}
+
+func cmdAudioStatus() int {
+	cards, _ := runCmd("aplay", "-l")
+	writeOK(map[string]any{"audio": map[string]any{"aplay": cards}})
+	return 0
+}
+
+// --- 内部辅助 ---
+
+func allowedProxyConfig(p string) bool {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(abs, filepath.Join(runtimeDir, "proxy", "runtime")+string(os.PathSeparator)) {
+		return true
+	}
+	return strings.HasPrefix(abs, "/tmp/cca80-panel-")
+}
+
+func renderProxyUnit(core, corePath string) string {
+	execStart := corePath + " run -c /etc/cca80-panel/proxy/config.json"
+	if core == "xray" {
+		execStart = corePath + " run -config /etc/cca80-panel/proxy/config.json"
+	}
+	return "[Unit]\nDescription=CCA80 panel proxy\nAfter=network.target\n\n" +
+		"[Service]\nExecStart=" + execStart + "\nRestart=on-failure\n\n" +
+		"[Install]\nWantedBy=multi-user.target\n"
+}
+
+func armRollbackTimer(id string, secs int) error {
+	unit := "cca80-netrollback-" + id
+	// AccuracySec=1s: systemd timers default to up to 1 minute of slack, which
+	// would let rollback fire well after the UI countdown expires.
+	_, err := runCmd("systemd-run", "--unit", unit, "--on-active="+fmt.Sprint(secs)+"s",
+		"--timer-property=AccuracySec=1s",
+		"/usr/local/libexec/cca80-panel-helper", "net-rollback", "--id", id)
+	return err
+}
+
+func stopTimer(id string) {
+	_, _ = runCmd("systemctl", "stop", "cca80-netrollback-"+id+".timer")
+	_, _ = runCmd("systemctl", "disable", "cca80-netrollback-"+id+".timer")
+}
+
+func checkMgmt() (addrOK, rulesOK, relaydOK bool) {
+	cidr, err := readMgmtCIDR()
+	if err != nil || cidr == "" {
+		return
+	}
+	out, err := runCmd("ip", "-4", "addr", "show", "dev", "br0")
+	if err == nil && strings.Contains(out, "inet "+cidr+" ") {
+		addrOK = true
+	}
+	rules, err := runCmd("ip", "rule", "show")
+	if err == nil && strings.Contains(rules, "16800") && strings.Contains(rules, "16802") {
+		rulesOK = true
+	}
+	if out, err := runCmd("systemctl", "is-active", "relayd.service"); err == nil {
+		relaydOK = strings.TrimSpace(out) == "active"
+	}
+	return
+}
+
+func validateExtras(cidrs []string) bool {
+	_, curMgmtIP, err := readMgmtInfo()
+	if err != nil {
+		return false
+	}
+	addrOK, rulesOK, relaydOK := checkMgmt()
+	if !addrOK || !rulesOK || !relaydOK {
+		return false
+	}
+	out, err := runCmd("ip", "-4", "addr", "show", "br0")
+	if err != nil {
+		return false
+	}
+	if len(cidrs) == 0 {
+		// 清空后额外地址应消失，只保留管理地址
+		for _, line := range strings.Split(out, "\n") {
+			if !strings.Contains(line, "inet ") {
+				continue
+			}
+			ip := strings.Split(strings.Fields(line)[1], "/")[0]
+			if ip != curMgmtIP {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range cidrs {
+		ip := mgmtIPOf(c)
+		if !strings.Contains(out, "inet "+ip+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+func backupNetplan(backupDir string) {
+	entries, err := os.ReadDir(netplanDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		data, _ := os.ReadFile(filepath.Join(netplanDir, e.Name()))
+		_ = os.WriteFile(filepath.Join(backupDir, e.Name()), data, 0o600)
+	}
+}
+
+func restoreBackup(action, backupDir string) {
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		return
+	}
+	switch action {
+	case "wifi":
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".yaml") {
+				continue
+			}
+			data, _ := os.ReadFile(filepath.Join(backupDir, e.Name()))
+			_ = os.WriteFile(filepath.Join(netplanDir, e.Name()), data, 0o600)
+		}
+		_, _ = runCmd("netplan", "apply")
+	case "extra":
+		restored := false
+		for _, e := range entries {
+			if e.Name() == "20-panel-extra.conf" {
+				data, _ := os.ReadFile(filepath.Join(backupDir, e.Name()))
+				if err := writeAtomic(extraConf, data, 0o600); err != nil {
+					_ = os.WriteFile(extraConf, data, 0o600)
+				}
+				restored = true
+			}
+		}
+		if !restored {
+			_ = os.Remove(extraConf)
+		}
+		_, _ = runCmd("networkctl", "reload")
+	case "mgmt":
+		var oldCIDR string
+		if data, err := os.ReadFile(filepath.Join(backupDir, "10-mgmt-label.conf")); err == nil {
+			if err := os.MkdirAll(filepath.Dir(mgmtLabelConf), 0o755); err == nil {
+				if werr := writeAtomic(mgmtLabelConf, data, 0o644); werr != nil {
+					_ = os.WriteFile(mgmtLabelConf, data, 0o644)
+				}
+			}
+			oldCIDR, _ = parseMgmtLabel(string(data))
+		}
+		if data, err := os.ReadFile(filepath.Join(backupDir, "relayd.env")); err == nil {
+			_ = os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755)
+			if werr := writeAtomic(relaydEnvFile, data, 0o644); werr != nil {
+				_ = os.WriteFile(relaydEnvFile, data, 0o644)
+			}
+		} else if oldCIDR != "" {
+			_ = os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755)
+			_ = writeAtomic(relaydEnvFile, []byte(renderRelaydEnv(oldCIDR, mgmtIPOf(oldCIDR))), 0o644)
+		}
+		_, _ = runCmd("networkctl", "reload")
+		_, _ = runCmd("systemctl", "restart", "relayd.service")
+		if oldCIDR != "" {
+			// 等待旧管理地址恢复与 relayd active（最长 10s），即使超时也保留已恢复的配置文件。
+			for i := 0; i < 20; i++ {
+				time.Sleep(500 * time.Millisecond)
+				out, ierr := runCmd("ip", "-4", "addr", "show", "dev", "br0")
+				act, _ := runCmd("systemctl", "is-active", "relayd.service")
+				if ierr == nil && strings.Contains(out, "inet "+oldCIDR+" ") && strings.TrimSpace(act) == "active" {
+					break
+				}
+			}
+		}
+		return
+	}
+	_, _ = runCmd("systemctl", "restart", "relayd.service")
+}
+
+func pruneBackups(keep int) {
+	entries, err := os.ReadDir(backupRoot)
+	if err != nil {
+		return
+	}
+	type dir struct {
+		name string
+		mod  time.Time
+	}
+	var dirs []dir
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "net-") {
+			info, _ := e.Info()
+			dirs = append(dirs, dir{e.Name(), info.ModTime()})
+		}
+	}
+	for i := 0; i < len(dirs); i++ {
+		for j := i + 1; j < len(dirs); j++ {
+			if dirs[j].mod.After(dirs[i].mod) {
+				dirs[i], dirs[j] = dirs[j], dirs[i]
+			}
+		}
+	}
+	for i := keep; i < len(dirs); i++ {
+		_ = os.RemoveAll(filepath.Join(backupRoot, dirs[i].name))
+	}
+}
+
+func writePending(id, action, backup string, expiresAt time.Time, target string) {
+	p := map[string]any{"id": id, "action": action, "backup": backup,
+		"expires_at": expiresAt.Format(time.RFC3339)}
+	if target != "" {
+		p["target"] = target
+	}
+	raw, _ := json.Marshal(p)
+	_ = writeAtomic(pendingFile, raw, 0o644)
+}
+
+func readPending() *PendingFile {
+	raw, err := os.ReadFile(pendingFile)
+	if err != nil {
+		return nil
+	}
+	var p PendingFile
+	if json.Unmarshal(raw, &p) != nil || p.ID == "" {
+		return nil
+	}
+	return &p
+}
+
+// PendingFile pending 状态文件结构。
+type PendingFile struct {
+	ID        string `json:"id"`
+	Action    string `json:"action"`
+	Backup    string `json:"backup"`
+	ExpiresAt string `json:"expires_at"`
+	Target    string `json:"target,omitempty"`
+}
+
+func readMainPID() int {
+	out, err := runCmd("systemctl", "show", "cca80-proxy.service", "-p", "MainPID", "--value")
+	if err != nil {
+		return 0
+	}
+	var pid int
+	fmt.Sscanf(strings.TrimSpace(out), "%d", &pid)
+	return pid
+}
+
+func writeProxyRuntime(running bool, core, corePath string, pid int) {
+	st := map[string]any{"running": running, "core": core, "core_path": corePath, "pid": pid}
+	raw, _ := json.Marshal(st)
+	_ = os.WriteFile(runtimeProxy, raw, 0o644)
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x", b)
+}

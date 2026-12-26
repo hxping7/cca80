@@ -1,0 +1,12 @@
+#!/bin/sh
+# S20resizefs: grow rootfs to fill eMMC p2 on first boot
+if [ "$1" = "start" ] && [ ! -f /etc/.resized ]; then
+	ROOTDEV=$(awk '$2=="/"{print $1; exit}' /proc/mounts)
+	case "$ROOTDEV" in
+		/dev/mmcblk*|/dev/sd*|/dev/nvme*) ;;
+		*) ROOTDEV=/dev/mmcblk2p2 ;;
+	esac
+	echo "Resizing rootfs on $ROOTDEV ..."
+	resize2fs "$ROOTDEV" && touch /etc/.resized
+fi
+exit 0

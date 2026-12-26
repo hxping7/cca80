@@ -1,0 +1,15 @@
+[Unit]
+Description=CC-A80 key daemon (PWER hold 5s -> orderly poweroff)
+Documentation=file:///usr/local/share/doc/cca80-keys/README.md
+After=local-fs.target systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/cca80-keyd daemon
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

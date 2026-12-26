@@ -1,0 +1,13 @@
+=== browser rebrand/manifest check 2026-12-25T17:19:14.102Z origin=http://192.168.1.253 ===
+PASS  panel login 200  |  status=200
+PASS  /iot/ with panel session -> integrated IoT console (no password form, no legacy brand)  |  url=/iot/devices#/login title="firerouter · firerouterIoT 设备" pw=0 hasBrand=true legacy=false
+PASS  /iot/api/auth/me 200 sso:true username=admin  |  {"status":200,"body":{"expires_at":0,"must_change_password":false,"sso":true,"sso_user":"admin","username":"admin"}}
+PASS  /iot/api/settings -> site_name=firerouterIoT (mqtt 1883/ble enabled/notify disabled kept)  |  {"status":200,"site_name":"firerouterIoT","mqtt":{"enabled":true,"bind":"0.0.0.0","port":1883},"notify_enabled":false,"ble_enabled":true}
+PASS  no "Manifest:"/"Syntax error"/console errors/pageerrors  |  console=[] logs=[] pageErrors=[]
+PASS  Chrome Page.getAppManifest parsed without errors  |  url=http://192.168.1.253/manifest.webmanifest errors=[]
+PASS  SSE /iot/api/events/stream 200 in SSO mode  |  [{"url":"http://192.168.1.253/iot/api/events/stream","status":200,"ct":"text/event-stream; charset=utf-8"}]
+PASS  no HTTP >=400 responses during console load  |  []
+info: /iot/ static requests observed: ["302  /iot/","200 text/html; charset=utf-8 /iot/devices"]
+PASS  panel logout 200  |  status=200
+PASS  after logout, /iot/ -> panel login page  |  url=/login?redirect=%2Fiot%2Fdevices
+=== SUMMARY pass=10 fail=0 ===

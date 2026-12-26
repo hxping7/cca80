@@ -1,0 +1,36 @@
+=== cca80-iot live acceptance 20261225-091649  base=http://192.168.1.253:8090 mqtt=192.168.1.253:1883 ===
+--- A. auth / static console ---
+PASS  healthz 200 ok                               version=0.1.0 uptime=111s
+PASS  unauthenticated api 401                      status=401
+PASS  login wrong password 401                     status=401
+PASS  admin login 200                              token_len=64 must_change=False
+PASS  auth/me admin                                
+PASS  console index 200 + CSP + no external        csp=True
+PASS  all static assets 200                        13 files 
+PASS  SPA route fallback 200                       
+PASS  unknown api 404 json                         
+--- B. settings ---
+PASS  settings get 200                             mqtt=0.0.0.0:1883 ble.enabled=True site=CC-A80 IoT Gateway
+PASS  settings invalid port 400                    msg=mqtt.port 需在 1024..65535 之间（服务以非 root 用户运行，不能绑定特权端口）
+PASS  settings invalid retention 400               
+FAIL  system status 200                            version= rss=
+--- C. MQTT broker / device / rule / notify ---
+PASS  create device 201                            id=mqtt-acc-esp32-1
+PASS  create mqtt device user 201                  username=dev-acc-esp32-1 device_id=mqtt-acc-esp32-1
+mqtt probe: { "anonymous_error": "not Authorized", "anonymous_rejected": true, "connected_after_foreign_publish": false, "device_connect": true, "foreign_publish_denied": true, "foreign_publish_error": "connection lost before Publish completed", "foreign_publish_topic": "cca80/other-dev/telemetry", "foreign_subscribe_codes": { "cca80/#": 128, "cca80/+/telemetry": 128, "cca80/other-dev/#": 128, "telemetry/#": 128 }, "foreign_subscribe_denied": true, "own_publish_ok": false, "own_publish_topic": "cca80/acc-esp32-1/telemetry", "own_subscribe": { "cca80/acc-esp32-1/set": 1, "cca80/acc-esp32-1/set/#": 1 }, "pass": false, "wrong_password_error": "not Authorized", "wrong_password_rejected": true }
+PASS  MQTT anonymous rejected                      error=not Authorized
+PASS  MQTT wrong password rejected                 error=not Authorized
+FAIL  MQTT device own subscribe/publish ok         topic=cca80/acc-esp32-1/telemetry
+PASS  MQTT ACL denies foreign wildcard sub         codes={"cca80/#":128,"cca80/+/telemetry":128,"cca80/other-dev/#":128,"telemetry/#":128}
+PASS  MQTT ACL denies foreign namespace pub        topic=cca80/other-dev/telemetry
+FAIL  mqtt probe overall pass                      
+PASS  acceptance webhook receiver up               WEBHOOK_UP
+PASS  notify webhook configured 200                enabled=True
+PASS  create rule 201                              id=rule-7bd81bff
+sim(24.5): 2026/12/25 09:17:24 connect to 192.168.1.253:1883: network Error : dial tcp 192.168.1.253:1883: connectex: No connection could be made because the target machine actively refused it.
+FAIL  telemetry ingested via MQTT -> device state  temperature= source=manual
+PASS  retained meta applied (name/room)            name=ACC 模拟温湿度 room=验收
+FAIL  device online via availability               
+FAIL  telemetry history persisted                  count=0
+PASS  rule not fired below threshold               logs=0
+sim(33.5): 2026/12/25 09:17:37 publish "cca80/acc-esp32-1/availability": not Connected | 2026/12/25 09:17:37 simulator stopped

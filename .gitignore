@@ -1,0 +1,21 @@
+# 大体积构建产物、备份与运行日志
+/armbian/
+/backup/
+/logs/
+dist/
+node_modules/
+iot-gateway/.scratch/
+iot-gateway/cover
+iot-gateway/cover.out
+panel/tests/_run-final.log
+
+# 本机编译的二进制/内核模块
+/relayd/relayd
+/keytool/keymon
+/keytool/keys/cca80-keyd
+/br0/allow_wifi_bridge.ko
+
+# 含有真实 WiFi 凭据的本机配置；仓库只提交 *.example 模板
+/br0/20-br0-cca80.yaml
+/relayd/20-relayd-cca80.yaml
+/build/overlay/etc/wpa_supplicant.conf

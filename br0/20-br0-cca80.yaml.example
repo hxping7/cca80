@@ -1,0 +1,35 @@
+# CC-A80 br0: wlan0 (3-address STA) + eth0 in one Linux bridge.
+# br0 keeps up without carrier; management IP 192.168.1.253/24 (label br0:1)
+# is added by networkd drop-in 10-netplan-br0.network.d/10-mgmt-label.conf.
+# Business IP is obtained by DHCP client on br0.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: no
+      dhcp6: no
+      optional: true
+  wifis:
+    wlan0:
+      dhcp4: no
+      dhcp6: no
+      optional: true
+      regulatory-domain: CN
+      access-points:
+        "YOUR_WIFI_SSID":
+          password: "YOUR_WIFI_PASSWORD"
+  bridges:
+    br0:
+      interfaces:
+        - wlan0
+        - eth0
+      macaddress: "04:e6:76:32:f7:75"
+      dhcp4: true
+      dhcp6: no
+      routes:
+        - to: default
+          via: 192.168.1.254
+          metric: 600
+      nameservers:
+        addresses: [223.5.5.5, 114.114.114.114]

@@ -1,0 +1,30 @@
+{
+  "time": "2026-12-25T11:44:32.063Z",
+  "base": "http://192.168.1.253",
+  "uploaded": [
+    {
+      "name": "live-upload.wav",
+      "size": 8044,
+      "id": "f67e611cf393a2f1",
+      "url": "/api/music/tracks/f67e611cf393a2f1/stream"
+    },
+    {
+      "name": "现场上传测试.mp3",
+      "size": 295,
+      "id": "75986f69b5b6226a",
+      "url": "/api/music/tracks/75986f69b5b6226a/stream"
+    }
+  ],
+  "errors": [
+    {
+      "code": "unsupported_type",
+      "filename": "not-audio.txt",
+      "message": "不支持的音频格式，仅支持 mp3/flac/wav/ogg/m4a/aac/opus"
+    }
+  ],
+  "libraryCounts": {
+    "local": 2,
+    "usb": 0,
+    "total": 2
+  }
+}

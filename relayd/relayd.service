@@ -1,0 +1,18 @@
+[Unit]
+Description=relayd pseudo-bridge between br0 and wlan0 (CC-A80)
+After=systemd-networkd.service
+Requires=systemd-networkd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# 当前管理 IP/CIDR 单一来源：/etc/default/cca80-relayd（MGMT_IP / MGMT_CIDR）。
+# 面板 helper mgmt-set 会原子更新该文件并重启本服务；ExecStart 不再硬编码管理地址。
+EnvironmentFile=/etc/default/cca80-relayd
+ExecStartPre=/usr/local/sbin/cca80-relayd-pre.sh
+ExecStart=/usr/local/sbin/relayd -I br0 -i wlan0 -D -L ${MGMT_IP}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

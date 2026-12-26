@@ -1,0 +1,213 @@
+===== MQTT live verification 2026-12-26T01:38:29.6258297+08:00 =====
+DB_PRE {"audit_logs": 246, "devices": 116, "devices_ble": 116, "events": 0, "mqtt_users": 0, "rule_logs": 24, "rules": 1, "sessions": 19, "telemetry": 0, "users": 1}
+PASS panel login | http=200
+PASS GET /iot/api/mqtt/status 200 | http=200 body={"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":0,"msgs_sent":0,"msgs_dropped":0}} 
+PASS status.clients is JSON array (not null) | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_re...
+PASS GET /iot/api/mqtt/users 200 + items array | http=200
+PASS create temp device | http=201 id=mqtt-wktmp220310
+PASS API rejects illegal topics (#, cca80/+/#, cca80/other/#, $SYS/#, empty) | cases=5
+PASS API rejects topics for role=admin | http=400
+PASS create temp device MQTT account | http=201 user=wkdev220310
+PASS create temp admin MQTT account | http=201 user=wkadm220310
+PASS users list contains temp accounts, no hash leak | http=200
+PASS anonymous MQTT connect rejected | err=not Authorized
+PASS wrong password rejected | err=not Authorized
+PASS unknown account rejected | err=not Authorized
+PASS legal device MQTT connect | err=nil (unexpected success)
+PASS device subscribe own command topic granted | suback=0x01
+PASS device subscribe foreign/wildcard denied | other=0x80 root=0x80
+PASS device subscribe +-pattern outside extra topics denied | suback=0x80
+PASS status lists connected temp client | clients=1
+PASS temp admin MQTT connect
+PASS create temp threshold rule | http=201 rule=rule-52fbe815
+PASS device publish own telemetry accepted | err=nil (unexpected success)
+PASS single publish -> exactly 1 telemetry record | count=1
+PASS single publish -> exactly 1 rule log | logs=1
+FAIL single publish -> exactly 1 telemetry SSE event | sse_telemetry=0
+FAIL single publish -> exactly 1 device_state SSE event | sse_device_state=0
+FAIL single publish -> exactly 1 rule_triggered SSE event | sse_rule_triggered=0
+FAIL retained meta applied exactly once per publish | name1="wk temp device 220310" name2="wk temp device 220310"
+FAIL retained meta not double-ingested (device_changed=3) | sse_device_changed=0
+FAIL retained telemetry ingested exactly once | records=1 sse=0
+PASS PUT topics grant +-pattern | http=200
+PASS live connection gets new read ACL immediately (suback granted) | suback=0x01 connected=true
+PASS PUT topics revoke | http=200
+PASS live connection loses read ACL immediately (suback denied, still connected) | suback=0x80 connected=true
+PASS PUT password change accepted | http=200
+PASS password change keeps existing connection | connected=true
+PASS old password rejected after change | err=not Authorized
+PASS POST device command set accepted | http=200 body={"ok":true,"result":{"device_id":"mqtt-wktmp220310","command":"set","params":{"power":"ON"},"ok":true,"message":"published","ts":1798220343447}} 
+FAIL server command delivered to device subscription (cca80/<addr>/set) | received=[]
+PASS command with injected topic key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS command with empty key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS PUT role=readonly accepted | http=200
+PASS live connection loses write ACL immediately (telemetry publish dropped) | connected=false
+PASS PUT restore role=device enabled | http=200
+PASS new password + restored device role connects | err=nil (unexpected success)
+PASS PUT enabled=false accepted | http=200
+PASS disabling account disconnects live connection | connected=false
+PASS disabled account connect rejected | err=not Authorized
+PASS PUT enabled=true accepted | http=200
+PASS DELETE mqtt user accepted | http=200
+PASS deleting account disconnects live connection | connected=false
+PASS deleted account connect rejected | err=not Authorized
+PASS final status clients is JSON array | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":4,"msgs_sent":4,"msgs_dropped":0}} 
+CLEANUP rule rule-52fbe815 -> http=200
+CLEANUP mqtt_user wkadm220310 -> http=200
+CLEANUP device mqtt-wktmp220310 -> http=200
+SUMMARY pass=45 fail=7
+META {"device_id":"mqtt-wktmp220310","fail":7,"pass":45,"rule_id":"rule-52fbe815","users":["wkadm220310"]}
+
+===== MQTT live verification run2 2026-12-26T01:40:25.1406079+08:00 =====
+PASS panel login | http=200
+PASS GET /iot/api/mqtt/status 200 | http=200 body={"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":4,"msgs_sent":4,"msgs_dropped":0}} 
+PASS status.clients is JSON array (not null) | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_re...
+PASS GET /iot/api/mqtt/users 200 + items array | http=200
+PASS create temp device | http=201 id=mqtt-wktmp220426
+PASS API rejects illegal topics (#, cca80/+/#, cca80/other/#, $SYS/#, empty) | cases=5
+PASS API rejects topics for role=admin | http=400
+PASS create temp device MQTT account | http=201 user=wkdev220426
+PASS create temp admin MQTT account | http=201 user=wkadm220426
+PASS users list contains temp accounts, no hash leak | http=200
+PASS anonymous MQTT connect rejected | err=not Authorized
+PASS wrong password rejected | err=not Authorized
+PASS unknown account rejected | err=not Authorized
+PASS legal device MQTT connect | err=nil (unexpected success)
+PASS device subscribe own command topic granted | suback=0x01
+PASS device subscribe foreign/wildcard denied | other=0x80 root=0x80
+PASS device subscribe +-pattern outside extra topics denied | suback=0x80
+PASS status lists connected temp client | clients=1
+PASS temp admin MQTT connect
+PASS create temp threshold rule | http=201 rule=rule-5c4bdb41
+PASS device publish own telemetry accepted | err=nil (unexpected success)
+PASS single publish -> exactly 1 telemetry record | count=1
+PASS single publish -> exactly 1 rule log | logs=1
+PASS single publish -> exactly 1 telemetry SSE event | sse_telemetry=1
+PASS single publish -> exactly 1 device_state SSE event | sse_device_state=1
+PASS single publish -> exactly 1 rule_triggered SSE event | sse_rule_triggered=1
+PASS retained meta applied exactly once per publish | name1="wk-model-1" name2="wk-model-2"
+FAIL retained meta not double-ingested (device_changed=3) | sse_device_changed=2
+PASS retained telemetry ingested exactly once | records=1 sse=1
+PASS PUT topics grant +-pattern | http=200
+PASS live connection gets new read ACL immediately (suback granted) | suback=0x01 connected=true
+PASS PUT topics revoke | http=200
+PASS live connection loses read ACL immediately (suback denied, still connected) | suback=0x80 connected=true
+PASS PUT password change accepted | http=200
+PASS password change keeps existing connection | connected=true
+PASS old password rejected after change | err=not Authorized
+PASS POST device command set accepted | http=200 body={"ok":true,"result":{"device_id":"mqtt-wktmp220426","command":"set","params":{"power":"ON"},"ok":true,"message":"published","ts":1798220457785}} 
+PASS server command delivered to device subscription (cca80/<addr>/set) | received=[cca80/wktmp220426/set|{"command":"set","params":{"power":"ON"}}]
+PASS command with injected topic key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS command with empty key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS PUT role=readonly accepted | http=200
+PASS live connection loses write ACL immediately (telemetry publish dropped) | connected=false
+PASS PUT restore role=device enabled | http=200
+PASS new password + restored device role connects | err=nil (unexpected success)
+PASS PUT enabled=false accepted | http=200
+PASS disabling account disconnects live connection | connected=false
+PASS disabled account connect rejected | err=not Authorized
+PASS PUT enabled=true accepted | http=200
+PASS DELETE mqtt user accepted | http=200
+PASS deleting account disconnects live connection | connected=false
+PASS deleted account connect rejected | err=not Authorized
+PASS final status clients is JSON array | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":8,"msgs_sent":8,"msgs_dropped":0}} 
+FAIL broker counted exactly 4 non-inline publishes (no double ingest) | msgs_received=8 stats=map[clients:0 msgs_dropped:0 msgs_received:8 msgs_sent:8 subscriptions:0]
+CLEANUP rule rule-5c4bdb41 -> http=200
+CLEANUP mqtt_user wkadm220426 -> http=200
+CLEANUP device mqtt-wktmp220426 -> http=200
+SUMMARY pass=51 fail=2
+META {"device_id":"mqtt-wktmp220426","fail":2,"pass":51,"rule_id":"rule-5c4bdb41","users":["wkadm220426"]}
+
+===== MQTT live verification run3 2026-12-26T01:41:47.8696779+08:00 =====
+PASS panel login | http=200
+PASS GET /iot/api/mqtt/status 200 | http=200 body={"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":8,"msgs_sent":8,"msgs_dropped":0}} 
+PASS status.clients is JSON array (not null) | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_re...
+PASS GET /iot/api/mqtt/users 200 + items array | http=200
+PASS create temp device | http=201 id=mqtt-wktmp220508
+PASS API rejects illegal topics (#, cca80/+/#, cca80/other/#, $SYS/#, empty) | cases=5
+PASS API rejects topics for role=admin | http=400
+PASS create temp device MQTT account | http=201 user=wkdev220508
+PASS create temp admin MQTT account | http=201 user=wkadm220508
+PASS users list contains temp accounts, no hash leak | http=200
+PASS anonymous MQTT connect rejected | err=not Authorized
+PASS wrong password rejected | err=not Authorized
+PASS unknown account rejected | err=not Authorized
+PASS legal device MQTT connect | err=nil (unexpected success)
+PASS device subscribe own command topic granted | suback=0x01
+PASS device subscribe foreign/wildcard denied | other=0x80 root=0x80
+PASS device subscribe +-pattern outside extra topics denied | suback=0x80
+PASS status lists connected temp client | clients=1
+PASS temp admin MQTT connect
+PASS create temp threshold rule | http=201 rule=rule-1f65541f
+PASS device publish own telemetry accepted | err=nil (unexpected success)
+PASS single publish -> exactly 1 telemetry record | count=1
+PASS single publish -> exactly 1 rule log | logs=1
+PASS single publish -> exactly 1 telemetry SSE event | sse_telemetry=1
+PASS single publish -> exactly 1 device_state SSE event | sse_device_state=1
+PASS single publish -> exactly 1 rule_triggered SSE event | sse_rule_triggered=1
+PASS retained meta applied exactly once per publish | name1="wk-model-1" name2="wk-model-2"
+PASS retained meta not double-ingested (device_changed=2 updates, device was created via API before SSE) | sse_device_changed=2
+PASS retained telemetry ingested exactly once | records=1 sse=1
+PASS PUT topics grant +-pattern | http=200
+PASS live connection gets new read ACL immediately (suback granted) | suback=0x01 connected=true
+PASS PUT topics revoke | http=200
+PASS live connection loses read ACL immediately (suback denied, still connected) | suback=0x80 connected=true
+PASS PUT password change accepted | http=200
+PASS password change keeps existing connection | connected=true
+PASS old password rejected after change | err=not Authorized
+PASS POST device command set accepted | http=200 body={"ok":true,"result":{"device_id":"mqtt-wktmp220508","command":"set","params":{"power":"ON"},"ok":true,"message":"published","ts":1798220536834}} 
+PASS server command delivered to device subscription (cca80/<addr>/set) | received=[cca80/wktmp220508/set|{"command":"set","params":{"power":"ON"}}]
+PASS command with injected topic key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS command with empty key rejected 400 | http=400 body={"error":{"code":"invalid_params","message":"命令参数不合法: invalid params"}} 
+PASS PUT role=readonly accepted | http=200
+PASS live connection loses write ACL immediately (telemetry publish dropped) | connected=false
+PASS PUT restore role=device enabled | http=200
+PASS new password + restored device role connects | err=nil (unexpected success)
+PASS PUT enabled=false accepted | http=200
+PASS disabling account disconnects live connection | connected=false
+PASS disabled account connect rejected | err=not Authorized
+PASS PUT enabled=true accepted | http=200
+PASS DELETE mqtt user accepted | http=200
+PASS deleting account disconnects live connection | connected=false
+PASS deleted account connect rejected | err=not Authorized
+PASS final status clients is JSON array | {"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":[],"stats":{"clients":0,"subscriptions":0,"msgs_received":12,"msgs_sent":12,"msgs_dropped":0}} 
+PASS broker counted exactly 4 non-inline publishes this run (no double ingest) | msgs_received=12 base=8 delta=4 stats=map[clients:0 msgs_dropped:0 msgs_received:12 msgs_sent:12 subscriptions:0]
+CLEANUP rule rule-1f65541f -> http=200
+CLEANUP mqtt_user wkadm220508 -> http=200
+CLEANUP device mqtt-wktmp220508 -> http=200
+SUMMARY pass=53 fail=0
+META {"device_id":"mqtt-wktmp220508","fail":0,"pass":53,"rule_id":"rule-1f65541f","users":["wkadm220508"]}
+
+===== board post-test snapshot 2026-12-26T01:42:43.9578558+08:00 =====
+DB_POST {"audit_logs": 302, "devices": 116, "devices_ble": 116, "events": 0, "leftover_devices": 0, "leftover_events": 0, "leftover_mqtt_users": 0, "leftover_rule_logs": 0, "leftover_rules": 0, "leftover_telemetry": 0, "mqtt_users": 0, "rule_logs": 27, "rules": 1, "sessions": 19, "site_name": "firerouterIoT", "telemetry": 0, "users": 1}
+bash: -c: line 1: syntax error near unexpected token `('
+bash: -c: line 1: `ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 root@192.168.1.253 'sha256sum /opt/cca80-iot/cca80-iot; systemctl show cca80-iot.service -p MainPID -p ActiveState -p Description -p ExecMainStartTimestamp; cat /proc/sys/kernel/random/boot_id; uptime; stat -c '%s %y' /opt/cca80-iot/cca80-iot; ss -ltn | grep -E ':(1883|8090|80) ' ; sha256sum /etc/cca80-iot/config.json /etc/firerouter/sso.key /etc/systemd/system/cca80-iot.service; ls -l /tmp/iot.db.bak-* 2>/dev/null; ls /tmp/acc* 2>/dev/null || echo no-acc-leftover; systemctl is-active cca80-panel relayd cca80-iot''
+
+===== board post-test snapshot 2026-12-26T01:42:53.3632575+08:00 =====
+--- sha256 ---
+de8b2d707c33f3e092136bc8d1bceb5b499be2afef57df49a418b029848084bf  /opt/cca80-iot/cca80-iot
+13893792 2026-12-25 17:35:25.321735372 +0000
+--- service ---
+MainPID=30711
+ExecMainStartTimestamp=Fri 2026-12-25 17:35:32 UTC
+Description=firerouterIoT Gateway (cca80-iot)
+ActiveState=active
+--- boot ---
+ab63f5cd-818f-460e-be27-921544c4e4a3
+ 17:42:52 up 1 day, 48 min,  3 users,  load average: 0.27, 0.30, 0.27
+--- listeners ---
+LISTEN 0      4096       127.0.0.1:8090      0.0.0.0:*   
+LISTEN 0      4096               *:1883            *:*   
+LISTEN 0      4096               *:80              *:*   
+--- config/unit/sso ---
+75c7c3050b57dd08c3bddcf7058059d9cb04c6ff07700cc022f62bcb551c0dbd  /etc/cca80-iot/config.json
+01a121863a92100c776952830bea0b69fe13ad7607aca7f82db4cbb617f4584d  /etc/firerouter/sso.key
+39b83a0a0cb3f862f9050a8a2094d9e3dac1f7401afda715040099b2750dd573  /etc/systemd/system/cca80-iot.service
+--- tmp ---
+-rw------- 1 cca80-iot cca80-iot 176128 Dec 25 17:17 /tmp/iot.db.bak-20261225T171852Z
+/tmp/acc_upstream.pid
+--- units ---
+active
+active
+active
+--- settings via loopback+panel cookie skipped; db site_name checked in DB_POST ---

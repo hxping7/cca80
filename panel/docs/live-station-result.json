@@ -1,0 +1,206 @@
+{
+  "time": "2026-12-25T16:40:46.487Z",
+  "base": "http://192.168.1.253",
+  "total": 25,
+  "passed": 25,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "登录成功（未重置密码）",
+      "ok": true,
+      "detail": "admin"
+    },
+    {
+      "name": "上传 3 首真实 MP3",
+      "ok": true,
+      "detail": "status=200 uploaded=3"
+    },
+    {
+      "name": "ID3 标题解析正确",
+      "ok": true,
+      "detail": "实况 A / 实况 B / 实况 C"
+    },
+    {
+      "name": "创建播放列表（3 首）",
+      "ok": true,
+      "detail": "id=08ca893458658321ad315a37653836c7"
+    },
+    {
+      "name": "创建并自动开播电台",
+      "ok": true,
+      "detail": "id=2a578db40e7e544d7e027d0c5d95970c current=实况 A next=实况 B"
+    },
+    {
+      "name": "电台初始时间线正确",
+      "ok": true,
+      "detail": "pos=1/3"
+    },
+    {
+      "name": "公开流 HEAD：audio/mpeg + ICY 头",
+      "ok": true,
+      "detail": "ct=audio/mpeg icy-name=CC-A80 实况电台 icy-desc=实况 A - CC-A80 icy-br=128"
+    },
+    {
+      "name": "公开 .m3u 可用且含绝对流地址",
+      "ok": true,
+      "detail": "lines=3"
+    },
+    {
+      "name": "公开播放页可访问（含 <audio> 与 CSP）",
+      "ok": true,
+      "detail": "bytes=10014"
+    },
+    {
+      "name": "两路流连接成功（audio/mpeg）",
+      "ok": true,
+      "detail": "status=200/200"
+    },
+    {
+      "name": "共享状态听众数=2",
+      "ok": true,
+      "detail": "listeners=2 current=实况 A"
+    },
+    {
+      "name": "服务端自动推进到下一首（实况 B）",
+      "ok": true,
+      "detail": "current=实况 B pos=2 history=[\"实况 A\"] listeners=2"
+    },
+    {
+      "name": "切歌后多听众仍连接且当前曲目一致",
+      "ok": true,
+      "detail": "listeners=2 shared_current=实况 B"
+    },
+    {
+      "name": "历史记录正确（上一首=实况 A，新→旧）",
+      "ok": true,
+      "detail": "history=[\"实况 A\"] next=实况 C"
+    },
+    {
+      "name": "两路流均持续收到音频字节",
+      "ok": true,
+      "detail": "c1=51745B c2=51328B"
+    },
+    {
+      "name": "播完一轮自动循环回第一首（实况 A）",
+      "ok": true,
+      "detail": "current=实况 A history=[\"实况 C\",\"实况 B\",\"实况 A\"] listeners=2"
+    },
+    {
+      "name": "循环期间两路流不中断持续增长",
+      "ok": true,
+      "detail": "c1=148711B c2=148294B errors=null/null"
+    },
+    {
+      "name": "断开听众后计数归零",
+      "ok": true,
+      "detail": "listeners=0"
+    },
+    {
+      "name": "Chrome 音乐页显示自建电台卡片并可点击「站内播放」",
+      "ok": true,
+      "detail": "now=实况 B tags=● 运行中 顺序循环 听众 0 歌单：实况电台歌单 · 3 首 MP3"
+    },
+    {
+      "name": "浏览器 <audio> 实际进入播放状态（PlayerBar 显示自建电台/正在广播）",
+      "ok": true,
+      "detail": "bar=CC-A80 实况电台 | 自建电台 · 正在广播 | ⏸ streamReq=1"
+    },
+    {
+      "name": "浏览器自动播下一首（UI 当前曲目自动切换）",
+      "ok": true,
+      "detail": "seq=[\"实况 B\",\"实况 C\",\"实况 A\",\"实况 B\"] startHint=实况 B"
+    },
+    {
+      "name": "浏览器完成一轮循环（第 4 次切歌回到起始曲目）并持续播放",
+      "ok": true,
+      "detail": "seq=[\"实况 B\",\"实况 C\",\"实况 A\",\"实况 B\"] bar=CC-A80 实况电台 | 自建电台 · 正在广播 | ⏸"
+    },
+    {
+      "name": "保存真机播放截图 docs/ui-station-live.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "API 停止电台",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "停播后流入口返回 503",
+      "ok": true,
+      "detail": "status=503"
+    }
+  ],
+  "evidence": {
+    "uploaded": [
+      {
+        "name": "station-live-a.mp3",
+        "id": "6070743a5dbc3886",
+        "title": "实况 A"
+      },
+      {
+        "name": "station-live-b.mp3",
+        "id": "5e2b58fe92813467",
+        "title": "实况 B"
+      },
+      {
+        "name": "station-live-c.mp3",
+        "id": "0b7ac6ea8523d53b",
+        "title": "实况 C"
+      }
+    ],
+    "station_created": {
+      "id": "2a578db40e7e544d7e027d0c5d95970c",
+      "name": "CC-A80 实况电台",
+      "mode": "sequential",
+      "current": "实况 A",
+      "next": "实况 B",
+      "queue_length": 3,
+      "stream_url": "/radio/2a578db40e7e544d7e027d0c5d95970c/stream"
+    },
+    "raw_clients": {
+      "at_b": {
+        "current": "实况 B",
+        "position": 2,
+        "history": [
+          "实况 A"
+        ],
+        "listeners": 2,
+        "bytes": {
+          "c1": 51745,
+          "c2": 51328
+        }
+      },
+      "looped": {
+        "current": "实况 A",
+        "position": 1,
+        "history": [
+          "实况 C",
+          "实况 B",
+          "实况 A"
+        ],
+        "listeners": 2,
+        "bytes": {
+          "c1": 148711,
+          "c2": 148294
+        }
+      }
+    },
+    "browser": {
+      "stream_requests": 1,
+      "initial_title": "实况 B",
+      "observed_sequence": [
+        "实况 B",
+        "实况 C",
+        "实况 A",
+        "实况 B"
+      ],
+      "player_bar": {
+        "title": "CC-A80 实况电台",
+        "sub": "自建电台 · 正在广播",
+        "play_btn": "⏸"
+      },
+      "console_errors": []
+    }
+  }
+}

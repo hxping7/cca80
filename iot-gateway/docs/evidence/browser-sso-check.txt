@@ -1,0 +1,10 @@
+=== browser SSO check 2026-12-25T16:36:28.612Z origin=http://192.168.1.253 ===
+PASS  http://192.168.1.253:8090/ unreachable from LAN  |  Error: page.goto: net::ERR_CONNECTION_REFUSED at http://192.168.1.253:8090/#/login
+PASS  GET /iot/ -> panel /login?redirect=/iot/ (no IoT login page)  |  url=/login?redirect=%2Fiot%2F title="firerouter · 登录" iot_login_shown=false status=200 reqs=6
+screenshots: docs/evidence/screenshots/sso-panel-login.png
+PASS  GET /iot/#/login -> panel /login?redirect=/iot/ (no IoT login page)  |  url=/login?redirect=%2Fiot%2F title="firerouter · 登录" iot_login_shown=false status=200 reqs=6
+PASS  GET /iot/#/devices -> panel /login?redirect=/iot/ (no IoT login page)  |  url=/login?redirect=%2Fiot%2F title="firerouter · 登录" iot_login_shown=false status=200 reqs=6
+PASS  /iot/api/auth/me via :80 no session -> 401 JSON code=sso_required  |  {"status":401,"ct":"application/json; charset=utf-8","code":"sso_required","body":{"error":{"code":"sso_required","message":"请先登录 firerouter"}}}
+PASS  /iot/api/devices via :80 no session -> 401 JSON code=sso_required  |  {"status":401,"code":"sso_required"}
+PASS  panel login page renders its own password form  |  password_inputs=1 title="firerouter · 登录"
+=== SUMMARY pass=7 fail=0 ===

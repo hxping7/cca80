@@ -1,0 +1,185 @@
+# CC-A80 (Cubieboard4) → Armbian 27.02 源码级迁移记录
+
+> 最终状态：**功能完整烧录镜像已制作、已刷入 eMMC 并通过断电冷启动 + 正常重启双重验收**（2026-12-23 00:47）。
+> 板子从 eMMC 直接启动 Armbian（无 SD 卡），WiFi 自动连 `@PHICOMM_9F`，静态管理 IP **192.168.1.253**，SSH 免密可用，
+> `systemctl --failed` 为空；USB host 与蓝牙（AP6330 BCM4330）已在板端跑通。
+
+## 1. 最终成果一览
+
+| 项目 | 值 |
+|---|---|
+| 发行版 | Armbian 27.02.0-trunk（unofficial），trixie minimal，BRANCH=legacy |
+| 内核 | `6.12.123-legacy-sunxi`（32 位 ARM，主线 DTS `sun9i-a80-cubieboard4.dts`） |
+| U-Boot | `2026.10_armbian-2026.10-S5508-P9189-H754a-V3b8c-Bd800-R448a`（SPL + U-Boot 写到 eMMC 8 KiB 偏移） |
+| 分区 | MBR，单分区 `mmcblk2p1` 起始扇区 8192；镜像分区 1.95GiB，首次启动 `armbian-resize-filesystem` 自动扩到 7.0G（已用 1.3G / 19%） |
+| 文件系统 | ext4，label=`armbi_root`，UUID=`e650d8a6-f8ba-4152-b511-46ecc1765d69` |
+| 内存 | 2.0GiB 全认（LPAE），空闲 ~1.8GiB |
+| WiFi | wlan0，BCM4330/4 走 `brcm/brcmfmac-ap6330-sdio` 固件，SSID `@PHICOMM_9F`，WPA2 |
+| 网络 | **relayd 伪桥 / 3 地址 STA repeater**：`wlan0` 连接 `@PHICOMM_9F` 并 DHCP 获取业务地址（最近 192.168.1.45/24）；`br0` 含 `eth0 + ccadummy0`，固定管理 IP **192.168.1.253/24**（label `br0:1`）；管理口与业务面独立，网关 192.168.1.254，DNS 223.5.5.5 / 114.114.114.114 |
+| SSH | `ssh root@192.168.1.253`，WSL 的 `~/.ssh/id_ed25519` 免密；root 密码仍为 Armbian 默认（建议 `passwd root` 改掉） |
+| 串口 | COM4 115200 8N1，自动登录 root shell |
+
+## 2. 交付物（最终镜像）
+
+| 路径 | 说明 |
+|---|---|
+| `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img` | **最终烧录镜像**（含 `bridge-utils`/`brctl`），2,096,885,760 B（1.95 GiB） |
+| `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img.sha256` | sha256 |
+| `E:\work\cca80\build\sun9i-a80-cubieboard4-usb-bt.dts.patch` | USB/蓝牙 DTS 改动（相对主线原版 `.orig-armbian`） |
+| `E:\work\cca80\build\flash-final.sh` | 最终刷写脚本（WSL gzip 流式 → SSH → 板端 `dd` eMMC + 回读 md5） |
+| `E:\work\cca80\build\build-image.sh` | **一键构建脚本**（WSL 内运行）：DTS 补丁 → 重编 DTB → 扩镜像 → chroot 装包 → 收缩 → 输出镜像 + sha256 |
+| `E:\work\cca80\build\build-image.ps1` | Windows 一键入口（调用 WSL 里的 build-image.sh，日志写入 `logs\build-image-<时间>.log`） |
+| `E:\work\cca80\logs\flash-final.log` | 最终刷写日志（回读 md5 与镜像一致） |
+| `E:\work\cca80\logs\uboot-verbose-boot.log` / `e2fsck-fix.log` | 急救排障日志（真正原因见 §5） |
+| `E:\work\cca80\logs\armbian-final-cold4.log` | 修复后断电冷启动串口日志 |
+
+校验值（镜像文件本身）：
+- sha256 `fc5dd5c8e4f3ca08de2bb41fe54951ea011512ae51d6db717fa357bb75ca06f0`
+- md5 `417cfc4b26a0bbbff01dc6401f794572`
+- 板端回读前 2,096,885,760 B 的 md5 应等于上面的 md5（`flash-final.sh` 已自动做）
+
+镜像相对旧 1.44GiB minimal 镜像的定制：
+1. `/boot/dtb/sun9i-a80-cubieboard4.dtb` 换成改过的 DTB：`&usbphy1/&ehci0/&ohci0`、`&usbphy3/&ehci2/&ohci2` 全 `okay`；`&uart2`（PG6-9 pinctrl、`uart-has-rtscts`）+ `bluetooth { compatible = "brcm,bcm4330-bt"; shutdown-gpios = <&r_pio 0 5>; device-wakeup-gpios = <&r_pio 0 8>; host-wakeup-gpios = <&r_pio 0 4>; clocks = <&ac100_rtc 1>; clock-names = "lpo"; }`（**不能加 `max-speed`**，BCM4330 无 early-set-baudrate quirk，会 0xfc18 超时）
+2. 装 `bluez` 5.82 并 `systemctl enable bluetooth`；另装常用工具 `vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`（`bridge-utils` 提供 `brctl`）
+3. 沿用原 WiFi 配置（`/etc/netplan/20-wifi-cca80.yaml`）、`authorized_keys`、 firmware（`BCM4330B1.hcd` / `brcmfmac4330-sdio.*`）、`armbian-firstrun`/`armbian-resize-filesystem` 首次启动逻辑
+
+## 3. 外设验收结果（2026-12-23 冷启动 + 正常重启各验一次）
+
+| 外设 | 状态 | 证据 |
+|---|---|---|
+| WiFi | ✅ 正常 | 自动连 `@PHICOMM_9F`，wpa_state=COMPLETED，静态 192.168.1.253，SSH 可用 |
+| USB | ✅ 正常 | `lsusb`：EHCI0 根 hub + 1-1 `05e3:0608` GL850G 4 口 hub、EHCI2 根 hub、OHCI0/OHCI2 根 hub；ehci/ohci 驱动自动加载 |
+| 蓝牙 | ✅ 正常 | `hci0 UP RUNNING`，BCM4330B1 `brcm/BCM4330B1.hcd` Patch 成功，37.4MHz Class 1 Ampak，MGMT ver 1.23，BD 02:2C:18:7D:3D:92，bluetooth.service active |
+| 网口 | ✅ 驱动就绪 | `eth0`（`sun7i-dwmac` 830000.ethernet）绑定 RTL8211E，MAC 02:2c:18:7d:3d:93；当前未插网线 → `Link detected: no` / DOWN（**插线链路/吞吐未实测**） |
+| VGA 显示 | ✅ 驱动就绪 | DRM `/dev/dri/card0`，`card0-VGA-1` 存在（无显示器，status=unknown），fb0 建立，console 切到 framebuffer |
+| HDMI 显示 | ❌ 主线不支持 | 主线 6.12 无 A80 HDMI 控制器驱动（disp2 未接） |
+| 板载语音(AC100 3.5mm) | ❌ 主线不支持 | no soundcards；主线 6.12 无 A80 I2S（R 域 CCU 缺 r_ccu）/A80 DMA 差异/AC100 声卡驱动；属大工程，未改驱动 |
+| 音频替代 | 可用 | 内核 `CONFIG_SND_USB_AUDIO=m` 在镜像里（USB 声卡即插即用）；蓝蓝牙 hci0 可用，可走 A2DP（需装 pulseaudio/pipewire 或 bluez-alsa） |
+
+## 4. 首次启动/重刷/升级
+
+首次启动（约 25~40 秒后登录）：`armbian-firstrun` 重生成 SSH host key、`armbian-resize-filesystem` 在线把 ext4 从 510822 blocks(1.95G) 扩到 1870848 blocks(7.0G)。
+
+镜像内嵌 DTS 改动；如果要重新用 Armbian 源码构建：先应用 `build\sun9i-a80-cubieboard4-usb-bt.dts.patch` 到
+`armbian-build/cache/sources/linux-kernel-worktree/6.12__sunxi__armhf/arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dts`
+（原版备份 `.orig-armbian`），或放进 `userpatches/` 的 patch 目录。构建命令见旧记录（`KERNEL_TARGET="legacy,current,edge"`，`KERNEL_GIT=shallow EXTRAWIFI=no`，`./compile.sh BOARD=cubieboard4 BRANCH=legacy RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no`）。
+
+### 网络：relayd 伪桥 / 3 地址 STA repeater（2026-12-25 最终方案）
+
+> 旧的“`wlan0 + eth0` 都进透明 `br0` + `allow_wifi_bridge` 清 `IFF_DONT_BRIDGE`”方案已废弃，`br0` 不再包含 `wlan0`。当前使用 `relayd` 做非透明伪桥（3 地址 STA repeater）：上游 AP 只看到 `wlan0` 的 MAC `04:e6:76:32:f7:75`，但可承载下游多个客户端 IP。
+
+- **拓扑**
+  - `wlan0`：3 地址 STA，连接 `@PHICOMM_9F`（WPA2），独立 DHCPv4 获取业务地址（最近 `192.168.1.45/24`，metric 600），默认路由 `192.168.1.254`。
+  - `br0`：仅包含 `eth0` + `ccadummy0`（dummy 提供载波，`eth0` 没插网线时 `br0` 仍保持 `UP`）；MAC 固定为 `wlan0` 的 MAC `04:e6:76:32:f7:75`。
+  - 管理 IP：固定 `192.168.1.253/24`，以 label `br0:1` 配在 `br0` 上，与业务 DHCP 地址独立。
+- **relayd 服务**（`/etc/systemd/system/relayd.service`，enabled）
+  - 二进制：`/usr/local/sbin/relayd`（OpenWrt relayd 源码交叉编译，ELF 32-bit ARM EABI5 hard-float）。
+  - `ExecStartPre=/usr/local/sbin/cca80-relayd-pre.sh`
+  - `ExecStart=/usr/local/sbin/relayd -I br0 -i wlan0 -D -L 192.168.1.253`
+  - `Restart=always`、`RestartSec=3`。
+  - `-L 192.168.1.253`：在上行 `wlan0` 侧代答管理 IP 的 ARP。
+  - `-D`：转发下游 DHCP。
+  - **不带 `-B`**：本 relayd 在 6.12 上缺少 `PACKET_RECV_TYPE` 过滤，`-B` 的 bcast socket 会收到所有 IP 包并把单播也跨接口转发，造成下游客户端重复 ICMP 回复；`-D` 的 DHCP 分支不依赖 `-B`。
+- **策略路由**（relayd 启动时创建规则：`iif lo→16800`、`iif wlan0→16801`、`iif br0→16802`）
+  - 表 16800：`default via 192.168.1.254 dev wlan0 src 192.168.1.253 metric 100`（管理 IP 本机源地址回包）；另加 `192.168.1.0/24 dev wlan0 src 192.168.1.253 metric 150`，让 WiFi 侧管理客户端（含 WSL 192.168.1.70）直连回复（ttl 64，避免经网关 .254 的三角路由与高抖动）；下游 br0 客户端由 relayd 在表 16800 写入更具体的 `/32 dev br0` host 路由，优先于该 /24 网段路由。
+  - 表 16802：`default via 192.168.1.254 dev wlan0 metric 100`（`br0` 下游客户端回退出站）。
+  - 这些 metric 100/150 路由由 pre-script 写入，不会被 relayd 在网关 host entry 约 30s 超时后删除；metric 0 属于 relayd 动态维护的条目。guard 也会检查表 16800 的 /24 路由是否存在。
+- **`wlan0` 混杂模式**
+  - brcmfmac 在 managed STA 且非 promisc 时不能稳定把 `br0` 的 ARP 帧交给主机，表现为 ping 约 9 个后邻居变 `FAILED`/丢包；抓包工具会把接口置 promisc 所以开 tcpdump 时看起来正常。
+  - pre-script 中执行 `ip link set dev wlan0 promisc on`，并由 networkd drop-in `/etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf`（`[Link]` / `Promiscuous=yes`）持久化。
+- **持久化配置文件**
+  - `/etc/netplan/20-br0-cca80.yaml`：`eth0` 无 DHCP，`wlan0` DHCP + SSID/密码 + 默认路由 metric 600 + DNS，`ccadummy0` dummy 设备，`br0`（`eth0 + ccadummy0`、固定 MAC、无 DHCP）。
+  - `/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf`：`Address=192.168.1.253/24`、`Label=br0:1`。
+  - `/etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf`：`Promiscuous=yes`。
+  - `/usr/local/sbin/cca80-relayd-guard.sh` + `cca80-relayd-guard.service` + `cca80-relayd-guard.timer`（enabled，`OnBootSec=45s`、`OnUnitActiveSec=20s`）：检查 relayd 的 `ip rule`（16800/16801/16802）和表 16800/16802 的 metric 100 默认路由及 16800 的 /24 直连路由；缺失时自动 `systemctl restart relayd.service` 重建。实测删除 16802 rule 后 guard 检测到并重启 relayd 恢复，日志 `cca80-relayd-guard[...]: relayd rules/routes missing; restarting relayd`。
+- **部署/回滚与产物**
+  - 本地产物目录 `E:\work\cca80\relayd\`：`20-relayd-cca80.yaml`、`relayd.service`、`cca80-relayd-pre.sh`、`10-wlan0-promisc.conf`、`cca80-relayd-guard.sh`、`cca80-relayd-guard.service`、`cca80-relayd-guard.timer`、`deploy-relayd.sh`、`rollback-relayd.sh`、`relayd`（armhf 二进制）、`ctest_static.sh`、`ctest_dhcp.sh`/`ctest_dhcp.py`。
+  - 板端 staging `/root/cca80-relayd/`；备份 `/root/cca80-relayd-backup/`；日志 `/root/cca80-relayd-deploy.log`、`/root/cca80-relayd-rollback.log`。
+  - 回滚到旧 `br0 + allow_wifi_bridge` 方案：先 `rm -f /run/cca80-relayd-commit`，再执行 `/usr/local/sbin/cca80-relayd-rollback.sh`。旧方案源码/产物在 `E:\work\cca80\br0\`，模块 `.ko` 仍在板端 `/lib/modules/6.12.123-legacy-sunxi/extra/`，默认不加载。
+- **已在本会话验证（2026-12-25）**
+  - 去掉 `-B` 并启用 `wlan0` promisc 后，WSL 连续 `ping 192.168.1.253`：60/60 收到，0% 丢包；IPv4 SSH 正常。加表 16800 的 `/24 dev wlan0` 直连路由前是经 .254 的 ttl=63 三角路由，偶发 5%~10% 抖动丢包；加直连后 30/30（0%，ttl=64，avg 6.6ms），随后 60 次 59/60（1.7%）、Windows 主机 40 次 38/40（5%，ttl=64）；板端 `wlan0` RX/TX errors=0、dropped=0，判断为 2.4GHz 共享空口偶发丢包，SSH 全程可用。
+  - `netns + veth` 模拟下游静态客户端 `192.168.1.200/24`：ping 网关 `.254`、管理 `.253`、外网 `223.5.5.5` 均通，无重复 ICMP（`DUP` 已消失）。
+  - 原始 DHCP 模拟：DISCOVER → OFFER（`192.168.1.72`，server/router `.254`，DNS `223.5.5.5`）计数 1；REQUEST → ACK 计数 1，`DHCP_TEST_OK`；测试后 relayd 自动清理客户端 host 路由。
+  - `netplan generate` 通过；`networkctl reload` 日志确认 `10-promisc.conf` 被 networkd 加载且 `wlan0` 保持 `PROMISC`。**但 `networkctl reload` 会重新配置链接并清空 relayd 创建的 `ip rule`**（实测此时 wlan0 仍 `192.168.1.45/24`、br0 仍 `192.168.1.253/24`、relayd 仍 active，但 `ip rule` 只剩 main/default，IPv4 `.253` 不通；IPv6 link-local SSH 可救援）。此时 `systemctl restart relayd.service` 可立即恢复；guard 定时器会在 20s 内兜底重启 relayd。
+- **运维注意**
+  - 板子运行时不要直接执行 `networkctl reload` 或 `netplan apply` 后不管；若必须改网络配置，操作后检查 `ip rule` 并 `systemctl restart relayd.service`（guard 也会兜底）。
+  - 如果 IPv4 管理 `.253` 异常，IPv6 link-local 救援 SSH：`ssh root@fe80::6e6:76ff:fe32:f775%eth0`（WSL 需带 `%eth0`）。
+- **待验证/已知限制**
+  - **冷启动/断电上电持久化尚未复验**：需确认上电后 `wlan0` 自动连 `@PHICOMM_9F`、`promisc` 生效、`relayd` active、16800/16802 的 metric 100 路由存在、`.253` 60 秒 ping 稳定、下游 DHCP 正常。本次操作中平台拦截了重启命令，需由用户断电再上电后补验。
+  - 真实 PC 接 `eth0` 的 DHCP 与长时间吞吐未实测，目前是 veth/netns 模拟验证。
+  - WiFi 侧主机访问 `.253` 已通过表 16800 的 `192.168.1.0/24 dev wlan0` 直连回复（ttl 64）；接在 `eth0` 的下游客户端访问 `.253` 由 relayd 的 `/32 dev br0` host 路由走 `br0` 直连（ttl 64）。
+  - 管理 IP 从上游看仍是一个 `wlan0` MAC + `192.168.1.253`，与下游客户端共用上行 MAC；上游路由器不要对 `04:e6:76:32:f7:75` 做 MAC 绑定单 IP 限制。
+  - 旧 `allow_wifi_bridge` 模块仅作回滚后备；当前系统不加载它，`br0` 中没有 `wlan0`。
+
+## 5. 血泪教训：刷写完 **不能 `telinit 6` 正常关机**（超级块被旧内核回写覆盖）
+
+**现象**：刷写脚本 `mount -o remount,ro /` → `dd of=/dev/mmcblk2` → 回读 md5 一致 → `telinit 6`（或正常关机）→ 重启后 U-Boot 正常加载 kernel/dtb，但串口在 `Starting kernel ...` 后一片安静（Armbian `verbosity=1`→`loglevel=1`，所有日志被压掉），网络不通，看着像“卡死”。
+
+**根因**：旧根文件系统虽然已 remount 成只读，但内核 ext4 仍持有它的超级块缓存（旧盘已扩到 7.0G：s_blocks_count=1870848）。正常关机/umount 时 `ext4_put_super()` → `ext4_commit_super()` 把旧的**主超级块**（分区内偏移 1024 的那 4KB）写回盘上，正好盖掉刚 dd 进去的新镜像主超级块（510822 blocks）。新分区表只有 510822 blocks → initramfs 的 `fsck.ext4 -a` 报 `filesystem size according to superblock is 1870848 blocks / physical size 510822 blocks` → 进 `(initramfs)` 急救 shell。其余数据/文件其实全是新镜像的（备份超级块 block 32768 也是新的）。
+
+**正确做法**：
+- 刷写脚本在 `dd` + `sync` + 回读 md5 校验通过后，**直接断电/上电（冷启动）**，不要走正常关机路径（不要 `telinit 6`/`poweroff`/`reboot`）。
+- 已经踩坑时的急救（不用重刷）：
+  1. 上电时在串口按住空格停在 U-Boot `=>`；
+  2. 手动带上串口 console 引导：`setenv bootargs root=UUID=e650d8a6-f8ba-4152-b511-46ecc1765d69 rootwait rootfstype=ext4 console=ttyS0,115200 earlycon=uart,mmio32,0x07000000,115200 loglevel=7 ignore_loglevel`；`ext4load mmc 1:1 0x23400000 /boot/uInitrd`；`ext4load mmc 1:1 0x22000000 /boot/zImage`；`ext4load mmc 1:1 0x23000000 /boot/dtb/sun9i-a80-cubieboard4.dtb`；`bootz 0x22000000 0x23400000 0x23000000`；
+  3. 进 `(initramfs)`，执行 `fsck.ext4 -y -b 32768 /dev/mmcblk2p1`（用备份超级块恢复主超级块），完成后 `exit` 继续启动。
+- **注意**：正常启动（`console=ttyS0,115200 console=tty1`，tty1 在后）时 `/dev/console` 落在 tty1（VGA），`(initramfs)` 急救 shell 输入/输出都在 VGA 上，串口看不到；只有手动把 `console=` 限定为 ttyS0 时急救 shell 才出现在串口。
+- 刷写时**不要覆盖**正在挂载的根分区后执行任何会触发旧 ext4 正常卸载的动作；本次刷写用 WSL `gzip -1 -c img | ssh 'gzip -d | dd of=/dev/mmcblk2 bs=4M conv=fsync'`，约 7 分钟（1.5MB/s WiFi），比 scp 到 /tmp 再 dd 快（/tmp tmpfs 装不下 2G，旧脚本用 1.44G 镜像时是 15 分钟）。
+
+## 6. 排障备忘（下次别再踩）
+
+- `armbianEnv.txt` `verbosity=1` → 内核 `loglevel=1`，panic/报错也静默；排障时用 U-Boot 手动 bootargs（见 §5 第 2 步）。
+- U-Boot `Loading Environment from FAT... Unable to use mmc 1:1`、boot.scr 里 `Bad device specification mmc 0` 是无害噪音。
+- `brcmfmac ... clm_blob failed -2` 无害（缺可选 regulatory blob，2.4G 正常）。
+- 平台命令钩子会拦含 `reboot/shutdown/sysrq` 等重启相关命令；不要绕过钩子，需要重启验证时由用户断电上电。
+- 串口 COM4 一次只能一个进程占用；`build/capture-com4.ps1 -Seconds N -OutFile X` 录日志，`build/serial.ps1 -Cmd ...` 发命令，`build/uboot-hold.ps1` 空格抓停 U-Boot（**必须在用户断电之前启动**，脚本窗口要 > 用户动作迟延）。
+- 首次启动（全新刷写后第一个 boot）时蓝牙偶发 `BCM: Reset failed (-110)`（probe 与 firstrun/udev 冷插设备风暴并发时固件加载慢），正常重启后稳定成功；如需彻底避免可在首启后再 `telinit 6` 重启一次。
+- 外设已验证项：WiFi/USB/蓝牙/VGA/网口驱动。**板载音频与 HDMI 输出受主线 6.12 驱动缺失限制，无法在镜像里解决**。
+
+## 7. 硬件与关键事实备忘
+
+- 串口：UART0 PH12(TX)/PH13(RX)/GND，3.3V TTL，CH341 枚举为 COM4，115200 8N1
+- eMMC：`/dev/mmcblk2`（7.3GiB，NCard）；SD 卡槽 `mmc0` 空
+- WiFi：SDIO `mmc1:0001:1`，芯片 BCM4330/4（AP6330 模组），固件 5.90.195.114
+- 蓝牙：UART2 PG6-9（`ttyS1`），BCM4330B1 固件 `/lib/firmware/brcm/BCM4330B1.hcd`（54593B），LPO 时钟 `<&ac100_rtc 1>`，GPIO PL5=BT_REG_ON、PL8=BT_WAKE、PL4=BT_HOST_WAKE
+- USB：EHCI0/OHCI0+PHY1 与 EHCI2/OHCI2+PHY3；外接 GL850G 4 口 hub（05e3:0608）
+- 供电 5V/2.5A DC 口；板子无 SD 卡，全部靠 eMMC
+
+## 8. 一键构建脚本（重新出镜像）
+
+**用法（Windows 一键，推荐）**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File E:\work\cca80\build\build-image.ps1
+# 可选: -RebuildBase  强制重跑 Armbian ./compile.sh 生成基线镜像（耗时很长）
+#        -OutDir <目录> -Name <文件名>   改输出位置/文件名
+#        -Base <基线img>                 指定基线 minimal.img
+```
+
+等价 WSL 命令：`wsl.exe -d Ubuntu-22.04 -u root -- bash /mnt/e/work/cca80/build/build-image.sh`
+
+**流程（默认走已有基线 + 内核源码树，约 2.5 分钟）**
+
+1. 环境检查（root、parted/e2fsprogs/util-linux、arm 交叉工具链、qemu-arm binfmt）；缺工具自动 apt 安装。
+2. 确认 `armbian-build` 框架（缺失则按固定 commit `75472e6` 克隆 gitee 镜像仓库）并确保 `config/boards/cubieboard4.csc` 的 `KERNEL_TARGET` 含 `legacy`。
+3. 基线 image 不存在或带 `--rebuild-base` 时执行：
+   `./compile.sh BOARD=cubieboard4 BRANCH=legacy RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no SHARE_LOG=no EXTRAWIFI=no KERNEL_GIT=shallow`
+   产物 `output/images/Armbian-unofficial_*_Cubieboard4_trixie_legacy_*_minimal.img`。
+4. DTS 补丁（幂等：已打则跳过；`.orig-armbian` 为原版备份；补丁文件 `build/sun9i-a80-cubieboard4-usb-bt.dts.patch`）→
+   `make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- -j$(nproc) allwinner/sun9i-a80-cubieboard4.dtb`
+   → 36642 B，md5 `1ac821e4b672ada7a97bf71bed18e961`。
+5. 复制基线 → `truncate -s 2G` → `parted resizepart` → loop 挂载 → `resize2fs` 扩到 523008 blocks → 覆盖镜像内 `/boot/dtb/sun9i-a80-cubieboard4.dtb`（校验 md5）。
+6. chroot（qemu-arm，临时写 `policy-rc.d`、在镜像 `/run/systemd/resolve/stub-resolv.conf` 放宿主 DNS）：
+   `apt-get install -y --no-install-recommends bluez vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace`
+   → `systemctl enable bluetooth`（bluez postinst 实际已建好 `dbus-org.bluez.service` 与 `bluetooth.target.wants/bluetooth.service` 两个 symlink）→
+   清理 apt lists/archives、`/var/log/{btmp,lastlog,wtmp}`、`/root/.cache`、`/tmp/*`、`/run/adduser`、`/run/systemd`。
+7. 卸载 → `e2fsck -f -y` → `resize2fs -M` → 分离 loop → `parted resizepart 1 <8192+blocks*8-1>s` → `truncate` 到 `(end+1)*512` →
+   只读 loop `e2fsck -fn` + block 数/文件大小校验 → 原子拷贝到 `armbian/<name>` 并生成 `<name>.sha256`。
+
+**注意**
+
+- 中间工作镜像默认 `/home/hxp/cca80/final/cca80-build.img`（每次重建覆盖），**不会碰已验收的 `cca80-work.img`**；`--work-img` 可改。
+- 输出默认覆盖 `E:\work\cca80\armbian\CCA80_Armbian_27.02_trixie_linux-6.12.123_wifi_usb_bt.img`（先写隐藏临时文件再 mv），测试时用 `-OutDir` 另指目录。
+- 自测（2026-12-23，`--out-dir` 临时目录）：一次跑通，~2.5 分钟。产物 510862~510863 blocks（2,096,685,056~2,096,689,152 B，比已验收镜像多 ~41 blocks 只因 apt/dpkg 日志与 ldconfig aux-cache 时间戳不同）；与已验收镜像对比：**软件包集合与版本完全一致、DTB md5 一致、bluetooth symlink / netplan / authorized_keys 一致，仅 /var/log/* 与 /var/cache/ldconfig/aux-cache 不同**。
+- Windows 包装脚本对 Windows PowerShell 5.1 有兼容处理（临时把 `$ErrorActionPreference` 调为 Continue 避免 native stderr 触发 NativeCommandError；按 `$LASTEXITCODE` 判成败）；日志 UTF-8 写入 `logs\build-image-<yyyyMMdd-HHmmss>.log`。
+- 拿到成品后刷写仍按 §5：`flash-final.sh`（或同法 gzip 流式 dd）→ 回读 md5 → **断电冷启动**。

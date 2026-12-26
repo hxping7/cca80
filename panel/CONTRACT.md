@@ -1,0 +1,289 @@
+# firerouter · Armbian 设备管理控制台 — 开发契约 v1.0
+
+> 用户可见品牌：`firerouter`，副标题：`Armbian 设备管理控制台`；技术项目、服务名、二进制、路径、API 与硬件型号仍保留 `cca80-panel` / `CC-A80` 命名。
+
+> 本文件是总工与开发/测试共享的唯一契约。前后端、根 helper、测试均以此为准；如需偏离，先改契约并由总工裁决。
+
+## 1. 目标与硬约束
+
+- 目标板：CC-A80（全志 A80，armv7l / armhf），Armbian 27.02 trixie minimal，内核 `6.12.123-legacy-sunxi`，2GB RAM / 7GB eMMC。
+- 管理地址：当前为 `192.168.1.253/24`（`br0:1` 标签，br0 含 eth0+ccadummy0），`wlan0` 作为 STA 连接 `@PHICOMM_9F` 并由 relayd 做 3 地址伪桥；SSH 当前 `.253:22`。**管理 IP 已支持面板配置（`PUT /api/network/mgmt-ip` / helper `mgmt-set`）**：权威配置为 `/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf`，relayd 通过 `/etc/default/cca80-relayd`（`MGMT_IP`/`MGMT_CIDR`）动态读取当前管理 IP；部署/验收最终恢复 `192.168.1.253/24`。
+- **绝不能**破坏 relayd、SSH 与当前管理地址；网络配置（WiFi/额外 IP/管理 IP）必须校验 + 两阶段确认 + 自动回滚（wifi/extra 120s，mgmt 180s，systemd timer 独立触发且 `AccuracySec=1s`）。管理 IP 变更会移除旧地址并断开当前连接，必须在倒计时内从新地址登录确认，否则自动回滚原管理 IP；不得在无回滚定时器保护下修改管理 IP。
+- 产物：Go 单二进制（`linux/arm/v7`，`CGO_ENABLED=0`，纯标准库，无 CGO、无 SQLite 依赖）+ Vue3 PWA 前端嵌入二进制 + 受限 root helper；常驻 RSS 目标 < 30MB。
+- 部署访问地址：当前管理面板 `http://192.168.1.253/`、IoT 控制台统一入口 `http://192.168.1.253/iot/`（**单登录**：未登录时由面板 302 到 `/login?redirect=<原路径>`，面板登录一次后进入嵌入式 firerouterIoT SPA 设备页；`/iot/*` 由面板 80 端口反代到本机回环 `http://127.0.0.1:8090`，原样保留 `/iot` 前缀；面板 `/iot` 代理在转发前校验面板会话并注入 SSO HMAC 头，详见 3.10）；面板 web 侧栏（`firerouterIoT` 分组：设备/规则/日志/设置/系统）与磁贴桌面均提供入口。`8090` 仅本机回环上游、不对外，旧 8090 独立前端与 80 端口旧 IoT 独立页面已取消；8080 不监听、不保留旧入口跳转。默认面板账号 `admin` / `cca80-admin`（部署脚本可通过 `CCA80_ADMIN_PASSWORD` 覆盖，首次登录后可在界面修改）。管理 IP 修改后访问地址对应当前管理 IP；部署/验收脚本支持 `CCA80_HOST`（或 `deploy.ps1 -TargetHost`）覆盖默认 `.253`。
+- 项目根目录：`E:\work\cca80\panel`（WSL 内 `/mnt/e/work/cca80/panel`）。
+- 不得主动 reboot/poweroff 开发板；不得修改 `cca80-iot` 服务/数据库/SSO 密钥、WiFi/SSO 配置；真实管理 IP 切换仅在已核实 systemd timer 自动回滚可用且能恢复最终基线 `.253/24` 时进行；真实 WiFi 切换仍不在管理链路执行（用校验/模拟/回滚测试替代并记录）。
+
+## 2. 目录与产权
+
+```
+panel/
+├── CONTRACT.md                 总工
+├── go.mod / go.sum             backend-dev
+├── cmd/cca80-panel/            backend-dev
+├── cmd/cca80-panel-helper/     backend-dev
+├── internal/{store,auth,app,sysinfo,netcfg,bluetooth,nathub,proxy,site,music,helper,helperclient,proc}/  backend-dev
+├── web/                        frontend-dev（web/embed.go 除外，总工）
+│   ├── embed.go                //go:embed all:dist ; package web ; var Dist embed.FS
+│   ├── package.json / vite.config.js / index.html / src/** / public/**
+│   └── dist/**                 构建产物（总工最终重建）
+├── tests/intg-api.test.cjs     test-dev（黑盒集成/契约测试，node:test）
+├── deploy/**                   总工
+├── scripts/**                  总工（build/deploy；backend/frontend 可在自己目录内加辅助脚本）
+├── docs/**                     总工
+└── README.md                   总工
+```
+
+- backend-dev 不改 `web/**`、`tests/**`、`deploy/**`、`CONTRACT.md`。
+- frontend-dev 不改 `internal/**`、`cmd/**`、`go.mod`、`tests/**`、`CONTRACT.md`、`web/embed.go`。
+- test-dev 只写 `tests/**`，不改业务代码/构建产物。
+
+## 3. 后端通用约定
+
+- 仅 80 单入口：`CCA80_ADDR` 默认 `0.0.0.0:80`，面板进程只启动 80 一个 HTTP 监听；**不监听 8080、不提供旧入口跳转/兼容逻辑，也不存在 `CCA80_REDIRECT_ADDR` 配置**。systemd 单元以 `User=cca80` 运行并仅授予 `AmbientCapabilities=CAP_NET_BIND_SERVICE` 绑定 80；**不得设置 `CapabilityBoundingSet`**，避免影响经 sudo 调用的受限 helper。
+- `/iot` 反向代理 + 面板 SSO 门禁：面板在 SPA 兜底 `GET /` 之前挂载 `/iot` 与 `/iot/`（含 GET/POST/PUT/DELETE/PATCH/OPTIONS），原样保留前缀与查询串（不 StripPrefix）转发到本机回环 `http://127.0.0.1:8090`；**必须先校验面板会话**（`cca80_session` Cookie 或面板 `Authorization: Bearer`），未登录 API 返回 401 `sso_required`，未登录页面导航 302 到 `/login?redirect=<QueryEscape(RequestURI)>`；已登录剥除客户端伪造的 `X-FireRouter-*`、`Authorization` 与 Cookie 中 `cca80iot_session`，注入 `X-FireRouter-User` 与 `X-FireRouter-Auth=lowercase_hex(HMAC-SHA256(key, username))`；密钥不可用时 fail-closed 503 `sso_unavailable`。不落入面板 SPA；上游不可达返回 502 `iot_unavailable`。保留 `X-CSRF`、其余 Cookie、`X-Forwarded-*` 等与 `Set-Cookie`/`Location` 响应头；SSE `/iot/api/events/stream` 不缓冲并逐事件 flush（面板 `http.Server.WriteTimeout=0`）；请求体 ≥1MiB 不被面板中间件拦截（IoT 自身上限由其决定）。`cca80-iot` HTTP 8090 仅绑定 `127.0.0.1`，不对外；8090 根路径不再提供独立 UI。完整契约见 3.10。
+- 绝对地址生成：`/radio/:id/stream.m3u` 使用请求 `Host` 与 `X-Forwarded-Proto` 生成 `http(s)://<host>/radio/:id/stream`；Host 缺失/非法回退 `http://127.0.0.1`。电台状态/播放页/前端同源调用使用相对路径或 `location.origin`；不得写死端口。
+- 数据目录：`CCA80_DATA_DIR`，默认 `/var/lib/cca80-panel`；目录结构：
+  - `data.json`（0600 原子写入：临时文件 + rename）保存下述状态；文件不存在时初始化默认值。
+  - `site/files/`（静态文件）、`music/`（本地面乐曲库）、`proxy/configs/`（生成的配置）、`proxy/runtime/`（待应用配置）、`backups/`。
+- 环境变量：
+  - `CCA80_ADMIN_PASSWORD`：首次初始化密码，默认 `cca80-admin`。
+  - `CCA80_HELPER_BIN`：helper 可执行路径，默认 `/usr/local/libexec/cca80-panel-helper`。
+  - `CCA80_HELPER_PREFIX`：可选，覆盖调用前缀（如 fake helper 脚本）；未设置且 euid!=0 时用 `sudo -n <helper>`；Windows/本地无 helper 时返回明确错误（`helper_unavailable`）。
+  - `CCA80_USB_DIRS`：额外 USB 扫描根目录（逗号分隔，测试用）。
+  - `CCA80_IOT_SSO_KEY_FILE`：可选，覆盖 `/iot` SSO HMAC 密钥路径；默认 `/etc/firerouter/sso.key`（64 位 hex，`root:firerouter-sso 0640`；显式 `Config.IoTSSOKeyFile` 优先于环境变量，环境变量优先于默认；单测用环境变量覆盖）。
+  - `CCA80_VERSION`：构建时 ldflags 注入，默认 `dev`。
+- API JSON：请求/响应 `Content-Type: application/json; charset=utf-8`；错误统一：
+  `{"error":{"code":"snake_case","message":"中文可读信息"}}`，HTTP 状态 400/401/403/404/409/413/429/500/502/503/504。
+- 认证：除 `GET /healthz`、`GET /site/**`、`GET /site-files/{name}`、`GET /assets/**`、`GET /`（SPA 资源）外，`/api/**` 全部需要认证（`/api/auth/login` 除外）。`/iot` 与 `/iot/**` 不走 `/api/**` 中间件，而由 `/iot` 代理自身执行面板会话门禁 + SSO HMAC 注入（未登录绝不转发上游；见 3.10）。
+  - 登录成功返回 `{token, expires_at, user:{username}}`，并设置 Cookie `cca80_session=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200`；中间件接受该 Cookie 或 `Authorization: Bearer <token>`。
+  - 会话内存存储，12h 过期；重启需重新登录。密码使用随机盐 + 迭代 SHA-256（≥100000 次）存储；登录按 IP 限速（1 分钟最多 8 次失败，超限 429）。
+- 请求体上限 8MB（上传文件接口 10MB）；该限制仅适用于面板自身 JSON/上传 API，`/iot/**` 反向代理不设面板层请求体限制（≥1MiB 请求体原样转发，由 IoT 网关自行限制）。
+- 时间统一 RFC3339 UTC 字符串；ID 为随机 hex（≥12 字符）。
+
+### 3.1 鉴权 API
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| POST | `/api/auth/login` | `{username,password}` | `{token,expires_at,user:{username}}`；失败 401 `invalid_credentials` |
+| POST | `/api/auth/logout` | - | `{ok:true}` |
+| GET | `/api/auth/me` | - | `{username}` |
+| POST | `/api/auth/password` | `{old_password,new_password}`（新密码 ≥6 位） | `{ok:true}`；旧密码错 403 `invalid_password` |
+
+### 3.2 系统状态
+
+`GET /api/system/status` →：
+```json
+{
+  "hostname":"cubieboard4","os":"Armbian-unofficial 27.02.0-trunk trixie","kernel":"6.12.123-legacy-sunxi","arch":"armv7l",
+  "uptime_seconds":1234,"load":[0.1,0.2,0.3],"cpu_temp_c":42.5,
+  "memory":{"total":2055636,"used":200000,"available":1800000,"percent":10.2},
+  "swap":{"total":2055000,"used":0,"percent":0},
+  "disk":{"path":"/","total":7340000,"used":1300000,"available":5700000,"percent":19.1},
+  "time":"2026-12-25T00:00:00Z",
+  "panel":{"version":"1.0.0","started_at":"...","pid":123},
+  "services":{"panel":"active","relayd":"active","networkd":"active","bluetooth":"active","proxy":"inactive"}
+}
+```
+- 读 `/proc/*`、`/sys/class/thermal/thermal_zone0/temp`（无则省略或 null）、`statfs("/")`；service 状态用 `systemctl is-active`（超时 2s，缺失返回 `unknown`）。
+
+### 3.3 网络 / WiFi
+
+网络状态文件由 helper 写入 `/run/cca80-panel-net.json`（panel 读取）：
+`{"id":"...","action":"wifi|extra|mgmt","target":"...","expires_at":"RFC3339","backup":"..."}`；无文件 → `pending:null`（`target` 为可选兼容字段，旧 pending 文件可无该字段）。
+
+- `GET /api/network/overview` →：
+```json
+{
+ "interfaces":[{"name":"br0","mac":"...","state":"UP","flags":["UP","LOWER_UP"],"mtu":1500,"addresses":[{"family":"inet","address":"192.168.1.253","prefix":24,"cidr":"192.168.1.253/24","label":"br0:1"}],"rx_bytes":0,"tx_bytes":0}],
+ "routes":[{"dst":"default","gateway":"192.168.1.254","dev":"wlan0","metric":600}],
+ "dns":["223.5.5.5","114.114.114.114"],
+ "management_ip":"192.168.1.253",
+ "management_cidr":"192.168.1.253/24",
+ "relayd":{"active":true,"rules_ok":true,"route_ok":true},
+ "extra_addresses":[],
+ "pending":{"id":"...","action":"wifi","target":"SSID","expires_at":"..."}|null
+}
+```
+  数据来自 `ip -j addr`、`ip -j route`、`ip rule show`、`resolvectl status` 或 `/etc/resolv.conf`；`management_ip`/`management_cidr` 从权威配置 `10-mgmt-label.conf` 的 `Address=` 读取（回退 `/etc/default/cca80-relayd` 的 `MGMT_CIDR=` 或 `br0:1` 标签），`extra_addresses` 排除当前管理 IP，始终为数组（空为 `[]`）；Windows 桩返回 `management_ip=""`、`management_cidr=""`、`extra_addresses=[]`。
+- `GET /api/network/wifi/status` → `{interface:"wlan0",connected:true,ssid,bssid,freq_mhz,signal_dbm,ip,gateway,dns,error?}`
+- `GET /api/network/wifi/scan` → `{networks:[{ssid,bssid,signal,channel,freq_mhz,security,connected}]}`（调用 helper `wifi-scan`；去掉隐藏 SSID；按 signal 降序去重）
+- `POST /api/network/wifi/connect` `{ssid,password?,hidden?}` → 校验非空 SSID（≤32 字节）、密码 0 或 8–63；helper 两阶段应用（120s）→ `{ok:true,pending_id,expires_at,target,message}`；校验失败 400；已有 pending 时 helper 返回 `pending_exists`。
+- `PUT /api/network/mgmt-ip` `{cidr:"192.168.10.253/24"}`（兼容裸 IPv4→补 `/24`）→ `ValidateMgmtCIDR` 校验并规范化 → helper `mgmt-set --cidr <CIDR>`（两阶段 180s）→ 成功 `{ok:true,pending_id,expires_at,target,message}`；与当前管理 IP 相同返回 200 `{ok:true,unchanged:true,target,message}`（幂等）；校验失败 400 `invalid_argument`；helper 拒绝（与额外 IP 冲突、已有 pending `pending_exists`、校验/应用失败）走 `writeHelperError`（冲突为 502 `invalid_argument`）。
+- `POST /api/network/confirm` `{id}` → `{ok:true}`；id 不匹配 409 `no_pending`。对 `mgmt` 同样仅停 timer、删 pending（确认保持新管理 IP）。
+- `POST /api/network/rollback` `{id?}` → `{ok:true}`；无 pending 409；`mgmt` 恢复 `10-mgmt-label.conf` + `/etc/default/cca80-relayd` → `networkctl reload` → 重启 relayd。
+- `PUT /api/network/extra` `{addresses:["192.168.1.250/24", "..."]}` → 0–4 个合法 IPv4 CIDR（前缀 1–32，拒绝网络/广播地址，拒绝重复条目）→ helper 两阶段应用（120s）→ `{ok:true,pending_id,expires_at,target,message}`；**不再硬编码拒绝 `192.168.1.253`**：helper `cmdExtraSet` 读取当前管理 IP，若与管理 IP 相同则拒绝（如当前管理 IP 仍为 `.253` 时 `.253` 冲突；管理 IP 改为 `192.168.10.253` 后 `.253` 可作为额外地址）。
+- 说明：`wlan0` 维持 DHCP；`br0` 管理地址（`br0:1`）由 `10-mgmt-label.conf` 定义并可由 `mgmt-set` 修改；`eth0` 为 br0 桥接成员，不支持单独配 IP。两阶段超时 wifi/extra 120s、mgmt 180s，未 confirm 自动回滚并重启 relayd。apply 后 helper 必须校验：br0 持有当前管理 CIDR（mgmt 变更时新 CIDR 出现、旧 CIDR 消失、原额外地址保留）、relayd active（mgmt 时进程 `-L` 为新 IP）、`ip rule` 16800/16802 存在、table 16800 路由 `src` 为当前管理 IP；失败立即回滚并返回错误。`helperclient.call` 使用 `context.WithoutCancel` + 独立 45s 超时，浏览器断连不得杀掉 helper。
+
+### 3.4 蓝牙
+
+- `GET /api/bluetooth/status` → `{available:bool,powered:bool,discovering:bool,address,name,hci:"hci0",paired?:bool,error?}`（`paired:true` 仅配对成功响应中的 status 附带）。
+- `POST /api/bluetooth/power` `{on:bool}` → `{ok:true,status:{...}}`；无控制器/固件失败返回 409 `bluetooth_unavailable` 且 message 说明。
+- `POST /api/bluetooth/scan` `{seconds?:8}`（3–15）→ `{ok:true,devices:[{mac,name,paired,connected}],status:{...}}`；无控制器返回 409 `bluetooth_unavailable`。
+- `GET /api/bluetooth/devices` → `{devices:[...]}`（`bluetoothctl devices` 缓存列表，操作成功后更新）。
+- `POST /api/bluetooth/pair|connect|disconnect|remove`，body `{mac:"XX:XX:XX:XX:XX:XX"}`；沿用 auth/CSRF 与 `/api/bluetooth/power`、`/scan` 相同。MAC 必须是 6 组十六进制（大小写兼容，规范成大写），拒绝空/非法/广播 `FF:FF:FF:FF:FF:FF`；handler 校验失败返回 400 `invalid_argument`，不调用 helper；helper 层再校验一次。成功 200 `{ok:true,devices:[{mac,name,paired,connected}],status:{...},message?:"..."}`（`devices` 为操作后刷新列表；`pair` 成功后自动 `trust`，status 带 `paired:true`，message 说明已自动信任）。错误映射：`invalid_argument`→400；`bluetooth_unavailable`→409；helper 的 `bluetooth_pair_failed`（含认证失败/超时/设备不可用/未扫描，message 说明可读原因并提示需要输入配对码/人工确认的设备用 SSH `bluetoothctl` 交互配对）、`bluetooth_connect_failed`、`bluetooth_disconnect_failed`、`bluetooth_remove_failed`→409；未知 helper 错误→502 且保留原始 code/message（不吞成 `bluetooth_unavailable`）。设备不存在/未扫描时 helper 预检直接返回 409（不等待 12s 超时）；同一时刻仅允许一个蓝牙操作（Power/Scan/Pair/Connect/Disconnect/Remove 由 `Service.opMu` 串行化）。
+
+### 3.5 NatHub
+
+- `GET /api/nathub` → `{web_url,api_url,updated_at}`
+- `PUT /api/nathub` `{web_url,api_url}` → 校验为空或 `http://`/`https://` URL（≤512 字符，无空白）→ 保存并返回同 GET。
+- `GET /api/nathub/status` → `{configured:bool,web:{configured,url,reachable,http_status,latency_ms,error?},api:{...}}`；未配置项 `configured:false`；请求超时 3s，不跟随超过 3 次重定向；网络错误不返回 5xx，而是 `reachable:false,error`。
+
+### 3.6 代理管理（类 v2rayN）
+
+数据结构（存 `data.json`）：
+```json
+"proxy": {
+ "subscriptions":[{"id":"...","name":"...","url":"...","node_count":3,"updated_at":"...","last_error":""}],
+ "nodes":[{"id":"...","subscription_id":"","name":"香港 01","protocol":"vmess","server":"1.2.3.4","port":443,"uuid":"...","password":"","method":"","alter_id":0,"security":"auto","network":"ws","tls":true,"sni":"","host":"","path":"/","alpn":[],"flow":"","service_name":"","allow_insecure":false,"raw_link":"","updated_at":"..."}],
+ "active_node_id":"","routing_mode":"rule","core":"auto","socks_port":1080,"http_port":1081,
+ "rules":[{"id":"...","type":"domain_suffix","value":"cn","action":"direct"}]
+}
+```
+- 协议支持：`vmess`、`vless`、`trojan`、`shadowsocks`（必需）；`hysteria2`、`tuic`（可选，须解析并在 sing-box 配置中支持）。
+- 订阅解析：HTTP GET（http/https，≤2MB，10s，最多 3 次重定向）→ 若整体为 base64 则解码 → 按行解析分享链接；忽略空行/注释/无法识别行；至少识别 1 个节点否则 400 `no_nodes`。
+- 节点字段校验：protocol ∈ {vmess,vless,trojan,shadowsocks,hysteria2,tuic}；server 非空；port 1–65535；vmess/vless/tuic 需 uuid；ss 需 method+password；trojan/hysteria2 需 password。
+- 路由规则类型：`domain`（精确/子域匹配）、`domain_suffix`、`ip_cidr`、`port`；动作：`direct`/`proxy`/`block`。value 非空；ip_cidr 用 net.ParseCIDR 校验；port 1–65535 或 `a-b` 范围；domain 不含空格/协议。
+- 生成配置：
+  - sing-box：`inbounds` socks(`127.0.0.1:1080`) + http(`127.0.0.1:1081`)（端口取设置）；`outbounds` 至少 `proxy`（节点协议类型/字段）、`direct`、`block`；`route.rules` 将规则映射为 `{domain|domain_suffix|ip_cidr|port, outbound}`，`route.final`：`routing_mode=direct→"direct"`，其余 `"proxy"`；`global` 时规则仍可写入但 final=proxy。
+  - xray：`inbounds` socks + http；`outbounds` `proxy`、`direct`(freedom)、`block`(blackhole)；`routing.rules` 映射 domain/ip/port → outboundTag，`routing.domainStrategy:"AsIs"`；`hysteria2/tuic` 节点在 xray 下报错 400 `xray_unsupported_protocol`。
+  - 生成文件：`<data>/proxy/configs/sing-box.json`、`xray.json`（0600）；返回预览。
+- 核心探测：`xray version` / `sing-box version`（PATH 或 `/usr/local/bin`、`/usr/bin`）；`core="auto"` 选 sing-box 优先，其次 xray；均未安装时生成仍成功，start 返回 409 `core_not_installed`（message 指明安装路径）。**板端现状（2026-12-25）**：已安装 `/usr/local/bin/sing-box` 1.14.11 与 `/usr/local/bin/xray` 26.12.22（armv7 静态单文件，root:root 0755），overview 实时探测两者 `installed:true`；尚无订阅/节点/规则，未启动真实代理。
+- API：
+  - `GET /api/proxy/overview` → `{subscriptions,nodes,active_node_id,routing_mode,core,socks_port,http_port,rules,cores:{xray:{installed,path,version},sing_box:{installed,path,version}},core_selected,status:{running,core,core_path,pid,active_node_id,last_error,updated_at}}`；**`subscriptions`/`nodes`/`rules` 始终为非 nil 数组，空库返回 `[]` 而非 `null`**；`GET /api/proxy/nodes`、`GET /api/proxy/rules` 同样返回 `[]`。
+  - `POST /api/proxy/subscriptions` `{name?,url}`（拉取导入）；`POST /api/proxy/subscriptions/import` `{name?,content}`（原始文本/base64 导入，供离线与测试）；均返回 `{subscription,nodes}`；同 URL 覆盖该订阅旧节点。
+  - `POST /api/proxy/subscriptions/:id/refresh` → `{subscription,nodes}`；`DELETE /api/proxy/subscriptions/:id`（同时删除其节点；若激活节点被删则清空激活）。
+  - `GET /api/proxy/nodes` → `{nodes}`；`POST /api/proxy/nodes` `{link}` 或完整节点字段；`PUT /api/proxy/nodes/:id`；`DELETE /api/proxy/nodes/:id`。
+  - `POST /api/proxy/nodes/:id/activate` → `{ok:true,active_node_id}`（仅设置激活；若代理运行中则自动重新生成并重启，失败返回错误）。
+  - `POST /api/proxy/speedtest` `{node_ids?:[],timeout_ms?:3000}` → `{results:[{node_id,name,ok,latency_ms,error?}]}`；TCP 拨号 server:port，并发 ≤5，timeout 500–10000。
+  - `PUT /api/proxy/settings` `{routing_mode?,core?,socks_port?,http_port?}` → 校验端口 1024–65535 且互不相同；返回 overview。
+  - 规则：`GET /api/proxy/rules`、`POST /api/proxy/rules` `{type,value,action}`、`PUT /api/proxy/rules/:id`、`DELETE /api/proxy/rules/:id`。
+  - `POST /api/proxy/generate` → 生成两份配置并返回 `{selected_core,configs:{sing_box:{path,config},xray:{path,config}|null},error?}`（xray 不支持当前协议时 xray 配置置 null 并给 `xray_error`）。
+  - `POST /api/proxy/start` → 需有激活节点；生成选中核心配置 → helper `proxy-start --core <sing-box|xray> --config <data>/proxy/runtime/config.json` → 成功返回 `{ok:true,status}`；缺失核心 409；配置非法 400。
+  - `POST /api/proxy/stop` → `{ok:true,status}`；`POST /api/proxy/restart` 同 start 逻辑。
+- 状态：`status.running` 以 helper/systemd 查询（`cca80-proxy.service`）；本地面板（无 helper）返回 `running:false,last_error:"helper unavailable"` 不报 500。
+
+### 3.7 个人站点
+
+- 页面：`{id,slug,title,content_html,published,updated_at}`；slug 正则 `^[a-z0-9][a-z0-9-]{0,63}$`；title 1–120；content_html ≤500KB；首次初始化创建示例页 `welcome`（published=true）。
+- 文件：存放在 `<data>/site/files/<name>`；name 仅允许 `^[A-Za-z0-9._-]{1,100}$` 且不含 `..`；允许扩展名：html,htm,css,js,json,txt,md,png,jpg,jpeg,gif,webp,svg,ico,pdf,mp3,mp4；单文件 ≤10MB；同名覆盖。
+- API：
+  - `GET /api/site/pages` → `{pages}`；`POST /api/site/pages`（slug/title/content_html/published?）；`PUT /api/site/pages/:id`；`DELETE /api/site/pages/:id`；slug 冲突 409 `slug_exists`。
+  - `GET /api/site/files` → `{files:[{name,size,updated_at,url:"/site-files/<name>"}]}`
+  - `POST /api/site/files`：支持 `multipart/form-data`（字段 `file`）或 JSON `{name,content_base64}` → `{file}`；非法 400/413。
+  - `DELETE /api/site/files/:name` → `{ok:true}`。
+  - `GET /api/site/overview` → `{site_url:"/site/",pages_count,files_count,home_slug}`
+- 公开页面（无需登录）：
+  - `GET /site/` → HTML 页面索引（列出 published 页面，转义输出；空则提示）。
+  - `GET /site/{slug}` → published 页面原始 `content_html`（404 若未发布/不存在）；响应头 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'self' https: http: 'unsafe-inline' 'unsafe-eval' data: blob:; img-src * data: blob:; media-src * data: blob:;`。
+  - `GET /site-files/{name}` → 文件内容（正确 Content-Type，`http.ServeContent` 支持 Range），404/400 非法名。
+
+### 3.8 音乐与电台
+
+- 曲库根目录：`<data>/music`（本地，递归扫描）+ USB 根目录（`/media`、`/mnt`、`/run/media` 下已挂载目录，扫描音频文件；可通过 `CCA80_USB_DIRS` 增加；同一文件去重）；扩展名：mp3,flac,wav,ogg,m4a,aac,opus。单次扫描上限 5000 首，结果缓存 15s（可被 `/api/music/library?refresh=1` 强制刷新）。
+- 曲目：`{id(sha1(path)前16位),title,artist,album,duration?,size,path,source:"local"|"usb",ext,url:"/api/music/tracks/<id>/stream"}`；mp3 尽可能解析 ID3v2 title/artist/album，失败回退文件名/目录名；`source=usb` 的 path 不回传给前端（只回相对显示名），本地路径也不返回绝对路径（仅返回 `rel` 相对路径/文件名）；安全：stream 只允许曲库扫描到的 id 对应文件。
+- API（均需登录）：
+  - `GET /api/music/library?q=&source=all|local|usb&refresh=1` → `{tracks,counts:{local,usb,total},usb_mounts:[...],last_scan}`
+  - `POST /api/music/upload`：`multipart/form-data` 上传到 `<data>/music`，字段名 `files`（兼容 `file`），可多文件。限制：单文件 ≤100MiB、单次 ≤20 个、单次请求总计 ≤512MiB；扩展名 mp3/flac/wav/m4a/ogg/aac/opus（忽略大小写）。文件名清洗：兼容 `C:\fakepath\...` 与 `../` 路径，仅取 basename、拒绝控制字符/空名/纯点号，扩展名小写化并截断至 ≤180 字节；同名不覆盖，自动追加 ` (1)`、` (2)` 等后缀；落盘后立即刷新曲库缓存（无需再传 `refresh=1`）。成功 200 → `{ok:true,uploaded:[{name,size,track}],errors:[{filename,code,message}]}`（部分成功时 `errors` 列出失败项，`code` 如 `unsupported_type`/`file_too_large`/`empty_file`/`invalid_filename`/`too_many_files`）；全部失败 → 400 `invalid_file`（仅因单文件超限时 413 `too_large`）；请求体超总限 → 413 `too_large`；非 multipart 或缺少文件字段 → 400 `bad_request`；未登录 401。
+  - `GET /api/music/tracks/:id/stream` → 音频流（Range 支持，`http.ServeContent`）；404 若 id 不存在。
+  - `GET /api/music/playlists` → `{playlists:[{id,name,track_ids,updated_at}]}`；`POST` `{name,track_ids?}`；`PUT /:id` `{name?,track_ids?}`；`DELETE /:id`；校验 name 1–80，track_ids 可含未扫描/不存在 ID 但需去重，≤500。
+  - `GET /api/music/radios` → `{radios:[{id,name,url,description,updated_at}]}`；`POST` `{name,url,description?}`；`PUT /:id`；`DELETE /:id`；name 1–80，url http/https ≤1024。
+  - `GET /api/music/radios/:id/stream` → 后端反代上游直播流（需登录；转发 `Content-Type`、`icy-*` 可选、状态码；`io.Copy` 流式 + Flush；上游 response header 超时 12s；非 2xx 返回 502 `upstream_error`；客户端断开即取消上游请求）。注意：`<audio>` 无法带 Bearer，依赖同源 Cookie；前端使用相对 URL。
+  - `GET /api/music/outputs` → `{mode,modes:["browser","usb","bluetooth"],browser:{available:true},usb:{available,cards:[...],devices:[...]},bluetooth:{available,powered,address,a2dp_ready,note},local_player:{installed,path}}`；`PUT /api/music/outputs` `{mode}` 持久化偏好。
+  - 本地面板播放（可选增强）：`POST /api/music/local-play` `{track_id?|radio_id?,mode:"usb"|"bluetooth"}`（需 helper 且本机 `mpv` 可用；否则 409 `local_player_unavailable`）；`POST /api/music/local-stop`；`GET /api/music/local-status`。board 无 mpv 时 UI 应明确提示浏览器播放可用、USB/BT 需装 mpv/A2DP sink。
+- **自建电台（用曲库播放列表/全部曲库驱动，主入口）**：
+  - 数据模型（存 `data.json` 的 `music.stations`）：`{id,name,description,source:"playlists"|"all",playlist_ids:[],mode:"sequential"|"random"|"loop",running,created_at,updated_at}`；旧 data.json 缺少 `stations` 字段时在启动默认值阶段迁移为 `[]` 并落盘。旧 `music.radios`（公网电台代理）保留仅作兼容，不删除、不迁移。
+  - 播放语义：`sequential` 按播放列表顺序（多列表按选择顺序拼接去重 / `all` 按曲库顺序）首尾循环；`random` 每轮洗牌、轮内不重复且跨轮避免首尾重复；`loop` 单曲循环（首曲循环）。时间线由服务端统一调度：按 `current.started_at + duration` 到点自动推进，所有听众共享同一 `current` / 进度 / `next` / `upcoming`（最多 5 首）/ `history`（新→旧最多 20 条）与 `listeners`。`running=true` 的电台在面板进程启动时自动恢复；恢复失败则置 `running=false` 并记录 `last_error`。
+  - 非 MP3 策略：仅接受扩展名 `.mp3` 且能被 MPEG Layer III 帧探测（`internal/music/mp3probe.go`，支持 ID3v2 偏移、CBR/VBR Xing/Info、VBRI）的曲目；其它扩展名/无法解析的 mp3 在创建、更新、启动时过滤并返回 `warnings`（如“已忽略 N 首非 MP3 曲目…”），过滤后无可用 MP3 → 400 `no_mp3_tracks`。**不支持混合容器硬拼**：不把 flac/wav/ogg 等拼进同一条流，避免破音；M3U/播放页/状态只展示过滤后的有效 MP3。
+  - 管理 API（均需登录）：
+    - `GET /api/music/stations` → `{stations:[StationView]}`；`POST /api/music/stations` body `{name,description?,source?,playlist_ids?,mode?,autostart?}` → `{station,warnings}`；`PUT /api/music/stations/:id`（字段同创建，可部分更新）；`DELETE /api/music/stations/:id`；`POST /api/music/stations/:id/start`、`POST .../stop`；`GET .../status` → `StationStatus` 顶层。
+    - 校验：`name` 1–80；`source` 默认 `playlists`（可选 `all`）；`mode` 默认 `sequential`（`sequential|random|loop`）；`source=playlists` 时 `playlist_ids` 非空且存在。错误码：400 `invalid_name`/`invalid_mode`/`invalid_source`/`invalid_playlists`/`playlist_not_found`/`no_mp3_tracks`，404 `station_not_found`，503 `station_stopped`。
+  - 公开入口（无需登录，`/radio` 非 `/api` 不走鉴权中间件）：`GET /radio/:id/stream`（MP3 连续流）、`GET /radio/:id/stream.m3u`（`audio/x-mpegurl`，绝对流地址并清洗换行）、`GET /radio/:id/status`（`StationStatus` JSON）、`GET /radio/:id`（HTML 播放页，含 `<audio>`、状态/进度/历史/待播/复制/播放与断流自动重连；CSP 允许同源 media）。
+  - 连续流：`audio/mpeg`，4KB 分块按 `started_at + bytesSent/BytesPerSec` 实时节流输出并对齐共享时间线；中途加入按当前曲目字节偏移近似定位（CBR 做帧对齐）；切歌/停播由调度器通知连接，持续续播不中断。响应头含 `Content-Type: audio/mpeg`、`Cache-Control: no-store`、`icy-name`、`icy-description`、`icy-br`、`X-Now-Playing`；`HEAD` 返回 200 且不占听众；停播后新连接/已停流返回 503 `station_stopped`。已有听众人数实时反映在状态与 `listeners`。`StationStatus` 字段：`station_id,name,description,source,playlist_ids,mode,running,listeners,current{id,title,artist,album,duration,ext,url,started_at,started_at_unix,progress_sec,duration_sec,remaining_sec,position}|null,next{...}|null,upcoming[],history[{id,title,artist,started_at,ended_at,duration_sec}],queue_length,excluded_non_mp3,last_error,stream_url,m3u_url,page_url,server_time,server_time_unix`。
+
+### 3.9 健康检查与静态资源
+
+- `GET /healthz`（无鉴权）→ `{ok:true,version,time}`。
+- 静态：`GET /assets/*`、`GET /manifest.webmanifest`、`GET /sw.js`、`GET /icons/*`；其余非 `/api`、非 `/site*`、非 `/iot*` GET → SPA `index.html`。
+- 安全响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`（NatHub iframe 自身用外部站点，不设全局 DENY）、`Referrer-Policy: same-origin`；API 不缓存。
+
+### 3.10 IoT 网关反向代理与面板 SSO（`/iot`）
+
+- 路由（firerouterIoT 整合后）：`/iot/api` 与 `/iot/api/*` 所有方法继续走受保护反向代理到 `http://127.0.0.1:8090`（不 StripPrefix、不改写查询串）；`GET /iot` 与 `GET /iot/` 已登录 302 到面板 SPA `/iot/devices`，未登录 302 到 `/login?redirect=%2Fiot%2Fdevices`（`no-store`）；`GET /iot/*` 非 API 的真实 SPA 路由（`/iot/devices`、`/iot/rules`、`/iot/logs`、`/iot/settings`、`/iot/system` 等）已登录直接返回面板 firerouter SPA（内嵌 firerouterIoT 视图，不再返回 IoT 独立前端），未登录 302 面板登录；非 GET 且非 `/iot/api` 的真实 SPA 路由返回 JSON `405 method_not_allowed`（`Allow: GET`），不再透传 IoT 独立前端页面。`/iotx` 等非 `/iot` 子树仍走面板 SPA。
+- **旧独立 IoT 静态 URL 明确下线（404 JSON 例外）**：`/iot/manifest.webmanifest`、`/iot/sw.js`、`/iot/styles.css`、`/iot/favicon.svg`、`/iot/index.html`、`/iot/js`、`/iot/js/`、`/iot/js/*`（含查询串）在 `GET /iot/{rest...}` 之前按精确路径 + `GET/POST/PUT/DELETE/PATCH/OPTIONS` 注册，**无论是否登录、无论方法**一律直接返回 `404` JSON：`{"error":{"code":"not_found","message":"旧独立 IoT 静态资源已下线，请使用面板入口"}}`，`Content-Type: application/json; charset=utf-8`，`Cache-Control: no-store`，无 `Location`；不 302 登录、不返回面板 SPA HTML、不命中 IoT 上游。面板自身 `GET /manifest.webmanifest` 仍返回 200 JSON（`name:"firerouter"`），`/iot/api/*` 反代与 SSO 不变。
+- 上游：默认 `http://127.0.0.1:8090`（`Config.IoTUpstream` 仅供测试覆盖；生产固定本机回环，不对外）；`cca80-iot` HTTP 仅监听 `127.0.0.1:8090`（保留回环 API/SSE 上游），外部连接应被拒绝；旧 8090 独立前端/80 端口旧 IoT 页面均已取消，8090 不再承载用户页面。
+- 入口：面板 web 侧栏“firerouterIoT”分组（设备/规则/日志/设置/系统，Vue Router 路由 `/iot/devices|rules|logs|settings|system`，仅在这些路由挂载 SSE，离开/`pagehide` 时关闭 SSE 避免同源连接池耗尽），磁贴桌面“IoT 网关”磁贴（`/iot/devices`，展示同源 `GET /iot/api/healthz` 的运行中/离线与版本号，未登录 401 或失败显示离线不影响其他磁贴）；品牌统一为 `firerouterIoT`，不再出现 `CC-A80 IoT` 独立页面；前端源码与构建产物不得出现 8090 入口引用。
+- **共享密钥**：`/etc/firerouter/sso.key`（64 位小写 hex，`root:firerouter-sso 0640`，由 IoT 侧负责创建；面板只读）。路径解析优先级：`Config.IoTSSOKeyFile`（单测显式）> 环境变量 `CCA80_IOT_SSO_KEY_FILE` > 默认 `/etc/firerouter/sso.key`。每次请求读取并 trim，要求恰为 64 位 hex；key 原始字节用于 HMAC（与 IoT `iot-gateway/internal/api/sso.go` 一致）。面板服务 `deploy/cca80-panel.service` 必须带 `SupplementaryGroups=firerouter-sso`；`deploy/install-board.sh` 幂等确保系统组 `firerouter-sso` 存在、包含 `cca80`（不覆盖已有 key：key 不存在时 `umask 077; set -C`/noclobber 原子生成，存在则 `chown root:firerouter-sso` + `chmod 0640` 并校验格式，日志不打印 key）。
+- **会话门禁**：每个 `/iot` 请求先校验面板会话（`cca80_session` Cookie，或面板 `Authorization: Bearer <token>`；失效 Cookie + 有效 Bearer 仍通过）。
+  - 未登录 API：`/iot/api/...`（或任何未登录非 GET 请求）返回 `401` JSON `{"error":{"code":"sso_required","message":"请先登录 firerouter"}}`，带 `Cache-Control: no-store`；不连上游。
+  - 未登录页面导航：GET 且路径非 `/iot/api/` 的真实 SPA 路由或 `/iot`、`/iot/` 返回 `302`，`Location: /login?redirect=<url.QueryEscape(目标路径)>`（整合后 `/iot`、`/iot/`、`/iot/devices` 均导向 `%2Fiot%2Fdevices`），并带 `Cache-Control: no-store`；只允许站内相对路径，避免开放重定向。**旧独立 IoT 静态路径为明确例外**：不参与登录重定向，匿名/已登录均直接 404 JSON（见 3.10 首段）。
+- **已登录转发前清洗与注入**：
+  - 剥除客户端传入的所有 `X-FireRouter-User` / `X-FireRouter-Auth` 伪造头（大小写不敏感、多值全删）；
+  - 剥除客户端 `Authorization`（面板 Bearer 不透传，旧 IoT token 也不需要）；
+  - 从 `Cookie` 中剥离 `cca80iot_session`（保留 `cca80_session`、其余 Cookie、`X-CSRF`、查询串、路径）；
+  - 客户端已带 `X-Forwarded-*` / `Forwarded` 保留（缺失由反代补充）；
+  - 注入 `X-FireRouter-User: <面板会话用户名>` 与 `X-FireRouter-Auth: lowercase_hex(HMAC-SHA256(key, username))`（username UTF-8 字节）。
+- **密钥不可用 fail-closed**：会话有效但 key 缺失/不可读/空/非 64 位 hex 时返回 `503` JSON `{"error":{"code":"sso_unavailable","message":"SSO 密钥不可用"}}`，带 `Cache-Control: no-store`；不连上游，**不得降级未鉴权透传或回落旧 IoT 登录**。
+- **响应/流式/故障**：响应头与 `Set-Cookie`（`Path=/`）、`Location`（`/iot/...`）原样回传；关闭上游自动压缩（`DisableCompression=true`），`ResponseHeaderTimeout=0`；SSE `/iot/api/events/stream` 以 `text/event-stream`、`FlushInterval=-1` 逐事件 flush，面板服务 `WriteTimeout=0`，不因面板超时或压缩缓冲截断。请求体不设面板层上限，≥1MiB 原样转发（IoT 网关自身另有 body 上限）。IoT 未启动/不可达返回 `502 {"error":{"code":"iot_unavailable","message":"IoT 服务暂不可用"}}`，不回退面板 SPA。
+- **前端单登录跳转**：未登录访问 `/iot`、`/iot/`、`/iot/devices` 等真实 SPA 路由由后端 302 到 `/login?redirect=%2Fiot%2Fdevices`（或原路径），面板 `web/src/views/Login.vue` 登录成功后，若 `redirect` 指向站内 `/iot`（path 精确 `/iot` 或前缀 `/iot/`）用整页 `window.location.assign(redirect)`；其他站内 redirect 保持 `router.push`。redirect 校验仅允许站内相对路径，拒绝外站 origin、`//`、反斜杠、控制字符与 `/login` 防循环。`Layout.vue` 仅当路由为 `/iot` 或 `/iot/*` 时连接 `firerouterIoT` SSE 并显示状态；离开该路由或 `pagehide` 时关闭 SSE，`pageshow.persisted` 且仍在 IoT 路由时重连（修复同源 HTTP/1.1 连接池与 bfcache 导致的请求排队）。面板同源 Cookie-only `POST /api/auth/logout` 无额外 CSRF/Content-Type 要求，成功清 `cca80_session` 后旧会话立即失效，后续 `/iot` 页面立即 302 `/login?redirect=%2Fiot...`、`/iot/api/*` 401 `sso_required`；旧独立 IoT 静态 URL 仍直接 404 JSON。
+- 运维：`cca80-iot` 的 HTTP `8090` 仅绑定 `127.0.0.1`（本机回环上游，不对外；旧 8090 控制台入口已移除），MQTT `1883`（`*`）独立保留；面板反代/部署不修改 IoT 代码、服务、数据库、账号密码、relayd/netplan/networkd，不重启板子。工作站验收只访问 80 `/iot/` 与 MQTT `1883`，以负向断言确认 8080 无监听、8090 外部连接被拒绝，并经 SSH 在板端检查 `127.0.0.1:8090`、PIDs、`SupplementaryGroups=firerouter-sso`、key 权限与 `64-hex ok`。
+
+## 4. 受限 root helper 协议
+
+路径：`/usr/local/libexec/cca80-panel-helper`（root:root 0755）；panel 以 `cca80` 用户通过 `sudo -n` 调用，sudoers 仅允许该精确路径。helper 仅接受下列子命令，参数严格校验，stdout 输出 JSON（除 stream 外）；失败退出码非 0 且 stdout `{"ok":false,"error":{"code","message"}}`。状态/备份目录：`/var/lib/cca80-panel`（属主 cca80，用于备份与 helper 读取 runtime 配置；helper 写 `/run`、`/etc` 时以 root 身份）。
+
+- `wifi-scan` → `{ok:true,networks:[...]}`；使用 `iw dev wlan0 scan`（必要时 `scan trigger` 后短等），解析 SSID/signal/freq/RSN/WPA；去隐藏/去重/按 signal 降序；失败回 `{ok:false,error}`。
+- `wifi-status` → `{ok:true,status:{...}}`（`iw dev wlan0 link` + `wpa_cli -i wlan0 status` + `ip -j addr show wlan0`）。
+- `bt-status` → `{ok:true,status:{...}}`（`bluetoothctl show` + `/sys/class/bluetooth/hci0` 存在性；无 controller 时 `available:false,error` 并退出 0）。
+- `bt-power --on true|false` → `{ok:true,status}`；不可用/失败返回非 0 `bluetooth_unavailable`。
+- `bt-scan --seconds N` → `{ok:true,devices:[...],status}`；`bluetoothctl --timeout N scan on` 后共享 `listBTDevices()` 合并 `devices Paired/Connected/devices`；无控制器非 0 `bluetooth_unavailable`。
+- 蓝牙 MAC 通用校验（`NormalizeBTMAC`，handler 与 helper 双端执行）：必须 `XX:XX:XX:XX:XX:XX` 6 组十六进制，大小写兼容并规范成大写，拒绝空/非法/广播 `FF:FF:FF:FF:FF:FF`；helper 新子命令参数严格为 `--mac MAC`（多余/缺失参数返回 `invalid_argument`）。
+- `bt-pair --mac MAC` → 检查控制器可用且 `Powered: yes`（否则 `bluetooth_unavailable`）；先 `bluetoothctl info MAC` 预检设备已扫描到（不存在/未扫描直接 `bluetooth_pair_failed`，message 提示先扫描并处于配对模式，不等待 12s），再 `bluetoothctl pairable on`，再 `bluetoothctl --agent NoInputNoOutput --timeout 12 pair MAC`（runCmd 总超时 20s）；**不完全信退出码**，通过清理 ANSI/CR 后的输出 + `bluetoothctl info MAC` 解析 `Paired: yes` 判定成功；成功后 `bluetoothctl trust MAC` 自动信任；失败返回 `bluetooth_pair_failed`，从输出提取非噪声行（not available/AuthenticationFailed/timeout 等）转中文可读原因并提示「需要输入配对码/人工确认的设备请用 SSH bluetoothctl 交互配对」；成功返回刷新后的 `devices` + `status`（含 `paired:true`）与 message（`配对成功，已自动信任`；trust 失败则提示自动信任失败）；动作后刷新列表/状态。
+- `bt-connect --mac MAC` → `bluetoothctl --timeout 12 connect MAC`，`info` 校验 `Connected: yes`；未扫描/未配对预检直接可读 `bluetooth_connect_failed`；成功返回 `devices+status`。
+- `bt-disconnect --mac MAC` → `bluetoothctl --timeout 10 disconnect MAC`，`info` 校验断开（`Connected: no`）；设备不存在返回可读 `bluetooth_disconnect_failed`；成功返回 `devices+status`。
+- `bt-remove --mac MAC` → 预检设备存在且已配对，执行 `bluetoothctl remove MAC`，刷新 `devices` 确认已无该 MAC；仍存在/不存在返回可读 `bluetooth_remove_failed`；成功返回 `devices+status`。
+- 以上蓝牙操作统一输出 JSON `{ok:false,error:{code,message}}`（失败非 0）或 `{ok:true,devices,status,message?}`（成功）；共享 `listBTDevices()` 与 `parseBTInfo` 解析 `Paired:`/`Connected:`/`Trusted:`。
+- `wifi-connect --ssid-b64 <base64> --password-b64 <base64> [--hidden true]` → 先检查 `/run/cca80-panel-net.json`（已有 pending 返回 `pending_exists`）；备份 `/etc/netplan/*.yaml` 至 `/var/lib/cca80-panel/backups/net-<id>/`；保留 `20-br0-cca80.yaml` 中除 `wifis.wlan0.access-points` 之外的全部内容与 `br0:1` drop-in；候选配置先在临时 root 下 `netplan generate --root-dir <tmp>` 校验；写入后 `systemd-run --unit=cca80-netrollback-<id> --on-active=120s --timer-property=AccuracySec=1s /usr/local/libexec/cca80-panel-helper net-rollback --id <id>`；`netplan apply`；`systemctl restart relayd.service`；等待/校验 `br0` 仍有当前管理 CIDR（`readMgmtInfo()` 从 `10-mgmt-label.conf` 读取，不写死 `.253`）且 `ip rule` 含 16800/16802；写 `/run/cca80-panel-net.json`（action `wifi`、target SSID）；失败立即回滚并非 0。成功输出 `{ok:true,pending_id,expires_at,target}`。
+- `extra-set --cidrs <逗号分隔或空>` → 先检查 pending（`pending_exists`）；写入/删除 `/etc/systemd/network/10-netplan-br0.network.d/20-panel-extra.conf`（每个地址一个 `[Address]` 段），通用校验（不再拒 `.253`；拒绝网络/广播、重复条目），读取当前管理 IP 拒绝与额外地址冲突；备份、两阶段（120s，`AccuracySec=1s`）、`networkctl reload` + `systemctl restart relayd`、轮询校验地址生效且保留当前管理 CIDR/rules；不修改 `10-mgmt-label.conf`。成功 `{ok:true,pending_id,expires_at,target}`（target 为逗号分隔地址）。
+- `mgmt-set --cidr <CIDR>` → 校验/规范化（裸 IPv4→`/24`；规则见 3.3 `ValidateMgmtCIDR`）；先检查 pending（`pending_exists`）；读取当前管理 IP 与 `20-panel-extra.conf`，拒绝与额外地址冲突；与当前相同幂等返回 `{ok:true,unchanged:true,target,message}`；否则备份 `10-mgmt-label.conf` 与 `/etc/default/cca80-relayd` 到 `backupRoot/net-<id>/`（备份内文件名 `10-mgmt-label.conf`、`relayd.env`）→ 原子写 `10-mgmt-label.conf`（`[Address]\nAddress=<CIDR>\nLabel=br0:1`，0644）与 env（`MGMT_IP=<IP>\nMGMT_CIDR=<CIDR>`，0644）→ **先** `systemd-run --unit=cca80-netrollback-<id> --on-active=180s --timer-property=AccuracySec=1s ... net-rollback --id <id>` → `networkctl reload` + `systemctl restart relayd.service` → 最多 24×500ms 轮询校验：`br0` 出现新 CIDR、旧管理 CIDR 消失（新旧相同时跳过）、原额外地址仍在、relayd active 且进程 cmdline 含 `-L <newIP>`、`ip rule` 含 16800/16802、table 16800 路由 `src <newIP>`；失败 `restoreBackup("mgmt")` + `stopTimer` + 返回 `validation_failed`；成功写 pending（`action:"mgmt"`、`target:<cidr>`、`expires_at`）并输出 `{ok:true,pending_id,expires_at,target,message}`。
+- `net-confirm --id <id>` → 仅当 `/run/cca80-panel-net.json` 的 id 匹配：`systemctl stop cca80-netrollback-<id>.timer`（不存在忽略）、删除 `/run/cca80-panel-net.json`、清理备份（可保留最近 3 份）；`{ok:true}`。
+- `net-rollback [--id <id>]` → 若指定 id 不匹配当前 pending 则无操作返回 `{ok:true,"skipped":true}`；按 `pending.Action` 恢复：`wifi` 恢复 netplan 并 `netplan apply`；`extra` 恢复 `20-panel-extra.conf`/dropin 并 `networkctl reload`；`mgmt` 恢复 `10-mgmt-label.conf`（0644）与 `/etc/default/cca80-relayd`（0644；若备份无 env 按旧 CIDR 生成）→ `networkctl reload` → `systemctl restart relayd.service`（最长 10s 等待 br0 恢复旧管理 CIDR + relayd active）；随后删除 pending、`{ok:true}`。自动回滚由 systemd timer 触发，即使 panel/旧地址失联也能恢复。
+- `proxy-start --core sing-box|xray --config <abs path>` → 校验 config 位于 `/var/lib/cca80-panel/proxy/runtime/` 且文件名 `config.json` 或 `sing-box.json`/`xray.json`（本地测试环境路径可以放宽为 `CCA80_DATA_DIR` 下 `proxy/runtime/`，但 panel 默认 data dir 固定；helper 通过环境变量 `CCA80_HELPER_DATA_DIR`? 不，直接允许 `/var/lib/cca80-panel/proxy/runtime/` 与 `/tmp/cca80-panel-*` 测试目录）；查找核心 `sing-box`/`xray`；复制到 `/etc/cca80-panel/proxy/config.json`（0644），写 `/etc/systemd/system/cca80-proxy.service`（`ExecStart=<core> run -c /etc/cca80-panel/proxy/config.json` 对 sing-box；xray 为 `<core> run -config /etc/cca80-panel/proxy/config.json`；`Restart=on-failure`），`systemctl daemon-reload && enable --now` 或 `restart`；1s 后校验 active，失败返回非 0。成功 `{ok:true,status:{running:true,core,core_path,pid,active_node_id?}}`（helper 不知 active_node_id，panel 补全）。
+- `proxy-stop` → `systemctl stop cca80-proxy.service`（不存在视为成功）；`{ok:true}`。
+- `proxy-status` → `{ok:true,status:{running,core,core_path,pid,last_error}}`；读 `/run/cca80-panel-proxy.json`。
+- `audio-status` → `{ok:true,...}`（等价 panel outputs 探测；可复用）。
+- 所有 helper 命令均禁止 shell 拼接用户输入；exec.Command 参数直传；写文件用 0600/0644 原子写；日志到 stderr/journal，不输出密钥。
+
+## 5. 前端契约
+
+- Vue3 + Vite（`vue` 3.5.x、`vue-router` 4.x；不使用 UI 框架/CDN，纯 CSS 自绘；`npm run build` 输出到 `web/dist`，base `/`）。
+- PWA：`public/manifest.webmanifest`（name `firerouter`, short_name `firerouter`, description `firerouter · Armbian 设备管理控制台`, display standalone, theme/background `#0b1220`, icons SVG `firerouter-mark.svg` + PNG 192/512/180, start_url `/`）、`public/sw.js`（缓存名 `firerouter-v1`，激活时清理旧 `cca80-panel-*` 缓存；缓存 app shell 与面板静态资源，NetworkFirst 页面，不缓存 `/api/*`、`/site*` 写操作；**不拦截、不缓存 `/iot`、`/iot/`、`/iot/api/*`**，IoT 页面/API/SSE 由面板 80 反代直通）、`public/icons/firerouter-mark.svg`（login/侧栏 logo + SVG favicon）、`icon-512.png`（512×512）、`icon-192.png`（192×192）、`icon-180.png`（180×180，apple-touch-icon）。品牌资产源保留于 `docs/brand/`。
+- `/login` 登录页：用户名 `type="text" autocomplete="username"`、密码 `type="password" autocomplete="current-password"`；两者在 `.login-card input` scoped 样式中统一盒模型（`width:100%`、`box-sizing:border-box`、同高 40px/padding/边框/圆角/字号/背景/focus 边框与焦点环），标签左对齐、登录按钮同宽，桌面与 390px 移动端无横向溢出，底部默认账号提示居中可换行。
+- 路由：`/login`；登录后布局（侧边栏 8 个面板路由 + “IoT 网关”整页入口 + 顶栏主机名/时间/退出）：
+  - `/` 磁贴桌面：系统概览 + 8 个功能磁贴（系统/网络与 WiFi/蓝牙/NatHub/IoT 网关/代理/个人站点/音乐），显示关键状态（IP、WiFi SSID、蓝牙开关、IoT 运行中/离线+版本、代理运行状态、电台/曲目数等），点击进入；IoT 磁贴用普通 `<a href="/iot/">` 整页跳转，`/iot/api/healthz` 失败时优雅降级为离线。
+  - `/system` 系统状态：CPU 负载/温度、内存/交换/磁盘进度条、服务状态表、刷新。
+  - `/network` 网络：WiFi 状态、扫描列表（SSID/信号/加密/连接按钮）、连接表单（SSID/密码/隐藏）；顶部受保护文案为「relayd 伪桥规则仍不直接修改，管理 IP 修改受两阶段待确认+自动回滚保护」。**管理 IP 配置卡**（`[data-mgmt-card]`）显示当前 `management_cidr`，`[data-mgmt-input]` 可编辑、`[data-mgmt-save]` 按钮「保存管理 IP（待确认）」，示例 `192.168.1.252/24`/`192.168.10.253/24`/`192.168.11.253/24`、裸 IPv4 默认 `/24`；说明修改会移除原管理地址并断开当前连接、180s 倒计时内需从新地址访问面板登录并点「确认保持」否则自动回滚、新地址需当前电脑可达。**额外 IP 区**提示「不能与当前管理 IP 重复 / 最多 4 个 / 不重复」，textarea `loadAll` 后回填 `extra_addresses`；旧「管理地址 192.168.1.253 受保护不可填写」不再出现。pending 横幅兼容 `action:"mgmt"`（标签「管理 IP」并显示 `pending.target`），倒计时/确认保持/立即回滚复用；无 pending 时变更按钮禁用；mgmt 断连类错误不误报失败，提示「网络地址切换中，若当前页面失去连接请稍后尝试原/新地址」。
+  - `/system` 系统状态：relayd 说明为「三地址伪桥 relayd（伪桥规则不直接修改；管理 IP 可在「网络与 WiFi」页配置）」。
+  - `/bluetooth` 蓝牙：状态卡、电源开关、扫描按钮、设备列表、不可用原因提示；设备表新增「操作」列：未配对=「配对」；已配对未连接=「连接」+「移除配对」；已连接=「断开」+「移除配对」。按钮在 `!status.available || !status.powered || scanning || acting`（及 busy）时禁用；按设备记录 `actingMac`/`actingAction` 显示「处理中…」防重复；成功 toast 并用返回 `devices/status` 更新列表；失败用 `errToast` 展示后端原因；移除配对前 `confirm()` 确认（文案含设备名/MAC 与需重新配对提示）。提示文案说明列表可直接配对/连接/断开/移除配对、配对成功自动信任、需要输入配对码/人工确认的设备失败后可用 SSH `bluetoothctl` 交互配对；移动端 `.bt-table-wrap` 内部横向滚动、页面不溢出。
+  - `/nathub` NatHub：Web/API 地址表单保存、连通性检测结果（web/api 状态与延迟）、打开新窗口与内嵌 iframe（仅当 web_url 配置且可达；iframe 区域可全屏/刷新）。
+  - `/proxy` 代理：概览状态/核心检测；订阅导入（URL 导入 + 文本/base64 导入）、订阅列表刷新/删除；节点列表（协议/名称/服务器/延迟/激活/测速/删除）、手动添加链接；路线设置（规则模式、核心 auto/sing-box/xray、端口）；规则 CRUD；生成配置 + 预览（JSON 折叠）、启动/停止/重启、状态与错误提示。**空状态必须完整渲染正文与空态文案（暂无订阅/暂无节点/暂无规则），所有集合访问前做 `Array.isArray`/`|| []` 归一化，`ov` 初始即为规范化对象，不得因 null 集合白屏；有数据时表格与设置正常回显。**
+  - `/site` 个人站点：页面列表 + 新建/编辑/删除（slug/title/published/HTML 文本域）、静态文件上传/列表/删除、访问入口链接 `/site/` 新窗口打开。
+  - `/music` 音乐：**以自建电台为主入口**——从播放列表（多选）或全部曲库新建/编辑电台，选择顺序/随机/单曲循环模式，启停/删除，显示正在播放（标题/艺术家/进度/剩余）、下一首、待播队列、最近播出、听众数与有效 MP3 数；提供站内播放、复制流地址、下载 `.m3u`、打开公开播放页；原公网电台代理折叠为「兼容：公网电台代理（旧）」不作为主入口。同时保留曲库（搜索、来源筛选 local/usb、上传/拖拽、播放/加入播放列表）、播放列表 CRUD、底部播放条（支持自建电台与断流重连）、输出模式说明。
+- 登录：`admin` + 密码；登录后 token 存内存 + 依赖 HttpOnly Cookie，刷新后调用 `/api/auth/me` 恢复；401 自动跳 `/login`；顶部可改密码（弹窗）与退出。`Login.vue` 登录成功后读取 `route.query.redirect`：仅接受站内相对路径（拒绝外站/`//`/反斜杠/控制字符/`/login`）；若指向 `/iot` 子树（`/iot`、`/iot/`、`/iot?...` 等）必须 `window.location.assign(redirect)` 整页跳转（不能 `router.push`），其余站内路径沿用 `router.push`。退出使用同源 `POST /api/auth/logout`（Cookie-only 可用，无额外 CSRF/Content-Type 要求），清除会话后 `/iot/` 立即回到 `/login?redirect=%2Fiot%2F`。
+- 所有 API 错误展示后端 `error.message`；加载态/空态/禁用态；移动端可用（侧栏折叠为顶部导航）。
+- 前端不直接使用绝对 `http://192.168.1.253` 或写死端口（同源相对路径 / `location.origin`），便于 80 端口、反向代理/换 IP。
+
+## 6. 测试与验收
+
+- 必测：auth 登录/错密/限速、未授权 401；system status 字段；nathub 校验与状态；proxy 链接解析（vmess/vless/trojan/ss/hysteria2/tuic）、订阅 import、节点 CRUD/激活、规则校验、sing-box/xray 配置生成（含规则/直连/阻断）、speedtest（本地假服务器）、start 无核心 409；**`proxy.Overview` 空库 JSON 的 `subscriptions`/`nodes`/`rules` 为 `[]` 而非 `null`（`overview_test.go`），列表接口空库同样为 `[]`**；site 页面 CRUD/公开访问/文件上传下载删除/路径穿越拒绝；music 本地曲库扫描/流 Range/播放列表/电台 CRUD/反代流（本地 httptest 上游）/输出能力；**自建电台 MP3 探测、CRUD/校验/非 MP3 过滤与 warnings、顺序/随机/单曲循环时间线、多听众并发流与中途加入对齐、自动下一首与循环、断流 503、重启恢复、旧 data.json 兼容、公开 M3U/播放页/转义与 CSP**；**`/iot` 面板 SSO 反代（fake upstream：未登录 API 401 `sso_required` + `Cache-Control: no-store`、未登录 GET `/iot`/`/iot/` 302 `Location=/login?redirect=<QueryEscape(RequestURI)>` 且编码正确、上游 0 命中、已登录注入正确 `X-FireRouter-User` 与 HMAC-SHA256 小写 hex、客户端伪造多值/大小写 `X-FireRouter-*` 全部剥除、面板 Bearer/client `Authorization` 与旧 `cca80iot_session` 不透传而 `cca80_session`/其余 Cookie/`X-CSRF`/`X-Forwarded-*`/查询串/路径保留、Cookie 失效但有效 Bearer 仍通过、密钥缺失/目录/空/非 hex fail-closed 503 `sso_unavailable` 且上游 0 命中、`CCA80_IOT_SSO_KEY_FILE` 环境变量覆盖、`/iotx` 仍面板 SPA、SSE 带 SSO 实时 hello、路径不 StripPrefix、≥1MiB body、上游不可达 502 `iot_unavailable`、面板 Cookie-only logout 后 `/iot/` 302 `/login?redirect=%2Fiot%2F` 且 API 401）**；`Login.vue` redirect 过滤与 `/iot` 整页跳转（`window.location.assign`）由构建检查/浏览器验收覆盖；WiFi/BT helper 参数校验（fake helper）；静态首页/PWA 资源；前端构建产物存在且无 8080/8090 入口引用。
+- 管理 IP 必测：`ValidateMgmtCIDR` 表驱动（`192.168.10.253/24`、`192.168.11.253/24`、裸 IP→`/24`、拒绝网络/广播/组播/`0.0.0.0/8`/loopback/link-local/前缀越界、与额外 IP 冲突由 helper 判定）；`ValidateExtraCIDRs` 新语义（不再硬编码拒 `.253`、重复条目拒绝、mgmt=`.253` 时 helper 拒 `.253`、mgmt=`.250` 时 `.253` 可作为额外地址）；`helperclient` 父 ctx 取消后子命令仍按超时完成且不被杀（`TestCallSurvivesParentContextCancel`）；fake-helper 集成测试 `PUT /api/network/mgmt-ip` 正确转发 `mgmt-set --cidr <规范化 CIDR>`、非法 mgmt 面板 400 且不调用 helper、额外 `.253` 转发 helper 后冲突 502；`ui-smoke` 断言 `/network` 管理卡标题/输入值/按钮、额外 textarea 初始空、旧「受保护不可填写」不存在、新提示存在、受保护文案更新。
+- 蓝牙配对必测：`NormalizeBTMAC` 表驱动（大小写兼容规范大写、拒绝空/短/非法字符/连字符/广播 `FF:FF:FF:FF:FF:FF`）；`parseBTInfo`/`parseBTShow`/`parseBTDevices` 去 ANSI/CR 与 `Paired:/Connected:/Trusted:` 解析；失败原因映射（not available/AuthenticationFailed/timeout/ConnectionFailed）与配对错误文案包含 SSH 交互提示；fake-helper 集成测试断言 4 个新 API 正确转发 `bt-pair|bt-connect|bt-disconnect|bt-remove --mac <大写 MAC>`、非法/空/广播 MAC 400 且 helper 0 调用、helper 领域错误 409 保留 code/message、未知 helper 错误 502 不吞；`ui-smoke` 通过 CDP Fetch mock `/api/bluetooth/devices` 三态设备断言配对/连接/断开/移除配对按钮与说明文案、390px 移动端页面不溢出。
+- 集成测试文件：`tests/intg-api.test.cjs`（test-dev 产权），node:test，启动 `CCA80_BIN`（默认 `E:\work\cca80\panel\dist\cca80-panel.exe`），临时 `CCA80_DATA_DIR`、随机端口、fake helper 脚本（Node 生成）验证 helper 调用参数；逐项断言；结束后清进程/临时目录。IoT 反代单测位于 `internal/app/iotproxy_test.go`（使用 `httptest` 假 IoT 上游）。
+- 真机验收：部署后 `http://192.168.1.253/healthz`（80）、`http://192.168.1.253/` 首页/静态资源 200、登录（不重置现有密码）、全部 GET API（含 `/api/proxy/overview` 集合为数组、核心 `installed:true`）、站点 CRUD/公开访问、代理生成（无节点时清晰提示；临时测试节点验证后可清理，不启动真实代理）、曲库/流/播放列表、自建电台流/M3U/播放页（80 下绝对地址基于请求 Host）、旧电台流反代、helper 只读调用（WiFi 状态等）、蓝牙状态与蓝牙配对/连接/断开/移除 API（非法 MAC 400 `invalid_argument`、不存在/未扫描 MAC 4 操作快速 409 可读错误且不挂起、不改变已配对状态；真实配对需用户用真实设备点击验证）、RSS<30MB、`ss` 确认面板仅 80 监听、8080 无监听且访问失败、`cca80-iot` HTTP `127.0.0.1:8090` 仅本机回环且外部连接被拒绝、MQTT `1883` 可达且 PID/服务未被改动、relayd/SSH/.253 未受影响；**firerouterIoT 内嵌 + 单登录（面板登录一次，现行口径）**：未登录 `GET /iot`/`/iot/`/`/iot/devices` 302 `/login?redirect=%2Fiot%2Fdevices`（`no-store`）、`/iot/api/healthz` 与 `/iot/api/events/stream` 401 `sso_required`；面板登录 Cookie 后 `/iot`、`/iot/` 302 `/iot/devices`，`/iot/devices`（含 `/iot/rules|logs|settings|system`）返回面板 firerouter SPA（内嵌 firerouterIoT 视图，不再返回 IoT 独立页面），旧 `/iot/manifest.webmanifest|sw.js|styles.css|favicon.svg|index.html|js/*` 等旧静态路径无论是否登录/任意方法均 404 JSON `not_found` + `no-store`（不返回 SPA/不 302/IoT 上游 0 命中），非 GET 非 API 真实 SPA 路由返回 405 JSON；`/iot/api/healthz` 200、`/iot/api/auth/me` 200 `sso=true username=admin`、`/iot/api/devices|rules|rule-logs|settings|system/status` 经面板代理 200、SSE `/iot/api/events/stream` 收到 `event: hello`；浏览器未登录 `/iot/` 落到面板登录页，填 `admin` 登录一次后进入面板 `/iot/devices`（firerouter 壳 + `firerouterIoT` 设备页 + SSE 已连接，无 `CC-A80 IoT` 独立页/登录页）；SSE 仅在 IoT 路由建立，离开路由/`pagehide` 关闭，`ui-smoke` 断言设备/规则/日志/设置/系统 5 项与移动端无溢出；同源 Cookie-only `POST /api/auth/logout` 200 清 `cca80_session` 后 `/iot*` 页面立即回 `/login?redirect=%2Fiot%2Fdevices`、旧 Cookie 访问 `/iot/api/*` 401；`ui-smoke` 保留首页侧栏与磁贴入口、`/proxy` 正文/空态、390px 移动端与 `/login` 测量断言；旧 IoT manifest 缺 `crossorigin` 告警不再出现（当前 `consoleErrors=[]`、`expectedAuthProbes=6`）；**`/login` 通过 `getComputedStyle`/`getBoundingClientRect` 断言用户名与密码框宽度（≤1px 误差）、高度、字号、padding、border、radius、背景、focus 一致，标签/按钮对齐，桌面与 390px 无溢出，并保存 `docs/ui-login.png`、`docs/ui-login-mobile.png`；新增 `docs/ui-network.png` 与 `/network` 管理 IP 断言**。禁止重启板子；不得实际切换 WiFi（用校验/模拟，记录在豁免台账）；管理 IP 真机变更仅允许在已确认 systemd timer 自动回滚可用时执行，必须包含同网段流程 A（确认保持后恢复）与流程 B（不确认等待自动回滚），最终恢复 `192.168.1.253/24`、无 pending、relayd/panel/iot 全 active，并在报告记录最终哈希与豁免。
+
+## 7. 构建与部署（总工执行）
+
+- 前端：`cd web && npm install && npm run build` → `web/dist`。
+- 后端：`CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version=1.0.0" -o dist/cca80-panel ./cmd/cca80-panel`；helper 同理 → `dist/cca80-panel-helper`；Windows 测试二进制 `dist/cca80-panel.exe`。
+- 板端：`/opt/cca80-panel/cca80-panel`、`/usr/local/libexec/cca80-panel-helper`、`/var/lib/cca80-panel`（cca80:cca80）、`/etc/cca80-panel/panel.env`（模板默认 `CCA80_ADDR=0.0.0.0:80`；已有文件保留不覆盖）、`/etc/systemd/system/cca80-panel.service`（`AmbientCapabilities=CAP_NET_BIND_SERVICE` + `SupplementaryGroups=firerouter-sso`）、`/etc/sudoers.d/cca80-panel`。SSO 权限由 `install-board.sh` 幂等维护：系统组 `firerouter-sso` 存在且包含 `cca80`；`/etc/firerouter` `root:root 0755`；`/etc/firerouter/sso.key` 若不存在则 noclobber 原子生成 64 位 hex，若已存在（如 IoT 先创建）绝不覆盖，统一 `root:firerouter-sso 0640`；日志仅打印权限/位数，不打印密钥。部署脚本不得修改 `cca80-iot` 代码/服务/数据库/密码、`8090`/`1883` 监听及 WiFi/netplan/SSH 配置，不重启 `cca80-iot` 与板子；只重启 `cca80-panel.service`。`/iot` 反向代理默认上游固定 `http://127.0.0.1:8090`（仅本机回环，不对外）。代理核心 `/usr/local/bin/sing-box` 1.14.11 与 `/usr/local/bin/xray` 26.12.22 随板端环境保留，部署脚本不改动/不覆盖核心二进制。
+- 管理 IP 相关部署/预检：`install-board.sh` 与 `scripts/deploy.sh` 预检不再写死 `192.168.1.253`，从 `10-mgmt-label.conf`（回退 `/etc/default/cca80-relayd`）读取当前管理 CIDR，校验 `br0` 持有该 CIDR 且 `relayd.service` active；`scripts/deploy.sh` 支持 `CCA80_HOST`（默认 `192.168.1.253`），`deploy.ps1` 支持 `-TargetHost` / `CCA80_HOST`。relayd 动态文件（`E:\work\cca80\relayd\{relayd.service,cca80-relayd-pre.sh,cca80-relayd-guard.sh}`）安装到 `/etc/systemd/system/relayd.service`、`/usr/local/sbin/cca80-relayd-pre.sh`、`/usr/local/sbin/cca80-relayd-guard.sh`，首次以当前管理 IP 初始化 `/etc/default/cca80-relayd`（`MGMT_IP`/`MGMT_CIDR`，0644）并 `daemon-reload` + `systemctl restart relayd.service` 验证 pre 检查通过、relayd active、rules/table 16800 `src` 当前 IP；guard 在两阶段 pending/回滚 timer 活动期间跳过重启 relayd。`relayd/deploy-relayd.sh` 会执行 `netplan apply`（可能扰动 WiFi），管理 IP 变更/relayd 脚本更新不要直接运行它；该脚本仅在 `10-mgmt-label.conf`/env 不存在时初始化，不覆盖现有文件。

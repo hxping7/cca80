@@ -1,0 +1,42 @@
+=== board snapshot after /iot/ prefix deploy: 2026-12-25T05:19:56Z ===
+-- listeners --
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                                   
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=790,fd=6))            
+LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=10889,fd=8))     
+LISTEN 0      4096               *:8090            *:*    users:(("cca80-iot",pid=10889,fd=10))    
+LISTEN 0      4096               *:80              *:*    users:(("cca80-panel",pid=8509,fd=3))    
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=790,fd=7))            
+-- services --
+cca80-panel=active relayd=active bluetooth=active cca80-iot=active 
+-- binary --
+-rwxr-xr-x 1 root root 13893792 Dec 25 05:10 /opt/cca80-iot/cca80-iot
+c65ce45eadf0c56f593c78290c2b7c9b74792d6b2ff70d28274125fa88514c66  /opt/cca80-iot/cca80-iot
+-- config (kept) --
+-rw-r----- 1 root cca80-iot 458 Dec 25 01:14 /etc/cca80-iot/config.json
+2afd098b4b9fb844acf686f2c581f1c232c7e4bb5d0d8a0eb98602be341a73af  /etc/cca80-iot/config.json
+-- data dir --
+total 668
+drwxr-x---  2 cca80-iot cca80-iot   4096 Dec 25 05:15 .
+drwxr-xr-x 23 root      root        4096 Dec 25 01:14 ..
+-rw-------  1 cca80-iot cca80-iot 126976 Dec 25 05:15 iot.db
+-rw-------  1 cca80-iot cca80-iot  32768 Dec 25 05:19 iot.db-shm
+-rw-------  1 cca80-iot cca80-iot 515032 Dec 25 05:19 iot.db-wal
+664K	/var/lib/cca80-iot
+-- boot / uptime --
+2026-12-24 16:54:12
+up 12 hours, 25 minutes
+-- gateway health (loopback) --
+root:   {"build_time":"2026-12-25T05:08:50Z","commit":"nogit","status":"ok","time":1798175997234,"uptime_sec":252,"version":"0.1.0"}
+prefix: {"build_time":"2026-12-25T05:08:50Z","commit":"nogit","status":"ok","time":1798175997318,"uptime_sec":252,"version":"0.1.0"}
+iot301: 301 http://127.0.0.1:8090/iot/
+-- gateway log (startup line has mount=) --
+Dec 25 05:12:28 cubieboard4 cca80-iot[10454]: time=2026-12-25T05:12:28.379Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://[::]:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca8
+Dec 25 05:15:44 cubieboard4 cca80-iot[10889]: time=2026-12-25T05:15:44.700Z level=INFO msg="mqtt broker listening" component=mqtt bind=0.0.0.0 port=1883
+Dec 25 05:15:44 cubieboard4 cca80-iot[10889]: time=2026-12-25T05:15:44.720Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://[::]:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca8
+-- panel on port 80 --
+panel_root: 200  panel_8080: 000
+panel_iot80_healthz_first80: <!doctype html><html lang="zh-CN">  <head>    <meta charset="UTF-8" />    <l
+-- residue check --
+(no acceptance processes)
+(no webhook tmp files)
+/tmp/cca80-iot-deploy

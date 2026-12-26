@@ -1,0 +1,87 @@
+Warning: Permanently added '192.168.1.253' (ED25519) to the list of known hosts.
+=== board snapshot: cca80-iot loopback HTTP bind  2026-12-25T12:11:19Z ===
+--- identity / boot ---
+date_utc=2026-12-25T12:11:19Z  boot=2026-12-24 16:54:12  uptime=up 19 hours, 17 minutes
+--- binary ---
+-rwxr-xr-x 1 root root 13893792 Dec 25 12:02 /opt/cca80-iot/cca80-iot
+9fd1cc7204f0ec858df3ef79f27a5e2a0ac0829a7855ed950ef11c7adeb14f73  /opt/cca80-iot/cca80-iot
+version: cca80-iot 0.1.0 (commit nogit, built 2026-12-25T12:01:42Z)
+--- config.json (migrated) ---
+-rw-r----- 1 root cca80-iot 460 Dec 25 12:02 /etc/cca80-iot/config.json
+-rw-r----- 1 root cca80-iot 458 Dec 25 01:14 /etc/cca80-iot/config.json.bak-20261225T120242Z
+75c7c3050b57dd08c3bddcf7058059d9cb04c6ff07700cc022f62bcb551c0dbd  /etc/cca80-iot/config.json
+{
+  "http_bind": "127.0.0.1",
+  "http_port": 8090,
+  "data_dir": "/var/lib/cca80-iot",
+  "log_level": "info",
+  "mqtt_bind": "0.0.0.0",
+  "mqtt_port": 1883,
+  "ble": {
+    "enabled": true,
+    "hci": "hci0",
+    "helper_path": "/usr/local/libexec/cca80-iot-helper",
+    "sudo_path": "sudo",
+    "scan_duration_sec": 8,
+    "periodic_scan": true,
+    "scan_interval_sec": 60,
+    "online_timeout_sec": 90,
+    "fake": false,
+    "recover_cooldown_sec": 30
+  }
+}
+http_bind=127.0.0.1
+mqtt_bind=0.0.0.0
+--- diff config vs backup ---
+2c2
+<   "http_bind": "0.0.0.0",
+---
+>   "http_bind": "127.0.0.1",
+--- data dir ---
+total 416
+-rw------- 1 cca80-iot cca80-iot 139264 Dec 25 12:10 iot.db
+-rw------- 1 cca80-iot cca80-iot  32768 Dec 25 12:10 iot.db-shm
+-rw------- 1 cca80-iot cca80-iot 251352 Dec 25 12:11 iot.db-wal
+420K	/var/lib/cca80-iot
+--- listeners (ss -ltnp) ---
+LISTEN 0      4096       127.0.0.1:8090      0.0.0.0:*    users:(("cca80-iot",pid=32601,fd=10))    
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=790,fd=6))            
+LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=32601,fd=8))     
+LISTEN 0      4096               *:80              *:*    users:(("cca80-panel",pid=29074,fd=3))   
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=790,fd=7))            
+--- listeners filtered: http 8090 / mqtt 1883 ---
+127.0.0.1:8090
+*:1883
+--- services ---
+cca80-panel=active relayd=active bluetooth=active cca80-iot=active 
+panel_enabled=enabled  iot_enabled=enabled
+--- gateway startup log (last start) ---
+Dec 25 12:07:56 cubieboard4 cca80-iot[32255]: time=2026-12-25T12:07:56.050Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=35 ble_available=true ble_state=available
+Dec 25 12:10:11 cubieboard4 cca80-iot[32601]: time=2026-12-25T12:10:11.456Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=36 ble_available=true ble_state=available
+--- on-board reachability ---
+loopback 127.0.0.1:8090 /api/healthz       -> 200
+loopback 127.0.0.1:8090 /iot/api/healthz   -> 200
+loopback 127.0.0.1:8090 /iot?x=1           -> 301 http://127.0.0.1:8090/iot/?x=1
+loopback 127.0.0.1:8090 /                  -> 200
+non-loopback 192.168.1.45:8090 (wlan0)     -> 000
+non-loopback 192.168.1.253:8090 (br0)      -> 000
+panel :80 /                                -> 200 text/html; charset=utf-8 720
+panel :80 /iot/api/healthz                 -> {"build_time":"2026-12-25T12:01:42Z","commit":"nogit","status":"ok","time":1798200681702,"uptime_sec":70,"version":"0.1.0"}
+panel :80 /iot/                            -> 200 text/html; charset=utf-8 487
+mqtt 192.168.1.253:1883 tcp connect        -> open
+--- gateway process / rss ---
+MainPID=32601 rss_kb=19188 mem_current=8048640 mem_peak=9011200
+--- network unchanged ---
+br0              UP             192.168.1.253/24 fe80::6e6:76ff:fe32:f775/64 
+wlan0            UP             192.168.1.45/24 metric 600 fe80::6e6:76ff:fe32:f775/64 
+--- leftover checks ---
+acceptance webhook procs: 0
+tmp acc files: 0
+deploy stage dir: /tmp/cca80-iot-deploy
+--- db counts (python3 sqlite3, read-only) ---
+devices=35
+rules=0
+rule_logs=16
+audit_logs=162
+mqtt_users=0
+users=1

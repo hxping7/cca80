@@ -1,0 +1,31 @@
+#!/bin/sh
+# S40wifi: bring up AP6330 (brcmfmac) WiFi and DHCP on wlan0
+
+case "$1" in
+start)
+	echo "Starting WiFi (AP6330) ..."
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		[ -d /sys/class/net/wlan0 ] && break
+		sleep 1
+	done
+	ip link set wlan0 up
+	wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant.conf -D nl80211 -f /var/log/wpa_supplicant.log
+	(
+		for i in $(seq 1 40); do
+			wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED" && break
+			sleep 1
+		done
+		udhcpc -i wlan0 -b -R -s /etc/udhcpc-simple.sh -x hostname:cca80 -t 10 -T 3 -A 5
+	) &
+	;;
+stop)
+	killall udhcpc 2>/dev/null
+	killall wpa_supplicant 2>/dev/null
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+esac
+exit 0

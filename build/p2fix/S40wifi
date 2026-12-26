@@ -1,0 +1,55 @@
+#!/bin/sh
+# S40wifi: bring up AP6330 (brcmfmac) WiFi and DHCP on wlan0
+
+ensure_sdio() {
+	for i in $(seq 1 15); do
+		if [ -d /sys/bus/sdio/devices/mmc1:0001:1 ]; then
+			echo "SDIO card mmc1:0001:1 present (after ${i}s)"
+			return 0
+		fi
+		sleep 1
+	done
+	echo "SDIO card not found, rebinding 1c10000.mmc ..."
+	echo 1c10000.mmc > /sys/bus/platform/drivers/sunxi-mmc/unbind 2>/dev/null
+	sleep 1
+	echo 1c10000.mmc > /sys/bus/platform/drivers/sunxi-mmc/bind 2>/dev/null
+	for i in $(seq 1 20); do
+		if [ -d /sys/bus/sdio/devices/mmc1:0001:1 ]; then
+			echo "SDIO card appeared after rebind (${i}s)"
+			return 0
+		fi
+		sleep 1
+	done
+	echo "SDIO card STILL missing"
+	return 1
+}
+
+case "$1" in
+start)
+	echo "Starting WiFi (AP6330) ..."
+	ensure_sdio
+	for i in $(seq 1 20); do
+		[ -d /sys/class/net/wlan0 ] && break
+		sleep 1
+	done
+	ip link set wlan0 up
+	wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant.conf -D nl80211 -f /var/log/wpa_supplicant.log
+	(
+		for i in $(seq 1 60); do
+			wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED" && break
+			sleep 1
+		done
+		udhcpc -i wlan0 -b -R -s /etc/udhcpc-simple.sh -x hostname:cca80 -t 10 -T 3 -A 5
+	) &
+	;;
+stop)
+	killall udhcpc 2>/dev/null
+	killall wpa_supplicant 2>/dev/null
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+esac
+exit 0

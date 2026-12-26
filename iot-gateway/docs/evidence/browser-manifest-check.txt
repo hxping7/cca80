@@ -1,0 +1,15 @@
+=== authenticated manifest/SSO check 2026-12-25T17:17:40.522Z origin=http://192.168.1.253 ===
+PASS  panel login 200 (session cookie set in browser context)  |  status=200 token=true
+FAIL  /iot/#/login with panel session -> console #/devices (no IoT login / no password form)  |  url=/iot/devices#/login title="firerouter · firerouterIoT 设备" hash=#/login pw=0 iotLogin=false text="firerouter Armbian 设备管理控制台 ▦ 磁贴桌面 ⚙ 系统状态 🌐 网络与 WiFi ✱ 蓝牙 ⬡ NatHub ⇄ 代理管理 ❖ 个人站点 ♪ 音乐 ◈ firerouterIoT 📡 设备 🧩 规则 📋 日志 🛠 设置 🖥 系统 主机：cubieboard4 版本：1.0.0 fire"
+PASS  /iot/api/auth/me 200 sso:true username=admin  |  {"status":200,"body":{"expires_at":0,"must_change_password":false,"sso":true,"sso_user":"admin","username":"admin"}}
+FAIL  /iot/manifest.webmanifest with credentials -> 200 JSON (name=CC-A80 IoT Gateway, icons[favicon.svg])  |  status=200 ct=text/html; charset=utf-8 bytes=853 name=null
+PASS  contrast: credentials=omit still yields panel login HTML 302 target (old failure mode)  |  status=200 ct=text/html; charset=utf-8 html=true
+FAIL  /iot/api/settings -> site_name=firerouterIoT  |  {"status":200}
+FAIL  CDP Page.getAppManifest: no errors, url=/iot/manifest.webmanifest, parsed name ok  |  url=http://192.168.1.253/manifest.webmanifest errors=[] dataBytes=796 parsedName=
+PASS  no "Manifest:"/"Syntax error" console messages or browser log errors  |  console=[] logs=[] pageErrors=[]
+FAIL  browser manifest request -> 200 JSON  |  []
+PASS  SSE /iot/api/events/stream connected (200) in SSO mode  |  [{"url":"http://192.168.1.253/iot/api/events/stream","status":200,"ct":"text/event-stream; charset=utf-8"}]
+PASS  no HTTP >=400 responses during console load  |  []
+PASS  panel logout 200  |  status=200
+FAIL  after logout, /iot/ goes back to panel login page  |  url=/login?redirect=%2Fiot%2Fdevices
+=== SUMMARY pass=7 fail=6 ===

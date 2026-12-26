@@ -1,0 +1,41 @@
+# CC-A80 relayd pseudo-bridge:
+#   wlan0 = 3-address station (DHCP business IP)
+#   br0   = eth0 + ccadummy0 bridge (dummy keeps carrier up without eth0 link);
+#           fixed management IP 192.168.1.253/24 (label br0:1)
+# relayd -I br0 -i wlan0 -D -L 192.168.1.253 proxies ARP/DHCP and routes L2 clients' traffic
+# out wlan0 (upstream sees only wlan0 MAC, multiple client IPs).
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: no
+      dhcp6: no
+      optional: true
+  wifis:
+    wlan0:
+      dhcp4: true
+      dhcp6: no
+      optional: true
+      regulatory-domain: CN
+      access-points:
+        "YOUR_WIFI_SSID":
+          password: "YOUR_WIFI_PASSWORD"
+      routes:
+        - to: default
+          via: 192.168.1.254
+          metric: 600
+      nameservers:
+        addresses: [223.5.5.5, 114.114.114.114]
+  dummy-devices:
+    ccadummy0:
+      dhcp4: no
+      dhcp6: no
+  bridges:
+    br0:
+      interfaces:
+        - eth0
+        - ccadummy0
+      macaddress: "04:e6:76:32:f7:75"
+      dhcp4: no
+      dhcp6: no

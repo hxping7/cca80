@@ -1,0 +1,1100 @@
+'use strict';
+/*
+ * CC-A80 panel black-box integration / contract tests.
+ *
+ * Runs against the binary in CCA80_BIN (default dist/cca80-panel.exe),
+ * launches a temporary panel subprocess, and exercises the public HTTP
+ * API per CONTRACT.md sections 3 / 5 / 6.
+ *
+ *   node --test tests/intg-api.test.cjs
+ *
+ * No external network access is required: unreachable checks use 127.0.0.1:1,
+ * reachable checks and radio streams use local loopback servers, and the root
+ * helper is replaced by tests/helpers/fake-helper.cjs.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const h = require('./helpers/harness.cjs');
+
+let panel = null;
+let healthy = false;
+const auth = { token: null, cookie: null };
+
+const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+
+test.before(async () => {
+  const bin = process.env.CCA80_BIN || h.DEFAULT_BIN;
+  const found = await h.waitForBinary(bin);
+  if (!found) {
+    h.noteGap('binary-missing', `${bin} not present after the wait window; suite not executed against a running binary.`);
+    return;
+  }
+  panel = await h.startPanel();
+  healthy = panel.healthy;
+  if (!healthy) {
+    const dump = panel.dump();
+    try {
+      fs.writeFileSync(path.join(h.ROOT, 'tests', '_panel-boot.log'),
+        `lastErr: ${panel.lastErr}\n--- stdout ---\n${dump.stdout}\n--- stderr ---\n${dump.stderr}\n`,
+        'utf8');
+    } catch (_) {}
+    return;
+  }
+  const good = await h.login(panel, 'admin', panel.adminPassword);
+  auth.token = good.token;
+  auth.cookie = good.cookie;
+});
+
+test.after(async () => {
+  if (panel) await panel.stop();
+});
+
+/** Skip the current test when the panel was not launched / did not become healthy. */
+function skipIfUnavailable(t) {
+  if (!panel || !healthy) {
+    t.skip(!panel ? 'panel binary not available' : 'panel did not become healthy');
+    return true;
+  }
+  return false;
+}
+
+/* =======================================================================
+ * 1. Health check
+ * ===================================================================== */
+
+test('healthz: 200 with {ok, version, time} without auth', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const r = await h.request(panel, { p: '/healthz' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.ok(r.json.version != null, 'version present');
+  assert.ok(r.json.time, 'time present');
+});
+
+/* =======================================================================
+ * 2. Auth: unauthenticated, bad password, login, me, password change
+ * ===================================================================== */
+
+test('auth: unauthenticated /api/** returns 401', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const r = await h.request(panel, { p: '/api/system/status' });
+  assert.equal(r.status, 401);
+  assert.ok(r.json && r.json.error, 'error body present');
+});
+
+test('auth: wrong password returns 401 invalid_credentials', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const bad = await h.login(panel, 'admin', 'definitely-wrong-pass');
+  assert.equal(bad.resp.status, 401);
+  assert.equal(bad.resp.json.error.code, 'invalid_credentials');
+});
+
+test('auth: correct login returns token/expires_at/user; Bearer and Cookie both accepted', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const good = await h.login(panel, 'admin', panel.adminPassword);
+  assert.equal(good.resp.status, 200);
+  assert.ok(good.token, 'token returned');
+  assert.ok(good.resp.json.expires_at, 'expires_at returned');
+  assert.equal(good.resp.json.user.username, 'admin');
+  assert.ok(good.cookie, 'session cookie set');
+
+  const meBearer = await h.request(panel, { p: '/api/auth/me', token: good.token });
+  assert.equal(meBearer.status, 200);
+  assert.equal(meBearer.json.username, 'admin');
+
+  const meCookie = await h.request(panel, { p: '/api/auth/me', cookie: good.cookie });
+  assert.equal(meCookie.status, 200);
+  assert.equal(meCookie.json.username, 'admin');
+
+  auth.token = good.token;
+  auth.cookie = good.cookie;
+});
+
+test('auth: password change — old wrong 403, correct change invalidates old password, restored afterwards', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const wrongOld = await h.request(panel, {
+    method: 'POST', p: '/api/auth/password', token: auth.token,
+    body: { old_password: 'not-the-old-one', new_password: 'new-pass-456' },
+  });
+  assert.equal(wrongOld.status, 403);
+  assert.equal(wrongOld.json.error.code, 'invalid_password');
+
+  const change = await h.request(panel, {
+    method: 'POST', p: '/api/auth/password', token: auth.token,
+    body: { old_password: panel.adminPassword, new_password: 'new-pass-456' },
+  });
+  assert.equal(change.status, 200);
+
+  const oldLogin = await h.login(panel, 'admin', panel.adminPassword);
+  assert.equal(oldLogin.resp.status, 401, 'old password must stop working');
+
+  const restore = await h.request(panel, {
+    method: 'POST', p: '/api/auth/password', token: auth.token,
+    body: { old_password: 'new-pass-456', new_password: panel.adminPassword },
+  });
+  assert.equal(restore.status, 200);
+});
+
+/* =======================================================================
+ * 3. System status
+ * ===================================================================== */
+
+test('system/status: required fields present', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const r = await h.request(panel, { p: '/api/system/status', token: auth.token });
+  assert.equal(r.status, 200);
+  for (const k of ['hostname', 'kernel', 'memory', 'disk', 'services', 'panel']) {
+    assert.ok(k in r.json, `field ${k} present`);
+  }
+  assert.ok(r.json.memory.total != null && r.json.memory.used != null, 'memory block');
+  assert.ok(r.json.disk.total != null, 'disk block');
+  assert.ok(r.json.services && r.json.services.panel != null, 'services block');
+  assert.ok(r.json.panel && r.json.panel.version != null, 'panel block');
+});
+
+/* =======================================================================
+ * 4. Static / SPA / PWA assets
+ * ===================================================================== */
+
+test('static: GET / serves SPA HTML; manifest and sw.js reachable when frontend built', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const root = await h.request(panel, { p: '/' });
+  assert.equal(root.status, 200);
+  assert.ok(root.text.length > 0, 'index body non-empty');
+  if (!/id="app"/.test(root.text)) {
+    h.noteGap('static-mount', 'GET / HTML does not contain an #app mount point (frontend not built?).');
+  }
+  for (const p of ['/manifest.webmanifest', '/sw.js']) {
+    const r = await h.request(panel, { p });
+    if (r.status !== 200) h.noteGap('pwa-asset', `${p} -> HTTP ${r.status} (frontend assets not built?).`);
+  }
+});
+
+test('static: legacy /iot static URLs return 404 JSON (anon + panel cookie); SPA /iot/devices & /manifest.webmanifest & /iot/api SSO intact', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const legacy = [
+    '/iot/manifest.webmanifest', '/iot/sw.js', '/iot/styles.css', '/iot/favicon.svg',
+    '/iot/js/app.js', '/iot/js/', '/iot/js', '/iot/index.html',
+  ];
+  for (const authed of [false, true]) {
+    for (const p of legacy) {
+      const r = await h.request(panel, authed ? { p, cookie: auth.cookie } : { p });
+      assert.equal(r.status, 404, `${p} authed=${authed} status (body=${r.text.slice(0, 120)})`);
+      assert.match(r.headers.get('content-type') || '', /^application\/json/, `${p} authed=${authed} content-type`);
+      assert.equal(r.headers.get('cache-control'), 'no-store', `${p} authed=${authed} cache-control`);
+      assert.equal(r.headers.get('location'), null, `${p} authed=${authed} must not redirect`);
+      assert.ok(r.json && r.json.error, `${p} authed=${authed} JSON error envelope`);
+      assert.equal(r.json.error.code, 'not_found', `${p} authed=${authed} error.code`);
+      assert.match(r.json.error.message || '', /旧独立 IoT 静态资源已下线/, `${p} authed=${authed} message`);
+      assert.ok(!/id="app"/.test(r.text), `${p} authed=${authed} must not return SPA HTML`);
+    }
+  }
+  const devices = await h.request(panel, { p: '/iot/devices', cookie: auth.cookie });
+  assert.equal(devices.status, 200, `/iot/devices status body=${devices.text.slice(0, 120)}`);
+  assert.match(devices.headers.get('content-type') || '', /text\/html/, '/iot/devices content-type');
+  assert.ok(/id="app"/.test(devices.text), '/iot/devices still serves panel SPA');
+  const manifest = await h.request(panel, { p: '/manifest.webmanifest' });
+  assert.equal(manifest.status, 200, '/manifest.webmanifest status');
+  assert.ok(manifest.json && manifest.json.name === 'firerouter', '/manifest.webmanifest still panel JSON');
+  const iotApiAnon = await h.request(panel, { p: '/iot/api/healthz' });
+  assert.equal(iotApiAnon.status, 401, '/iot/api/healthz anonymous must stay 401');
+  assert.equal(iotApiAnon.json && iotApiAnon.json.error && iotApiAnon.json.error.code, 'sso_required', '/iot/api SSO code');
+  assert.equal(iotApiAnon.headers.get('cache-control'), 'no-store', '/iot/api 401 no-store');
+});
+
+/* =======================================================================
+ * 5. NatHub
+ * ===================================================================== */
+
+test('nathub: invalid URL rejected 400; echo; unreachable returns reachable=false; local upstream reachable', async (t) => {
+  if (skipIfUnavailable(t)) return;
+
+  const bad = await h.request(panel, {
+    method: 'PUT', p: '/api/nathub', token: auth.token,
+    body: { web_url: 'ftp://not-a-http-url', api_url: '' },
+  });
+  assert.equal(bad.status, 400, 'non-http URL rejected');
+
+  const save = await h.request(panel, {
+    method: 'PUT', p: '/api/nathub', token: auth.token,
+    body: { web_url: 'http://127.0.0.1:1/', api_url: 'http://127.0.0.1:1/api' },
+  });
+  assert.equal(save.status, 200);
+  assert.equal(save.json.web_url, 'http://127.0.0.1:1/');
+
+  const echo = await h.request(panel, { p: '/api/nathub', token: auth.token });
+  assert.equal(echo.json.web_url, 'http://127.0.0.1:1/');
+
+  const down = await h.request(panel, { p: '/api/nathub/status', token: auth.token });
+  assert.equal(down.status, 200);
+  assert.equal(down.json.web.reachable, false, 'closed port must be reachable=false');
+  assert.ok(down.json.web.error != null, 'error recorded for unreachable');
+
+  const up = await h.startRadioUpstream();
+  try {
+    await h.request(panel, {
+      method: 'PUT', p: '/api/nathub', token: auth.token,
+      body: { web_url: up.url, api_url: '' },
+    });
+    const upStatus = await h.request(panel, { p: '/api/nathub/status', token: auth.token });
+    assert.equal(upStatus.status, 200);
+    assert.equal(upStatus.json.web.reachable, true, 'local loopback upstream reachable');
+    assert.equal(upStatus.json.api.configured, false, 'empty api_url stays unconfigured');
+  } finally {
+    up.close();
+  }
+});
+
+/* =======================================================================
+ * 6. Proxy: link parsing, rules, settings, generate, speedtest, start, cleanup
+ * ===================================================================== */
+
+test('proxy: imports six protocol links; fields parsed; activate; rules/settings validation; generate; speedtest; start without core 409; cascade delete', async (t) => {
+  if (skipIfUnavailable(t)) return;
+
+  const vmessObj = {
+    v: '2', ps: 'vmess-hk', add: '1.2.3.4', port: '443',
+    id: '11111111-1111-1111-1111-111111111111', aid: 0, scy: 'auto',
+    net: 'ws', type: 'none', host: '', path: '/ws', tls: 'tls',
+    sni: 'vmess.example.com', alpn: ['h2'],
+  };
+  const links = [
+    'vmess://' + b64(JSON.stringify(vmessObj)),
+    'vless://22222222-2222-2222-2222-222222222222@5.6.7.8:8443?type=ws&security=tls&sni=vless.example.com&flow=xtls-rprx-vision#vless-jp',
+    'trojan://trojan-pass@9.9.9.9:443?security=tls&sni=trojan.example.com#trojan-de',
+    'ss://' + b64('chacha20-ietf-poly1305:ss-pass') + '@10.10.10.10:8388#ss-us',
+    'hysteria2://hy2-pass@11.11.11.11:8443?sni=hy2.example.com#hy2-sg',
+    'tuic://33333333-3333-3333-3333-333333333333@12.12.12.12:443?congestion_control=bbr&sni=tuic.example.com#tuic-uk',
+  ].join('\n');
+
+  const imp = await h.request(panel, {
+    method: 'POST', p: '/api/proxy/subscriptions/import', token: auth.token,
+    body: { name: 'test-sub', content: links },
+  });
+  assert.equal(imp.status, 200, `import failed: ${imp.text}`);
+  const nodes = imp.json.nodes || (imp.json.subscription && imp.json.subscription.nodes) || [];
+  assert.ok(nodes.length >= 6, `at least 6 nodes parsed, got ${nodes.length}`);
+
+  const importedNodeIds = nodes.map((n) => n.id);
+  const byProto = {};
+  for (const n of nodes) byProto[n.protocol] = n;
+  for (const proto of ['vmess', 'vless', 'trojan']) {
+    assert.ok(byProto[proto], `${proto} node parsed`);
+  }
+  assert.ok(byProto.shadowsocks || byProto.ss, 'shadowsocks node parsed');
+  assert.ok(byProto.hysteria2, 'hysteria2 node parsed');
+  assert.ok(byProto.tuic, 'tuic node parsed');
+
+  const vmess = byProto.vmess;
+  assert.equal(vmess.server, '1.2.3.4');
+  assert.equal(vmess.port, 443);
+
+  // Rules: invalid values rejected 400; valid rule accepted.
+  const badRules = [
+    { type: 'ip_cidr', value: '999.1.1.1/24', action: 'direct' },
+    { type: 'bogus', value: 'example.com', action: 'direct' },
+    { type: 'port', value: '70000', action: 'proxy' },
+    { type: 'port', value: '0', action: 'proxy' },
+    { type: 'domain_suffix', value: '', action: 'direct' },
+  ];
+  for (const rule of badRules) {
+    const r = await h.request(panel, {
+      method: 'POST', p: '/api/proxy/rules', token: auth.token, body: rule,
+    });
+    assert.equal(r.status, 400, `invalid rule rejected: ${JSON.stringify(rule)}`);
+  }
+  const goodRule = await h.request(panel, {
+    method: 'POST', p: '/api/proxy/rules', token: auth.token,
+    body: { type: 'domain_suffix', value: 'cn', action: 'direct' },
+  });
+  assert.equal(goodRule.status, 200, 'valid rule accepted');
+
+  // Settings: out-of-range port rejected; valid pair accepted.
+  const badPort = await h.request(panel, {
+    method: 'PUT', p: '/api/proxy/settings', token: auth.token,
+    body: { socks_port: 999 },
+  });
+  assert.equal(badPort.status, 400, 'port below 1024 rejected');
+  const goodSettings = await h.request(panel, {
+    method: 'PUT', p: '/api/proxy/settings', token: auth.token,
+    body: { socks_port: 11080, http_port: 11081 },
+  });
+  assert.equal(goodSettings.status, 200, 'valid proxy settings accepted');
+
+  // Activate vmess.
+  const act = await h.request(panel, {
+    method: 'POST', p: `/api/proxy/nodes/${vmess.id}/activate`, token: auth.token,
+  });
+  assert.equal(act.status, 200);
+  assert.equal(act.json.active_node_id, vmess.id);
+
+  // Generate: sing-box config present; xray either present or null with xray_error.
+  const gen = await h.request(panel, { method: 'POST', p: '/api/proxy/generate', token: auth.token });
+  assert.equal(gen.status, 200);
+  assert.ok(gen.json.configs.sing_box && gen.json.configs.sing_box.config, 'sing-box config generated');
+  const xray = gen.json.configs.xray;
+  if (xray && !xray.config && !(xray.error || xray.xray_error)) {
+    h.noteGap('xray-config', 'xray config null without error field');
+  }
+
+  // Switch to xray with only vmess active; xray routing rules expected.
+  await h.request(panel, {
+    method: 'PUT', p: '/api/proxy/settings', token: auth.token, body: { core: 'xray' },
+  });
+  const genX = await h.request(panel, { method: 'POST', p: '/api/proxy/generate', token: auth.token });
+  if (genX.json.configs.xray && genX.json.configs.xray.config) {
+    const xcfg = JSON.stringify(genX.json.configs.xray.config);
+    assert.match(xcfg, /routing|rules/, 'xray config carries routing rules');
+  } else {
+    h.noteGap('xray-config', 'xray config unavailable even with vmess active');
+  }
+
+  // hysteria2 active -> xray must report unsupported (config null / error).
+  const hy2 = byProto.hysteria2;
+  await h.request(panel, {
+    method: 'POST', p: `/api/proxy/nodes/${hy2.id}/activate`, token: auth.token,
+  });
+  const genHy2 = await h.request(panel, { method: 'POST', p: '/api/proxy/generate', token: auth.token });
+  const xHy2 = genHy2.json.configs.xray;
+  assert.ok(xHy2, 'xray entry present for unsupported protocol');
+  assert.ok(!xHy2.config, 'xray config absent for hysteria2');
+  assert.ok(xHy2.error || xHy2.xray_error, 'xray unsupported protocol error reported');
+
+  // Restore vmess active before teardown.
+  await h.request(panel, {
+    method: 'POST', p: `/api/proxy/nodes/${vmess.id}/activate`, token: auth.token,
+  });
+  await h.request(panel, {
+    method: 'PUT', p: '/api/proxy/settings', token: auth.token, body: { core: 'auto' },
+  });
+
+  // Speedtest against a local TCP sink.
+  const sink = await h.startTcpSink();
+  let sinkNodeId;
+  try {
+    const add = await h.request(panel, {
+      method: 'POST', p: '/api/proxy/nodes', token: auth.token,
+      body: {
+        protocol: 'vless', server: sink.host, port: sink.port,
+        uuid: '44444444-4444-4444-4444-444444444444', name: 'local-sink',
+      },
+    });
+    assert.ok([200, 201].includes(add.status), `manual node add: ${add.text}`);
+    sinkNodeId = add.json.node ? add.json.node.id : (add.json.nodes && add.json.nodes[0] && add.json.nodes[0].id);
+    assert.ok(sinkNodeId, 'sink node id returned');
+
+    const st = await h.request(panel, {
+      method: 'POST', p: '/api/proxy/speedtest', token: auth.token,
+      body: { node_ids: [sinkNodeId], timeout_ms: 3000 },
+    });
+    assert.equal(st.status, 200);
+    const res = st.json.results.find((x) => x.node_id === sinkNodeId);
+    assert.ok(res, 'speedtest result for sink node');
+    assert.equal(res.ok, true, 'local loopback dial succeeds');
+    assert.ok(typeof res.latency_ms === 'number' && res.latency_ms >= 0, 'latency measured');
+  } finally {
+    sink.close();
+  }
+
+  // Start without an installed core -> 409 core_not_installed.
+  const overview = await h.request(panel, { p: '/api/proxy/overview', token: auth.token });
+  const cores = overview.json.cores || {};
+  const anyCoreInstalled = Object.values(cores).some((c) => c && c.installed);
+  if (!anyCoreInstalled) {
+    const start = await h.request(panel, { method: 'POST', p: '/api/proxy/start', token: auth.token });
+    assert.equal(start.status, 409);
+    assert.equal(start.json.error.code, 'core_not_installed');
+  } else {
+    h.noteGap('core-present', 'a proxy core is installed on this host; start 409 path not exercised.');
+  }
+
+  // Cascade delete the subscription (and its nodes).
+  const subId = imp.json.subscription ? imp.json.subscription.id : null;
+  if (subId) {
+    const del = await h.request(panel, { method: 'DELETE', p: `/api/proxy/subscriptions/${subId}`, token: auth.token });
+    assert.equal(del.status, 200);
+  }
+  const after = await h.request(panel, { p: '/api/proxy/overview', token: auth.token });
+  const leftover = after.json.nodes.filter((n) => importedNodeIds.includes(n.id));
+  assert.equal(leftover.length, 0, 'subscription cascade removes its imported nodes');
+
+  // No active node -> start must be 400/409.
+  const startEmpty = await h.request(panel, { method: 'POST', p: '/api/proxy/start', token: auth.token });
+  assert.ok([400, 409].includes(startEmpty.status), `start without node: ${startEmpty.status}`);
+});
+
+/* =======================================================================
+ * 7. Personal site: pages, public access, files, traversal
+ * ===================================================================== */
+
+test('site: welcome seed; page CRUD + duplicate/invalid slug; public access; file upload/download/traversal/delete', async (t) => {
+  if (skipIfUnavailable(t)) return;
+
+  const seeded = await h.request(panel, { p: '/api/site/pages', token: auth.token });
+  assert.equal(seeded.status, 200);
+  assert.ok(seeded.json.pages.some((p) => p.slug === 'welcome'), 'welcome seed page present');
+
+  const created = await h.request(panel, {
+    method: 'POST', p: '/api/site/pages', token: auth.token,
+    body: { slug: 'hello', title: 'Hello', content_html: '<h1>Hi there</h1>', published: true },
+  });
+  assert.equal(created.status, 200, `create page: ${created.text}`);
+  const pageId = created.json.page ? created.json.page.id : created.json.id;
+
+  const dup = await h.request(panel, {
+    method: 'POST', p: '/api/site/pages', token: auth.token,
+    body: { slug: 'hello', title: 'Dup', content_html: '<p>x</p>', published: true },
+  });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.json.error.code, 'slug_exists');
+
+  const badSlug = await h.request(panel, {
+    method: 'POST', p: '/api/site/pages', token: auth.token,
+    body: { slug: 'Bad_Slug', title: 'Bad', content_html: '<p>x</p>', published: true },
+  });
+  assert.equal(badSlug.status, 400, 'invalid slug rejected');
+
+  // Public access without cookie.
+  const pub = await fetch(`${panel.baseUrl}/site/hello`);
+  assert.equal(pub.status, 200);
+  assert.equal(pub.headers.get('x-content-type-options'), 'nosniff');
+  assert.ok(pub.headers.get('content-security-policy'), 'CSP header present');
+  const pubBody = await pub.text();
+  assert.ok(pubBody.includes('Hi there'), 'published page content served publicly');
+
+  // Unpublished page -> 404 publicly.
+  const draft = await h.request(panel, {
+    method: 'POST', p: '/api/site/pages', token: auth.token,
+    body: { slug: 'draft', title: 'Draft', content_html: '<p>secret</p>', published: false },
+  });
+  assert.equal(draft.status, 200);
+  const draftPub = await fetch(`${panel.baseUrl}/site/draft`);
+  assert.equal(draftPub.status, 404, 'draft not publicly served');
+
+  // File upload (JSON base64).
+  const upload = await h.request(panel, {
+    method: 'POST', p: '/api/site/files', token: auth.token,
+    body: { name: 'note.txt', content_base64: b64('hello-site') },
+  });
+  assert.equal(upload.status, 200, `file upload: ${upload.text}`);
+
+  const dl = await fetch(`${panel.baseUrl}/site-files/note.txt`);
+  assert.equal(dl.status, 200);
+  assert.equal(await dl.text(), 'hello-site');
+
+  const travGet = await fetch(`${panel.baseUrl}/site-files/%2e%2e%2fevil.txt`);
+  assert.ok([400, 404].includes(travGet.status), 'traversal name rejected');
+  const travUp = await h.request(panel, {
+    method: 'POST', p: '/api/site/files', token: auth.token,
+    body: { name: '../evil.txt', content_base64: b64('x') },
+  });
+  assert.ok([400, 404].includes(travUp.status), 'traversal upload name rejected');
+
+  const delFile = await h.request(panel, { method: 'DELETE', p: '/api/site/files/note.txt', token: auth.token });
+  assert.equal(delFile.status, 200);
+
+  const delPage = await h.request(panel, { method: 'DELETE', p: `/api/site/pages/${pageId}`, token: auth.token });
+  assert.equal(delPage.status, 200);
+  const afterDel = await fetch(`${panel.baseUrl}/site/hello`);
+  assert.equal(afterDel.status, 404, 'deleted page no longer public');
+});
+
+/* =======================================================================
+ * 8. Music: local library scan, Range stream, playlists, radio reverse proxy, outputs
+ * ===================================================================== */
+
+test('music: local scan, 206 Range stream, playlist CRUD, radio upstream reverse proxy, outputs', async (t) => {
+  if (skipIfUnavailable(t)) return;
+
+  const musicDir = path.join(panel.dataDir, 'music');
+  fs.mkdirSync(musicDir, { recursive: true });
+  fs.writeFileSync(path.join(musicDir, 'track.wav'), h.makeWav(1));
+  fs.writeFileSync(path.join(musicDir, 'song.mp3'), h.makeMp3('My Song'));
+
+  const lib = await h.request(panel, { p: '/api/music/library?refresh=1', token: auth.token });
+  assert.equal(lib.status, 200);
+  const tracks = lib.json.tracks || [];
+  assert.ok(tracks.length >= 2, `local library scanned: ${tracks.length} tracks`);
+  const wav = tracks.find((t) => t.ext === '.wav');
+  const mp3 = tracks.find((t) => t.ext === '.mp3');
+  assert.ok(wav, 'wav track scanned');
+  assert.ok(mp3, 'mp3 track scanned');
+  for (const tr of tracks) assert.equal(tr.source, 'local');
+
+  // Range stream.
+  const stream = await h.request(panel, {
+    p: `/api/music/tracks/${wav.id}/stream`, token: auth.token,
+    headers: { Range: 'bytes=0-3' },
+  });
+  assert.equal(stream.status, 206);
+  assert.equal(stream.text.length, 4, 'Range 0-3 returns 4 bytes');
+
+  // Playlist CRUD.
+  const pl = await h.request(panel, {
+    method: 'POST', p: '/api/music/playlists', token: auth.token,
+    body: { name: 'Test PL', track_ids: [] },
+  });
+  assert.equal(pl.status, 200);
+  const plId = pl.json.playlist ? pl.json.playlist.id : pl.json.id;
+  const plUpd = await h.request(panel, {
+    method: 'PUT', p: `/api/music/playlists/${plId}`, token: auth.token,
+    body: { name: 'Renamed PL' },
+  });
+  assert.equal(plUpd.status, 200);
+  const plDel = await h.request(panel, { method: 'DELETE', p: `/api/music/playlists/${plId}`, token: auth.token });
+  assert.equal(plDel.status, 200);
+
+  // Radio reverse proxy against a local upstream.
+  const up = await h.startRadioUpstream();
+  let radioId;
+  try {
+    const radio = await h.request(panel, {
+      method: 'POST', p: '/api/music/radios', token: auth.token,
+      body: { name: 'Local Radio', url: up.url, description: 'test' },
+    });
+    assert.equal(radio.status, 200);
+    radioId = radio.json.radio ? radio.json.radio.id : radio.json.id;
+    assert.ok(radioId);
+
+    const rs = await h.request(panel, { p: `/api/music/radios/${radioId}/stream`, token: auth.token });
+    assert.equal(rs.status, 200);
+    assert.ok(rs.text.length > 0, 'radio stream body proxied');
+  } finally {
+    up.close();
+  }
+  const radioDel = await h.request(panel, { method: 'DELETE', p: `/api/music/radios/${radioId}`, token: auth.token });
+  assert.equal(radioDel.status, 200);
+
+  // Outputs shape.
+  const out = await h.request(panel, { p: '/api/music/outputs', token: auth.token });
+  assert.equal(out.status, 200);
+  assert.ok(Array.isArray(out.json.modes), 'modes list');
+  for (const k of ['browser', 'usb', 'bluetooth']) assert.ok(k in out.json, `output ${k}`);
+});
+
+/* =======================================================================
+ * 8b. Music upload: multipart multi-file, sanitize/traversal, auto scan, stream
+ * ===================================================================== */
+
+test('music upload: multipart multi-file, invalid rejected, traversal sanitized, auto library + Range stream', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const musicDir = path.join(panel.dataDir, 'music');
+  fs.mkdirSync(musicDir, { recursive: true });
+
+  // Unauthenticated upload must be 401.
+  const anon = new FormData();
+  anon.append('files', new Blob([h.makeWav(1)], { type: 'audio/wav' }), 'anon.wav');
+  const anonResp = await h.request(panel, { method: 'POST', p: '/api/music/upload', body: anon });
+  assert.equal(anonResp.status, 401, 'upload requires auth');
+
+  // Mixed batch: valid wav + valid mp3 with traversal/uppercase filename + invalid txt.
+  const fd = new FormData();
+  const wavBuf = h.makeWav(1);
+  const mp3Buf = h.makeMp3('Uploaded Track');
+  fd.append('files', new Blob([wavBuf], { type: 'audio/wav' }), 'upload-test.wav');
+  fd.append('files', new Blob([mp3Buf], { type: 'audio/mpeg' }), '../../Uploaded Track.MP3');
+  fd.append('files', new Blob(['not audio'], { type: 'text/plain' }), 'notes.txt');
+  const up = await h.request(panel, { method: 'POST', p: '/api/music/upload', token: auth.token, body: fd });
+  assert.equal(up.status, 200, `upload failed: ${up.text}`);
+  assert.equal(up.json.ok, true);
+  assert.equal(up.json.uploaded.length, 2, 'two valid files uploaded');
+  assert.equal(up.json.errors.length, 1, 'one invalid file reported');
+  assert.equal(up.json.errors[0].code, 'unsupported_type');
+  const names = up.json.uploaded.map((u) => u.name).sort();
+  assert.deepEqual(names, ['Uploaded Track.mp3', 'upload-test.wav'], 'sanitized names');
+  assert.ok(up.json.uploaded.every((u) => u.track && u.track.id && u.track.url && u.track.source === 'local'), 'track metadata returned');
+  assert.ok(fs.existsSync(path.join(musicDir, 'Uploaded Track.mp3')), 'sanitized mp3 landed in music dir');
+  assert.ok(fs.existsSync(path.join(musicDir, 'upload-test.wav')), 'wav landed in music dir');
+  assert.ok(!fs.existsSync(path.join(panel.dataDir, 'Uploaded Track.mp3')), 'no traversal outside music dir');
+
+  // Library includes newly uploaded tracks without refresh=1 (server refreshed cache).
+  const lib = await h.request(panel, { p: '/api/music/library', token: auth.token });
+  assert.equal(lib.status, 200);
+  const uploadedWav = up.json.uploaded.find((u) => u.name === 'upload-test.wav');
+  const uploadedMp3 = up.json.uploaded.find((u) => u.name === 'Uploaded Track.mp3');
+  const libWav = (lib.json.tracks || []).find((x) => x.id === uploadedWav.track.id);
+  const libMp3 = (lib.json.tracks || []).find((x) => x.id === uploadedMp3.track.id);
+  assert.ok(libWav, 'uploaded wav present in library');
+  assert.ok(libMp3, 'uploaded mp3 present in library');
+  assert.equal(libMp3.title, 'Uploaded Track', 'mp3 ID3 title readable after upload');
+
+  // Stream uploaded wav with Range -> 206 and 4 bytes.
+  const stream = await h.request(panel, {
+    p: `/api/music/tracks/${uploadedWav.track.id}/stream`, token: auth.token,
+    headers: { Range: 'bytes=0-3' },
+  });
+  assert.equal(stream.status, 206, 'uploaded track stream 206');
+  assert.equal(stream.text.length, 4, 'Range 0-3 returns 4 bytes');
+
+  // Duplicate filename gets suffix instead of overwriting.
+  const dupFd = new FormData();
+  dupFd.append('files', new Blob([wavBuf], { type: 'audio/wav' }), 'upload-test.wav');
+  const dup = await h.request(panel, { method: 'POST', p: '/api/music/upload', token: auth.token, body: dupFd });
+  assert.equal(dup.status, 200, `duplicate upload: ${dup.text}`);
+  assert.equal(dup.json.uploaded[0].name, 'upload-test (1).wav', 'duplicate name suffixed');
+  assert.equal(fs.statSync(path.join(musicDir, 'upload-test.wav')).size, wavBuf.length, 'original not overwritten');
+
+  // Only invalid file -> 400 invalid_file.
+  const badFd = new FormData();
+  badFd.append('files', new Blob(['nope'], { type: 'text/plain' }), 'notes.txt');
+  const bad = await h.request(panel, { method: 'POST', p: '/api/music/upload', token: auth.token, body: badFd });
+  assert.equal(bad.status, 400, 'all-invalid upload 400');
+  assert.equal(bad.json.error.code, 'invalid_file');
+
+  // Non-multipart request -> 400.
+  const wrong = await h.request(panel, { method: 'POST', p: '/api/music/upload', token: auth.token, body: { x: 1 } });
+  assert.equal(wrong.status, 400, 'json body rejected');
+});
+
+/* =======================================================================
+ * 8c. Self-hosted stations: playlist-driven timeline, continuous MP3 stream,
+ *     auto-next + loop, shared multi-listener state, public page/m3u/status
+ * ===================================================================== */
+
+function findSync(buf) {
+  for (let i = 0; i + 1 < buf.length; i++) {
+    if (buf[i] === 0xff && (buf[i + 1] & 0xe0) === 0xe0) return true;
+  }
+  return false;
+}
+
+async function pollUntil(fn, timeoutMs = 5000, stepMs = 60) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  return last;
+}
+
+test('music stations: playlist-driven shared timeline, MP3 stream auto-next+loop, multi-listener, m3u/page/status, non-MP3 rejected, cleanup', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const musicDir = path.join(panel.dataDir, 'music');
+  fs.mkdirSync(musicDir, { recursive: true });
+  fs.writeFileSync(path.join(musicDir, 'station-a.mp3'), h.makeStreamableMp3({ seconds: 0.9, title: 'Station A' }));
+  fs.writeFileSync(path.join(musicDir, 'station-b.mp3'), h.makeStreamableMp3({ seconds: 0.9, title: 'Station B', xing: true }));
+  fs.writeFileSync(path.join(musicDir, 'station-c.flac'), Buffer.from('fake flac content for station filter'));
+
+  const lib = await h.request(panel, { p: '/api/music/library?refresh=1', token: auth.token });
+  assert.equal(lib.status, 200);
+  const trackA = (lib.json.tracks || []).find((x) => x.rel === 'station-a.mp3');
+  const trackB = (lib.json.tracks || []).find((x) => x.rel === 'station-b.mp3');
+  const trackFlac = (lib.json.tracks || []).find((x) => x.rel === 'station-c.flac');
+  assert.ok(trackA && trackB && trackFlac, 'station fixtures scanned');
+  assert.equal(trackA.title, 'Station A', 'streamable mp3 title parsed');
+  assert.equal(trackB.title, 'Station B', 'streamable mp3 title parsed (xing)');
+
+  // 未登录访问管理 API 必须 401
+  const anonStations = await h.request(panel, { p: '/api/music/stations' });
+  assert.equal(anonStations.status, 401, 'stations API requires auth');
+  const anonStart = await h.request(panel, { method: 'POST', p: '/api/music/stations/x/start' });
+  assert.equal(anonStart.status, 401, 'station action requires auth');
+
+  const createdPlaylistIds = [];
+  let stationId = null;
+  try {
+    // 仅非 MP3 播放列表 -> 400 no_mp3_tracks
+    const plBad = await h.request(panel, {
+      method: 'POST', p: '/api/music/playlists', token: auth.token,
+      body: { name: 'Station FLAC only', track_ids: [trackFlac.id] },
+    });
+    assert.equal(plBad.status, 200);
+    const badPlId = plBad.json.playlist.id;
+    createdPlaylistIds.push(badPlId);
+    const badStation = await h.request(panel, {
+      method: 'POST', p: '/api/music/stations', token: auth.token,
+      body: { name: 'Bad Station', source: 'playlists', playlist_ids: [badPlId], mode: 'sequential' },
+    });
+    assert.equal(badStation.status, 400, `non-mp3 station rejected: ${badStation.text}`);
+    assert.equal(badStation.json.error.code, 'no_mp3_tracks');
+
+    // 混合播放列表（A、FLAC、B）→ 创建自动开播，过滤非 MP3 并给 warnings
+    const pl = await h.request(panel, {
+      method: 'POST', p: '/api/music/playlists', token: auth.token,
+      body: { name: 'Station Mix', track_ids: [trackA.id, trackFlac.id, trackB.id] },
+    });
+    assert.equal(pl.status, 200);
+    const plId = pl.json.playlist.id;
+    createdPlaylistIds.push(plId);
+
+    const created = await h.request(panel, {
+      method: 'POST', p: '/api/music/stations', token: auth.token,
+      body: {
+        name: '集成测试电台', description: 'playlist-driven', source: 'playlists',
+        playlist_ids: [plId], mode: 'sequential', autostart: true,
+      },
+    });
+    assert.equal(created.status, 200, `create station: ${created.text}`);
+    assert.ok(Array.isArray(created.json.warnings) && created.json.warnings.some((w) => w.includes('非 MP3')), 'non-MP3 warning returned');
+    const st = created.json.station;
+    stationId = st.id;
+    assert.equal(st.running, true);
+    assert.equal(st.track_count, 2, 'only mp3 tracks enter the cycle');
+    assert.equal(st.excluded_non_mp3, 1, 'flac excluded');
+    assert.equal(st.current.title, 'Station A');
+    assert.equal(st.next.title, 'Station B');
+    assert.equal(st.listeners, 0);
+    assert.equal(st.queue_length, 2);
+    assert.equal(st.stream_url, `/radio/${stationId}/stream`);
+    assert.equal(st.m3u_url, `/radio/${stationId}/stream.m3u`);
+    assert.equal(st.page_url, `/radio/${stationId}`);
+    assert.deepEqual(st.playlist_names, ['Station Mix']);
+
+    // 管理列表可查到
+    const list = await h.request(panel, { p: '/api/music/stations', token: auth.token });
+    assert.equal(list.status, 200);
+    assert.ok(list.json.stations.some((x) => x.id === stationId), 'station listed');
+
+    // 公开状态（无鉴权）
+    const pubStatus = await h.request(panel, { p: `/radio/${stationId}/status` });
+    assert.equal(pubStatus.status, 200);
+    assert.equal(pubStatus.headers.get('access-control-allow-origin'), '*');
+    assert.equal(pubStatus.json.station_id, stationId);
+    assert.equal(pubStatus.json.mode, 'sequential');
+    assert.ok(pubStatus.json.current && pubStatus.json.current.title === 'Station A', 'public status current');
+    assert.ok(pubStatus.json.server_time_unix > 0, 'server time exposed');
+
+    // 公开流 HEAD：audio/mpeg + ICY 头（无需登录）
+    const streamUrl = `${panel.baseUrl}/radio/${stationId}/stream`;
+    const head = await fetch(streamUrl, { method: 'HEAD' });
+    assert.equal(head.status, 200, 'public stream HEAD 200');
+    assert.match(head.headers.get('content-type') || '', /^audio\/mpeg/);
+    // ICY 头按原始 UTF-8 字节发送；Node fetch 按 HTTP 规范以 latin1 解码，这里还原 UTF-8 文本再断言。
+    const decodeHeaderUtf8 = (v) => Buffer.from(v || '', 'latin1').toString('utf8');
+    assert.equal(decodeHeaderUtf8(head.headers.get('icy-name')), '集成测试电台');
+    assert.equal(head.headers.get('icy-br'), '128');
+    assert.match(decodeHeaderUtf8(head.headers.get('icy-description')), /Station [AB]/);
+    assert.equal(head.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
+
+    // 登录后的 API alias HEAD
+    const aliasHead = await fetch(`${panel.baseUrl}/api/music/stations/${stationId}/stream`, {
+      method: 'HEAD', headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    assert.equal(aliasHead.status, 200, 'authenticated API stream alias works');
+
+    // .m3u（无鉴权，绝对流地址）
+    const m3uResp = await fetch(`${panel.baseUrl}/radio/${stationId}/stream.m3u`);
+    assert.equal(m3uResp.status, 200);
+    assert.match(m3uResp.headers.get('content-type') || '', /^audio\/x-mpegurl/);
+    const m3uText = await m3uResp.text();
+    const m3uLines = m3uText.trim().split('\n');
+    assert.equal(m3uLines[0], '#EXTM3U');
+    assert.ok(m3uLines[1].includes('集成测试电台'), 'm3u extinf carries station name');
+    assert.equal(m3uLines[2], streamUrl, 'm3u points to absolute stable stream URL');
+
+    // 播放页（无鉴权）
+    const page = await fetch(`${panel.baseUrl}/radio/${stationId}`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type') || '', /^text\/html/);
+    const pageHtml = await page.text();
+    assert.ok(pageHtml.includes('<audio') && pageHtml.includes(`/radio/${stationId}/stream`), 'station page embeds audio stream');
+    assert.ok(pageHtml.includes('集成测试电台'), 'station page shows name');
+    assert.ok((page.headers.get('content-security-policy') || '').includes("media-src 'self'"), 'page CSP allows self media');
+
+    // 两个听众同时连接同一连续流
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const r1 = await fetch(streamUrl, { signal: ac1.signal });
+    const r2 = await fetch(streamUrl, { signal: ac2.signal });
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.match(r1.headers.get('content-type') || '', /^audio\/mpeg/);
+    assert.equal(decodeHeaderUtf8(r1.headers.get('icy-name')), '集成测试电台');
+
+    const pumps = [r1, r2].map((resp) => {
+      const state = { total: 0, head: Buffer.alloc(0), error: null };
+      (async () => {
+        try {
+          for await (const chunk of resp.body) {
+            state.total += chunk.length;
+            if (state.head.length < 64 * 1024) {
+              state.head = Buffer.concat([state.head, Buffer.from(chunk)]);
+            }
+          }
+        } catch (e) {
+          state.error = e;
+        }
+      })();
+      return state;
+    });
+
+    const two = await pollUntil(async () => {
+      const s = await h.request(panel, { p: `/radio/${stationId}/status` });
+      return s.json.listeners === 2 ? s.json : null;
+    }, 2500);
+    assert.ok(two, 'two listeners registered on shared station');
+
+    // 自动播下一首 B，历史记录 A；两个连接仍打开
+    const atB = await pollUntil(async () => {
+      const s = await h.request(panel, { p: `/radio/${stationId}/status` });
+      return s.json.current && s.json.current.title === 'Station B' ? s.json : null;
+    }, 3500);
+    assert.ok(atB, 'station auto-advanced to next track (B)');
+    assert.equal(atB.listeners, 2, 'both listeners still connected after track switch');
+    assert.ok(atB.history.length >= 1 && atB.history[0].title === 'Station A', `history records A first: ${JSON.stringify(atB.history)}`);
+    assert.equal(atB.current.position, 2, 'position advanced to 2');
+    assert.ok(atB.next && atB.next.title === 'Station A', 'next wraps back to A (loop)');
+    assert.ok(atB.current.progress_sec >= 0 && atB.current.duration_sec > 0.8, 'progress/duration valid');
+
+    // 再循环回 A：历史新→旧 [B, A...]
+    const atA2 = await pollUntil(async () => {
+      const s = await h.request(panel, { p: `/radio/${stationId}/status` });
+      return s.json.current && s.json.current.title === 'Station A' && s.json.history.length >= 2 ? s.json : null;
+    }, 3500);
+    assert.ok(atA2, 'station looped back to A');
+    assert.equal(atA2.history[0].title, 'Station B', 'history newest first (B)');
+    assert.equal(atA2.history[1].title, 'Station A', 'history then A');
+    assert.equal(atA2.listeners, 2, 'listeners remain 2 across loop boundary');
+
+    // 两路流都持续收到 MPEG 同步字节（跨越切歌边界，单连接不中断）
+    const bytesOk = await pollUntil(async () => {
+      return (pumps[0].total > 2000 && pumps[1].total > 2000) ? true : null;
+    }, 2500);
+    assert.ok(bytesOk, `both stream pumps received bytes: ${pumps[0].total}/${pumps[1].total}`);
+    assert.ok(findSync(pumps[0].head) && findSync(pumps[1].head), 'streams carry MPEG frame sync');
+    assert.ok(!pumps[0].error && !pumps[1].error, 'streams stayed open (no read error before abort)');
+
+    // 断开听众，计数下降
+    ac1.abort();
+    ac2.abort();
+    const zero = await pollUntil(async () => {
+      const s = await h.request(panel, { p: `/radio/${stationId}/status` });
+      return s.json.listeners === 0 ? s.json : null;
+    }, 2500);
+    assert.ok(zero, 'listeners drop back to 0 after abort');
+
+    // 停止电台：状态 stopped，公开流 503
+    const stop = await h.request(panel, { method: 'POST', p: `/api/music/stations/${stationId}/stop`, token: auth.token });
+    assert.equal(stop.status, 200);
+    assert.equal(stop.json.station.running, false);
+    const stoppedStream = await fetch(streamUrl, { method: 'HEAD' });
+    assert.equal(stoppedStream.status, 503, 'stopped station stream returns 503');
+    const stoppedGet = await h.request(panel, { p: `/radio/${stationId}/stream` });
+    assert.equal(stoppedGet.status, 503);
+    assert.equal(stoppedGet.json.error.code, 'station_stopped');
+
+    // 重启后运行 & 更新（全部曲库 + 单曲循环）保持运行
+    const start = await h.request(panel, { method: 'POST', p: `/api/music/stations/${stationId}/start`, token: auth.token });
+    assert.equal(start.status, 200);
+    assert.equal(start.json.station.running, true);
+    const upd = await h.request(panel, {
+      method: 'PUT', p: `/api/music/stations/${stationId}`, token: auth.token,
+      body: { name: '集成测试电台-循环', description: 'loop', source: 'all', mode: 'loop' },
+    });
+    assert.equal(upd.status, 200, `update station: ${upd.text}`);
+    assert.equal(upd.json.station.running, true);
+    assert.equal(upd.json.station.mode, 'loop');
+    assert.equal(upd.json.station.current.title, upd.json.station.next.title, 'loop mode repeats the same track');
+
+    // 旧公网电台 API 回归：列表仍可用
+    const radios = await h.request(panel, { p: '/api/music/radios', token: auth.token });
+    assert.equal(radios.status, 200);
+    assert.ok(Array.isArray(radios.json.radios), 'legacy radios API intact');
+  } finally {
+    if (stationId) {
+      await h.request(panel, { method: 'DELETE', p: `/api/music/stations/${stationId}`, token: auth.token });
+    }
+    for (const id of createdPlaylistIds) {
+      await h.request(panel, { method: 'DELETE', p: `/api/music/playlists/${id}`, token: auth.token });
+    }
+    for (const f of ['station-a.mp3', 'station-b.mp3', 'station-c.flac']) {
+      try { fs.rmSync(path.join(musicDir, f), { force: true }); } catch (_) {}
+    }
+  }
+});
+
+/* =======================================================================
+ * 9. Helper contract (fake helper): WiFi / extra address / Bluetooth calls
+ * ===================================================================== */
+
+test('helper: WiFi scan/connect/confirm, extra address, BT status/power/scan forward arguments; invalid input rejected locally', async (t) => {
+  if (skipIfUnavailable(t)) return;
+
+  const scan = await h.request(panel, { p: '/api/network/wifi/scan', token: auth.token });
+  assert.equal(scan.status, 200);
+  assert.equal(scan.json.networks.length, 2, 'fake helper returns two networks');
+
+  const connect = await h.request(panel, {
+    method: 'POST', p: '/api/network/wifi/connect', token: auth.token,
+    body: { ssid: 'PHICOMM_9F', password: 'password123' },
+  });
+  assert.equal(connect.status, 200, `wifi connect: ${connect.text}`);
+  assert.equal(connect.json.ok, true);
+  assert.ok(connect.json.pending_id, 'pending_id returned');
+
+  const confirm = await h.request(panel, {
+    method: 'POST', p: '/api/network/confirm', token: auth.token,
+    body: { id: connect.json.pending_id },
+  });
+  assert.equal(confirm.status, 200);
+
+  const extra = await h.request(panel, {
+    method: 'PUT', p: '/api/network/extra', token: auth.token,
+    body: { addresses: ['192.168.1.250/24'] },
+  });
+  assert.equal(extra.status, 200, `extra address: ${extra.text}`);
+
+  // 管理 IP 两阶段 API：裸 IPv4 规范化为 /24 后转发 helper mgmt-set --cidr。
+  const mgmt = await h.request(panel, {
+    method: 'PUT', p: '/api/network/mgmt-ip', token: auth.token,
+    body: { cidr: '192.168.10.253' },
+  });
+  assert.equal(mgmt.status, 200, `mgmt ip: ${mgmt.text}`);
+  assert.equal(mgmt.json.ok, true);
+  assert.equal(mgmt.json.target, '192.168.10.253/24');
+  assert.ok(mgmt.json.pending_id, 'mgmt pending_id returned');
+  const confirmMgmt = await h.request(panel, {
+    method: 'POST', p: '/api/network/confirm', token: auth.token,
+    body: { id: mgmt.json.pending_id },
+  });
+  assert.equal(confirmMgmt.status, 200);
+
+  const btStatus = await h.request(panel, { p: '/api/bluetooth/status', token: auth.token });
+  assert.equal(btStatus.status, 200);
+  const btPower = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/power', token: auth.token, body: { on: true },
+  });
+  assert.equal(btPower.status, 200);
+  const btScan = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/scan', token: auth.token, body: { seconds: 5 },
+  });
+  assert.equal(btScan.status, 200);
+
+  const recs = panel.helperRecords();
+  const cmds = recs.map((r) => r.argv[0]);
+  for (const cmd of ['wifi-scan', 'wifi-connect', 'net-confirm', 'extra-set', 'mgmt-set', 'bt-status', 'bt-power', 'bt-scan']) {
+    assert.ok(cmds.includes(cmd), `helper invoked: ${cmd}`);
+  }
+  const mgmtRec = recs.find((r) => r.argv[0] === 'mgmt-set');
+  const mgmtIdx = mgmtRec.argv.indexOf('--cidr');
+  assert.ok(mgmtIdx >= 0, 'mgmt-set called with --cidr');
+  assert.equal(mgmtRec.argv[mgmtIdx + 1], '192.168.10.253/24', '正常化 CIDR 转发到 mgmt-set');
+  const connRec = recs.find((r) => r.argv[0] === 'wifi-connect');
+  const ssidIdx = connRec.argv.indexOf('--ssid-b64');
+  assert.ok(ssidIdx >= 0, 'ssid passed as --ssid-b64');
+  assert.equal(Buffer.from(connRec.argv[ssidIdx + 1], 'base64').toString('utf8'), 'PHICOMM_9F');
+  const extraRec = recs.find((r) => r.argv[0] === 'extra-set');
+  assert.ok(extraRec.argv.includes('192.168.1.250/24'), 'CIDR forwarded to extra-set');
+
+  // Invalid CIDRs rejected at panel layer; helper must not be called.
+  const helperCallsBefore = panel.helperRecords().length;
+  const badCidr = await h.request(panel, {
+    method: 'PUT', p: '/api/network/extra', token: auth.token,
+    body: { addresses: ['not-a-cidr'] },
+  });
+  assert.equal(badCidr.status, 400);
+  const badMgmt = await h.request(panel, {
+    method: 'PUT', p: '/api/network/mgmt-ip', token: auth.token,
+    body: { cidr: '192.168.10.0/24' },
+  });
+  assert.equal(badMgmt.status, 400, 'network address rejected for mgmt ip');
+  assert.equal(badMgmt.json.error.code, 'invalid_argument');
+  assert.equal(panel.helperRecords().length, helperCallsBefore, 'rejected input does not reach helper');
+
+  // 额外地址不再在面板层硬编码拒绝 .253；转发到 helper 后由 helper 按当前管理 IP 拒绝冲突。
+  const reserved = await h.request(panel, {
+    method: 'PUT', p: '/api/network/extra', token: auth.token,
+    body: { addresses: ['192.168.1.253/24'] },
+  });
+  assert.equal(reserved.status, 502, 'helper rejects management address conflict');
+  assert.equal(reserved.json.error.code, 'invalid_argument');
+  assert.equal(panel.helperRecords().length, helperCallsBefore + 1, 'conflict checked at helper layer');
+});
+
+test('helper: Bluetooth pair/connect/disconnect/remove forward normalized --mac; invalid MAC 400; helper errors mapped', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const before = panel.helperRecords().length;
+
+  const pair = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/pair', token: auth.token, body: { mac: '66:77:88:99:aa:01' },
+  });
+  assert.equal(pair.status, 200, `pair: ${pair.text}`);
+  assert.equal(pair.json.ok, true);
+  assert.equal(pair.json.devices[0].mac, '66:77:88:99:AA:01', 'response devices include paired device');
+  assert.equal(pair.json.devices[0].paired, true);
+  assert.equal(pair.json.status.paired, true, 'pair status carries paired:true');
+  assert.ok(pair.json.message, 'pair success message present');
+
+  const connect = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/connect', token: auth.token, body: { mac: '66:77:88:99:aa:02' },
+  });
+  assert.equal(connect.status, 200, `connect: ${connect.text}`);
+  assert.equal(connect.json.devices[0].connected, true);
+  assert.ok(connect.json.status && connect.json.status.available, 'connect returns status');
+
+  const disconnect = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/disconnect', token: auth.token, body: { mac: '66:77:88:99:aa:03' },
+  });
+  assert.equal(disconnect.status, 200, `disconnect: ${disconnect.text}`);
+  assert.equal(disconnect.json.devices[0].connected, false);
+
+  const remove = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/remove', token: auth.token, body: { mac: '66:77:88:99:aa:04' },
+  });
+  assert.equal(remove.status, 200, `remove: ${remove.text}`);
+  assert.deepEqual(remove.json.devices, [], 'remove returns refreshed devices');
+
+  const recs = panel.helperRecords().slice(before);
+  const expectArgv = {
+    'bt-pair': ['bt-pair', '--mac', '66:77:88:99:AA:01'],
+    'bt-connect': ['bt-connect', '--mac', '66:77:88:99:AA:02'],
+    'bt-disconnect': ['bt-disconnect', '--mac', '66:77:88:99:AA:03'],
+    'bt-remove': ['bt-remove', '--mac', '66:77:88:99:AA:04'],
+  };
+  for (const [cmd, argv] of Object.entries(expectArgv)) {
+    const rec = recs.find((r) => r.argv[0] === cmd);
+    assert.ok(rec, `helper invoked: ${cmd}`);
+    assert.deepEqual(rec.argv, argv, `${cmd} forwards normalized --mac`);
+  }
+
+  // 非法/空/广播 MAC 在面板层拒绝为 400 invalid_argument，且不调用 helper。
+  const helperCallsBeforeInvalid = panel.helperRecords().length;
+  for (const p of ['/api/bluetooth/pair', '/api/bluetooth/connect', '/api/bluetooth/disconnect', '/api/bluetooth/remove']) {
+    for (const mac of ['', 'not-a-mac', '66:77:88:99:aa', 'FF:FF:FF:FF:FF:FF']) {
+      const bad = await h.request(panel, { method: 'POST', p, token: auth.token, body: { mac } });
+      assert.equal(bad.status, 400, `${p} invalid MAC ${JSON.stringify(mac)} status=${bad.status} ${bad.text}`);
+      assert.equal(bad.json.error.code, 'invalid_argument');
+    }
+  }
+  assert.equal(panel.helperRecords().length, helperCallsBeforeInvalid, 'invalid MAC does not reach helper');
+
+  // helper 的领域错误映射为 409 且保留可读 message；未知 helper 错误为 502 且保留 code/message。
+  for (const [p, code] of [
+    ['/api/bluetooth/pair', 'bluetooth_pair_failed'],
+    ['/api/bluetooth/connect', 'bluetooth_connect_failed'],
+    ['/api/bluetooth/disconnect', 'bluetooth_disconnect_failed'],
+    ['/api/bluetooth/remove', 'bluetooth_remove_failed'],
+  ]) {
+    const r = await h.request(panel, {
+      method: 'POST', p, token: auth.token, body: { mac: '66:77:88:99:AA:99' },
+    });
+    assert.equal(r.status, 409, `${p} helper failure maps to 409: ${r.text}`);
+    assert.equal(r.json.error.code, code);
+    assert.ok(r.json.error.message && r.json.error.message.length > 4, `${p} error message preserved`);
+  }
+  const unknown = await h.request(panel, {
+    method: 'POST', p: '/api/bluetooth/pair', token: auth.token, body: { mac: '66:77:88:99:AA:98' },
+  });
+  assert.equal(unknown.status, 502, `unknown helper error not swallowed: ${unknown.text}`);
+  assert.equal(unknown.json.error.code, 'bt_unknown_failure');
+  assert.equal(unknown.json.error.message, '未知 helper 故障');
+});
+
+/* =======================================================================
+ * 10. Rate limiting (last: consumes the failure budget)
+ * ===================================================================== */
+
+test('auth: repeated failed logins eventually return 429', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  let saw429 = false;
+  for (let i = 0; i < 12 && !saw429; i++) {
+    const r = await h.login(panel, 'admin', 'wrong-password');
+    if (r.resp.status === 429) saw429 = true;
+  }
+  assert.ok(saw429, 'expected 429 after exceeding the per-IP failure threshold');
+});

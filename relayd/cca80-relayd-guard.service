@@ -1,0 +1,6 @@
+[Unit]
+Description=Guard relayd policy rules after networkd reload/reconfigure (CC-A80)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cca80-relayd-guard.sh

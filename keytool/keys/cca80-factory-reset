@@ -1,0 +1,247 @@
+#!/bin/sh
+# cca80-factory-reset - CC-A80 "factory reset" for the key adaptation.
+#
+# What "factory reset" means here (deliberately conservative):
+#   Restore the configuration snapshot captured when cca80-keys was installed
+#   (and whenever you refresh it with --snapshot) back onto the board:
+#     /etc/netplan, /etc/cca80-iot, /etc/cca80-panel, /etc/cca80-keys,
+#     /etc/firerouter/sso.key, /etc/hostname, /etc/hosts, /etc/ssh/sshd_config,
+#     the CC-A80 systemd units + logind drop-in,
+#     /usr/local/sbin/cca80-relayd-*.sh,
+#     /var/lib/cca80-iot/iot.db (SQLite online backup),
+#     /var/lib/cca80-panel/data.json.
+#   It does NOT touch: packages, /opt binaries, SSH host keys, panel media
+#   (music/site files/backups) or anything else outside the list above.
+#
+# Usage:
+#   cca80-factory-reset [--dry-run] [--no-reboot] [--auto] [--reason TEXT]
+#   cca80-factory-reset --snapshot      capture current state as the baseline
+#   cca80-factory-reset --status        show baseline metadata / drift summary
+set -u
+
+STATE_DIR=/var/lib/cca80-keys
+BASE_DIR=$STATE_DIR/factory-baseline
+LOG_FILE=/var/log/cca80-factory-reset.log
+
+# Paths captured in the baseline. Directories are restored wholesale.
+PATHS="
+/etc/netplan
+/etc/cca80-iot
+/etc/cca80-panel
+/etc/cca80-keys
+/etc/firerouter/sso.key
+/etc/hostname
+/etc/hosts
+/etc/ssh/sshd_config
+/etc/systemd/system/cca80-iot.service
+/etc/systemd/system/cca80-panel.service
+/etc/systemd/system/relayd.service
+/etc/systemd/system/cca80-relayd-guard.service
+/etc/systemd/system/cca80-relayd-guard.timer
+/etc/systemd/system/cca80-keyd.service
+/etc/systemd/system/cca80-resetboot.service
+/etc/systemd/logind.conf.d/10-cca80-keys.conf
+/usr/local/sbin/cca80-relayd-pre.sh
+/usr/local/sbin/cca80-relayd-guard.sh
+/usr/local/sbin/cca80-relayd-rollback.sh
+/var/lib/cca80-panel/data.json
+"
+
+# SQLite databases are snapshotted with the sqlite3 online backup API instead
+# of a raw copy (the live files use WAL and must not be copied naively).
+SQLITE_DBS="
+/var/lib/cca80-iot/iot.db
+"
+SQLITE_OWNERS="
+/var/lib/cca80-iot/iot.db:cca80-iot:cca80-iot:600
+"
+
+MODE=reset
+DRY_RUN=0
+NO_REBOOT=0
+AUTO=0
+REASON="manual"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --snapshot) MODE=snapshot ;;
+        --status)   MODE=status ;;
+        --dry-run)  DRY_RUN=1 ;;
+        --no-reboot) NO_REBOOT=1 ;;
+        --auto)     AUTO=1 ;;
+        --reason)   REASON="${2:-manual}"; shift ;;
+        --reason=*) REASON="${1#--reason=}" ;;
+        -h|--help)
+            sed -n '2,26p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+log() {
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "$ts cca80-factory-reset: $*"
+    if [ "$MODE" = "reset" ] && [ "$DRY_RUN" = "0" ]; then
+        echo "$ts [$REASON] $*" >> "$LOG_FILE" 2>/dev/null || true
+    fi
+}
+
+die() { log "ERROR: $*"; exit 1; }
+
+sqlite_backup() { # src dst
+    src="$1"; dst="$2"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$src" "$dst" <<'PY'
+import sqlite3, sys
+src, dst = sys.argv[1], sys.argv[2]
+s = sqlite3.connect("file:%s?mode=ro" % src, uri=True)
+d = sqlite3.connect(dst)
+with d:
+    s.backup(d)
+d.close(); s.close()
+PY
+    else
+        cp -a "$src" "$dst"
+    fi
+}
+
+do_snapshot() {
+    [ "$DRY_RUN" = "1" ] && { log "DRY_RUN snapshot: would capture current state into $BASE_DIR"; return 0; }
+    command -v netplan >/dev/null 2>&1 && { netplan generate >/dev/null 2>&1 || die "netplan generate failed; refusing to snapshot"; }
+
+    NEW="$BASE_DIR.new"
+    rm -rf "$NEW"
+    mkdir -p "$NEW/files" || die "mkdir $NEW/files"
+    echo "$PATHS" | while read -r p; do
+        [ -z "$p" ] && continue
+        if [ -e "$p" ]; then
+            cp -a --parents "$p" "$NEW/files/" || die "copy $p failed"
+        else
+            log "snapshot: $p not present, skipped"
+        fi
+    done || exit 1
+    echo "$SQLITE_DBS" | while read -r db; do
+        [ -z "$db" ] && continue
+        [ -e "$db" ] || { log "snapshot: $db not present, skipped"; continue; }
+        mkdir -p "$NEW/files$(dirname "$db")"
+        sqlite_backup "$db" "$NEW/files$db" || die "sqlite backup of $db failed"
+    done || exit 1
+
+    # Manifest (paths relative to files/) + sha256 + metadata
+    # shellcheck disable=SC2046
+    ( cd "$NEW/files" && find . -mindepth 1 -print | LC_ALL=C sort ) > "$NEW/manifest.txt"
+    ( cd "$NEW/files" && find . -type f -print0 | xargs -0 -r sha256sum | LC_ALL=C sort -k2 ) > "$NEW/sha256.txt"
+    {
+        echo "created=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo "hostname=$(cat /etc/hostname 2>/dev/null)"
+        echo "kernel=$(uname -r)"
+        echo "files=$(wc -l < "$NEW/manifest.txt")"
+        echo "bytes=$(du -sk "$NEW/files" | awk '{print $1}')K"
+    } > "$NEW/meta.txt"
+
+    rm -rf "$BASE_DIR.prev"
+    [ -d "$BASE_DIR" ] && mv "$BASE_DIR" "$BASE_DIR.prev"
+    mv "$NEW" "$BASE_DIR" || die "cannot install new baseline"
+    rm -rf "$BASE_DIR.prev"
+    log "snapshot OK: $BASE_DIR ($(grep '^files=' "$BASE_DIR/meta.txt"), $(grep '^bytes=' "$BASE_DIR/meta.txt"))"
+    cat "$BASE_DIR/meta.txt"
+    return 0
+}
+
+do_status() {
+    if [ ! -d "$BASE_DIR" ]; then
+        echo "baseline: MISSING ($BASE_DIR)"
+        exit 1
+    fi
+    echo "baseline: $BASE_DIR"
+    cat "$BASE_DIR/meta.txt"
+    echo "--- paths in baseline ---"
+    cat "$BASE_DIR/manifest.txt"
+    echo "--- drift vs baseline (files whose content differs or is missing) ---"
+    ( cd "$BASE_DIR/files" && sha256sum -c "$BASE_DIR/sha256.txt" 2>/dev/null | grep -v ': OK$' ) || true
+    echo "(end)"
+}
+
+check_netplan() {
+    command -v netplan >/dev/null 2>&1 || return 0
+    if netplan generate >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+do_reset() {
+    [ -d "$BASE_DIR/files" ] || die "no baseline at $BASE_DIR (run --snapshot first)"
+    log "factory reset starting (auto=$AUTO reason=$REASON dry_run=$DRY_RUN no_reboot=$NO_REBOOT)"
+    log "baseline: $(tr '\n' ' ' < "$BASE_DIR/meta.txt")"
+
+    if [ "$DRY_RUN" = "1" ]; then
+        log "DRY_RUN: would stop cca80-iot.service cca80-panel.service"
+        log "DRY_RUN: would restore $(wc -l < "$BASE_DIR/manifest.txt") baseline entries"
+        cat "$BASE_DIR/manifest.txt" | sed 's/^/DRY_RUN:   restore /'
+        log "DRY_RUN: would run systemctl daemon-reload, restart cca80-keyd, then $([ "$NO_REBOOT" = "1" ] && echo "leave reboot to operator" || echo "systemctl reboot --no-block")"
+        return 0
+    fi
+
+    # 1) stop services that own the restored data files
+    systemctl stop cca80-iot.service cca80-panel.service 2>/dev/null || true
+
+    # 2) restore every baseline entry (wholesale for directories, in-place for files)
+    echo "$PATHS" | while read -r abs; do
+        [ -z "$abs" ] && continue
+        src="$BASE_DIR/files$abs"
+        [ -e "$src" ] || continue
+        if [ -d "$src" ] && [ ! -L "$src" ]; then
+            rm -rf "$abs" && cp -a "$src" "$abs" || die "restore $abs failed"
+        else
+            mkdir -p "$(dirname "$abs")"
+            rm -f "$abs" && cp -a "$src" "$abs" || die "restore $abs failed"
+        fi
+        log "restored $abs"
+    done || exit 1
+
+    # 3) SQLite databases: drop live WAL/SHM, put back the snapshot, fix ownership
+    echo "$SQLITE_DBS" | while read -r db; do
+        [ -z "$db" ] && continue
+        [ -e "$BASE_DIR/files$db" ] || continue
+        rm -f "$db" "$db-wal" "$db-shm"
+        cp -a "$BASE_DIR/files$db" "$db" || die "restore $db failed"
+        for spec in $SQLITE_OWNERS; do
+            case "$spec" in
+                "$db":*)
+                    own=$(echo "$spec" | cut -d: -f2-3)
+                    mode=$(echo "$spec" | cut -d: -f4)
+                    chown "$own" "$db" 2>/dev/null || true
+                    chmod "$mode" "$db" 2>/dev/null || true
+                    ;;
+            esac
+        done
+    done
+
+    # 4) validate restored network config before we commit to a reboot
+    if ! check_netplan; then
+        log "ERROR: restored netplan failed 'netplan generate'; NOT rebooting. Inspect /etc/netplan manually."
+        systemctl start cca80-iot.service cca80-panel.service 2>/dev/null || true
+        exit 1
+    fi
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl try-restart cca80-keyd.service 2>/dev/null || true
+    log "restore complete: $(wc -l < "$BASE_DIR/manifest.txt") entries from baseline"
+
+    # 5) reboot (or leave it to the operator)
+    if [ "$NO_REBOOT" = "1" ]; then
+        systemctl start cca80-iot.service cca80-panel.service 2>/dev/null || true
+        log "no-reboot requested: services restarted; network changes need a reboot to apply"
+    else
+        log "rebooting to apply factory state"
+        sync
+        systemctl reboot --no-block || log "systemctl reboot failed: $?"
+    fi
+    return 0
+}
+
+case "$MODE" in
+    snapshot) do_snapshot ;;
+    status)   do_status ;;
+    reset)    do_reset ;;
+esac

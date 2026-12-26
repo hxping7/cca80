@@ -1,0 +1,72 @@
+#!/bin/busybox sh
+# Stage-2 init for CC-A80 mainline bring-up (runs from initramfs in RAM).
+# 1) If eMMC p2 already carries the new rootfs (label cca80root) -> move mounts + switch_root.
+# 2) Otherwise: copy /cca80/rootfs.ext4 from old ext4 p2 into RAM (tmpfs),
+#    unmount, dd it onto p2, sync, reboot. Next boot hits case 1.
+
+BB=/bin/busybox
+$BB mkdir -p /proc /sys /dev /newroot /mnt /tmp
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t devtmpfs devtmpfs /dev 2>/dev/null
+$BB sleep 1
+
+DEV=/dev/mmcblk0p2
+IMG_REL=cca80/rootfs.ext4
+
+echo "cca80-init: waiting for $DEV ..."
+i=0
+while [ ! -b "$DEV" ] && [ $i -lt 40 ]; do
+    $BB sleep 1
+    i=$((i + 1))
+done
+if [ ! -b "$DEV" ]; then
+    echo "cca80-init: $DEV never appeared"; exec $BB sh
+fi
+
+# --- read ext4 volume label (s_volume_name, 16 bytes at fs offset 1144) ---
+LABEL=$($BB blkid "$DEV" 2>/dev/null | $BB grep -o 'LABEL="[^"]*"')
+if [ -z "$LABEL" ]; then
+    LABEL=$($BB dd if="$DEV" bs=1 skip=1144 count=16 2>/dev/null)
+fi
+echo "cca80-init: $DEV label -> [$LABEL]"
+
+case "$LABEL" in
+*cca80root*)
+    echo "cca80-init: new rootfs found, switching root"
+    $BB mount -t ext4 -o ro "$DEV" /newroot || {
+        echo "cca80-init: mount /newroot failed"; exec $BB sh
+    }
+    $BB mkdir -p /newroot/proc /newroot/sys /newroot/dev
+    $BB mount --move /proc /newroot/proc
+    $BB mount --move /sys /newroot/sys
+    $BB mount --move /dev /newroot/dev
+    exec $BB switch_root /newroot /sbin/init
+    ;;
+esac
+
+echo "cca80-init: flashing stage - looking for /$IMG_REL on $DEV"
+$BB mount -t ext4 -o ro "$DEV" /mnt || {
+    echo "cca80-init: cannot mount old p2"; exec $BB sh
+}
+IMG=/mnt/$IMG_REL
+if [ ! -f "$IMG" ]; then
+    echo "cca80-init: $IMG not found"; exec $BB sh
+fi
+
+$BB mount -t tmpfs -o size=800m tmpfs /tmp
+echo "cca80-init: copying image to RAM ..."
+$BB cat "$IMG" > /tmp/rootfs.ext4 || {
+    echo "cca80-init: copy to RAM failed"; exec $BB sh
+}
+SZ=$($BB stat -c %s /tmp/rootfs.ext4)
+echo "cca80-init: copied $SZ bytes, unmounting old p2"
+$BB umount /mnt
+
+echo "cca80-init: writing image to $DEV (this takes a while) ..."
+$BB dd if=/tmp/rootfs.ext4 of="$DEV" bs=1M conv=fsync 2>&1
+$BB sync
+echo "cca80-init: flash done, rebooting"
+$BB sleep 2
+$BB reboot -f
+exec $BB sh

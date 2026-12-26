@@ -1,0 +1,124 @@
+=== cca80-iot live acceptance 20261225-131440  base=http://192.168.1.253:8090 mqtt=192.168.1.253:1883 ===
+--- A. auth / static console ---
+PASS  healthz 200 ok                               version=0.1.0 uptime=131s
+PASS  unauthenticated api 401                      status=401
+PASS  login wrong password 401                     status=401
+PASS  admin login 200                              token_len=64 must_change=False
+PASS  auth/me admin                                
+PASS  console index 200 + CSP + no external        csp=True
+PASS  all static assets 200                        13 files 
+PASS  SPA route fallback 200                       
+PASS  unknown api 404 json                         
+--- A2. /iot/ prefix mount (port-80 reverse-proxy layout, direct on 8090) ---
+PASS  /iot redirects to /iot/                      curl: 301 http://192.168.1.253:8090/iot/
+PASS  /iot?query redirect keeps query              curl: 301 http://192.168.1.253:8090/iot/?x=1
+PASS  /iot/ console index 200 + CSP                csp=True
+PASS  /iot/ index assets are relative              relative=./styles.css,./js/app.js
+PASS  /iot/ all static assets 200                  13 files 
+PASS  /iot/ frontend api.js has subpath logic      bytes=3234
+PASS  /iot/ SPA route fallback 200                 
+PASS  /iot/api/healthz 200 ok                      version=0.1.0 uptime=136s
+PASS  /iot/api unauth 401                          status=401 (cookie-less client)
+PASS  /iot/api unknown 404 json                    
+PASS  /iot/api login wrong password 401            status=401
+PASS  /iot/api login 200 (admin)                   token_len=64 must_change=False
+PASS  /iot/api auth/me admin                       username=admin
+PASS  /iot/api system status 200                   version=0.1.0 rss_mb=18.7 devices=18
+PASS  /iot/api settings 200                        mqtt=0.0.0.0:1883
+PASS  /iot/api rules list 200                      
+PASS  /iot/api ble status 200                      state=available hci=hci0
+PASS  /iot/api create device 201                   id=mqtt-iotacc-1
+PASS  /iot/api get device 200                      name=ACC 前缀挂载校验
+PASS  /iot/api SSE hello event                     bytes=58
+PASS  /iot/api delete device 200 (cleanup)         status=200
+PASS  /iot/api deleted device 404                  
+PASS  prefix token valid on root /api              
+PASS  root console unchanged after /iot traffic    
+PASS  root /api/healthz unchanged                  
+--- B. settings ---
+PASS  settings get 200                             mqtt=0.0.0.0:1883 ble.enabled=True site=CC-A80 IoT 网关
+PASS  settings invalid port 400                    msg=mqtt.port 需在 1024..65535 之间（服务以非 root 用户运行，不能绑定特权端口）
+PASS  settings invalid retention 400               
+PASS  system status 200                            version=0.1.0 rss_mb=18.8 go=go1.27.1 arch=arm
+--- C. MQTT broker / device / rule / notify ---
+PASS  create device 201                            id=mqtt-acc-esp32-1
+PASS  create mqtt device user 201                  username=dev-acc-esp32-1 device_id=mqtt-acc-esp32-1
+mqtt probe: { "anonymous_error": "not Authorized", "anonymous_rejected": true, "connected_after_foreign_publish": false, "device_connect": true, "foreign_publish_denied": true, "foreign_publish_error": "connection lost before Publish completed", "foreign_publish_topic": "cca80/other-dev/telemetry", "foreign_subscribe_codes": { "cca80/#": 128, "cca80/+/telemetry": 128, "cca80/other-dev/#": 128, "telemetry/#": 128 }, "foreign_subscribe_denied": true, "own_publish_ok": true, "own_publish_topic": "cca80/acc-esp32-1/telemetry", "own_subscribe": { "cca80/acc-esp32-1/set": 1, "cca80/acc-esp32-1/set/#": 1 }, "pass": true, "wrong_password_error": "not Authorized", "wrong_password_rejected": true }
+PASS  MQTT anonymous rejected                      error=not Authorized
+PASS  MQTT wrong password rejected                 error=not Authorized
+PASS  MQTT device own subscribe/publish ok         topic=cca80/acc-esp32-1/telemetry
+PASS  MQTT ACL denies foreign wildcard sub         codes={"cca80/#":128,"cca80/+/telemetry":128,"cca80/other-dev/#":128,"telemetry/#":128}
+PASS  MQTT ACL denies foreign namespace pub        topic=cca80/other-dev/telemetry
+PASS  mqtt probe overall pass                      
+PASS  acceptance webhook receiver up               WEBHOOK_UP
+PASS  notify webhook configured 200                enabled=True
+PASS  create rule 201                              id=rule-2b31db1c
+sim(24.5): 2026/12/25 13:15:16 subscribed cca80/acc-esp32-1/set | 2026/12/25 13:15:16 subscribed cca80/acc-esp32-1/set/# | 2026/12/25 13:15:18 telemetry published (temp=24.5 hum=52.0 battery=87 rssi=-58 power=OFF) | 2026/12/25 13:15:18 simulator stopped
+PASS  telemetry ingested via MQTT -> device state  temperature=24.5 source=manual
+PASS  retained meta applied (name/room)            name=ACC 模拟温湿度 room=验收
+PASS  device online via availability (retained)    seen_online=True
+PASS  device offline after disconnect (LWT/offline) online=False last_seen=1798175718034
+PASS  telemetry history persisted                  count=2 (flushed within ~1.5s batch window)
+PASS  rule not fired below threshold               logs=0
+sim(33.5): 2026/12/25 13:15:22 telemetry published (temp=33.5 hum=60.0 battery=87 rssi=-58 power=OFF) | 2026/12/25 13:15:22 simulator stopped
+PASS  rule fired on threshold                      status=success trigger=threshold duration=10ms
+PASS  rule action device_command ok                target=mqtt-acc-esp32-1
+PASS  rule action webhook notify ok                detail=
+PASS  webhook received on board                    body={"message":"ACC 模拟温湿度 温度 33.5 temperature 超过 30 (2026-12-25 05:15:22)","rule_id":"rule-2b31db1c","source":"cca80-iot","title":"ACC 规则触发: ACC 高温开继电器","ts":1798175722526}
+PASS  device state updated to 33.5                 temperature=33.5
+PASS  command event recorded on device             name=set ts=1798175722527
+PASS  device received command on cca80/<addr>/set  watch_exit=False
+--- D. BLE (real controller via BlueZ D-Bus) ---
+PASS  ble status available                         state=available backend=bluez-dbus hci=hci0 addr=02:2C:18:7D:3D:92 powered=True
+PASS  ble scan start 200                           duration=8s
+PASS  ble scan found real devices                  count=1 names=UAF028/20:23:07:38:EB:5B/rssi=-68
+PASS  ble devices endpoint lists results           count=1
+PASS  ble GATT read                                addr=20:23:07:38:EB:5B name=UAF028 services=2 readings={}
+PASS  ble import handled (201 new / 409 tracked)   status=409 mode=already tracked (auto-registered by scan) id=ble-20230738eb5b
+PASS  BLE device has ble protocol + mac            id=ble-20230738eb5b protocol=ble source=auto
+--- E. restart cca80-iot.service (not the board) -> persistence ---
+board before restart: MainPID=10454 ActiveEnterTimestamp=Fri 2026-12-25 05:12:28 UTC 2026-12-24 16:54:12
+restart output: active MainPID=10889
+PASS  service back up after restart                healthz_ok=True
+PASS  restart did not reboot the board             boot=2026-12-24 16:54:12
+PASS  login after restart                          
+PASS  device persisted after restart (state+online) temp=33.5 online=False
+PASS  rule persisted after restart                 rules=1
+PASS  settings persisted after restart             site=CC-A80 IoT 网关
+PASS  mqtt accounts persisted after restart        users=1
+PASS  MQTT auth/ACL works after restart            
+PASS  rule still fires after restart (control+notify) logs=2 latest=success
+--- F. board health / footprint ---
+SERVICES=cca80-panel=active relayd=active bluetooth=active cca80-iot=active 
+PANEL_HTTP_8080=000
+PANEL_HTTP_80=200
+PANEL_IOT80=<!doctype html><html lang="zh-CN">  <head>    <meta charset="UTF-8" />    <link rel="icon" type="image/png" href="/icons/icon-192.png" />    <link rel="app
+IOT_HTTP=200
+IOT_PREFIX_HTTP=200
+PID=10889
+RSS_KB=16124
+MEM_CURRENT=4886528
+MEM_PEAK=5636096
+UPTIME=up 12 hours, 21 minutes
+BOOT=2026-12-24 16:54:12
+DISK=1.5G/7.0G used, 5.5G avail, 21%
+DATA=308K
+BR0=UP 192.168.1.253/24
+WLAN0=UP 192.168.1.45/24
+PORTS=0.0.0.0:22 *:1883 *:8090 *:80 [::]:22 
+SSH_OK=yes
+BLE=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]
+PASS  relayd active                                cca80-panel=active relayd=active bluetooth=active cca80-iot=active
+PASS  panel active + console 200                   panel_http_8080=000 panel_http_80=200
+PASS  management IP intact                         br0=UP 192.168.1.253/24 wlan0=UP 192.168.1.45/24
+PASS  ssh + ports 22/80|8080/8090/1883 listening   ports=0.0.0.0:22 *:1883 *:8090 *:80 [::]:22
+PASS  gateway 8090 root + /iot/ both listening     root=200 prefix=200
+PASS  gateway RSS <= 30MB (basic mode)             rss=15.7MB peak=5.4MB
+PASS  gateway RSS <= 50MB (hard target)            rss_kb=16124
+PASS  data dir footprint small                     data=308K disk=1.5G/7.0G used, 5.5G avail, 21%
+PASS  BLE controller still UP                      ble=02:2C:18:7D:3D:92 Controller 02:2C:18:7D:3D:92 cubieboard4 [default]
+--- G. port-80 unified entry (panel reverse proxy) ---
+SKIP  port-80 /iot/ reverse proxy is not in place yet: port 80 currently answers /iot/* with the panel SPA (panel team adds the proxy in the next step). Prefix mount verified directly on 8090 in sections A2/F.
+--- cleanup acceptance artifacts (leave gateway clean) ---
+PASS  cleanup: rule/device/mqtt user removed, notify disabled site_name=CC-A80 IoT 网关
+ACCEPT_LIVE_DONE pass=88 fail=0 evidence=E:\work\cca80\iot-gateway\docs\evidence\accept-live-20261225-131440.json

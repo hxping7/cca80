@@ -1,0 +1,12 @@
+{
+  "name": "firerouterIoT",
+  "short_name": "firerouterIoT",
+  "description": "firerouterIoT 网关控制台",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

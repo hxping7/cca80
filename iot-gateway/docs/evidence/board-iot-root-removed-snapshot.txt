@@ -1,0 +1,91 @@
+=== board snapshot: cca80-iot root console removed  2026-12-25T13:19:18Z ===
+--- identity / boot ---
+date_utc=2026-12-25T13:19:18Z  boot=2026-12-24 16:54:12  uptime=up 20 hours, 25 minutes
+--- binary ---
+-rwxr-xr-x 1 root root 13893792 Dec 25 13:12 /opt/cca80-iot/cca80-iot
+7adbf6632e635f26e9391adf6d09ebc883ebd1ba7bcba72b1748f65adcca5a8b  /opt/cca80-iot/cca80-iot
+version: cca80-iot 0.1.0 (commit nogit, built 2026-12-25T13:11:29Z)
+--- config.json (unchanged by this round) ---
+-rw-r----- 1 root cca80-iot 460 Dec 25 12:02 /etc/cca80-iot/config.json
+-rw-r----- 1 root cca80-iot 458 Dec 25 01:14 /etc/cca80-iot/config.json.bak-20261225T120242Z
+75c7c3050b57dd08c3bddcf7058059d9cb04c6ff07700cc022f62bcb551c0dbd  /etc/cca80-iot/config.json
+http_bind=127.0.0.1
+mqtt_bind=0.0.0.0
+--- data dir ---
+total 468
+-rw------- 1 cca80-iot cca80-iot 143360 Dec 25 13:17 iot.db
+-rw------- 1 cca80-iot cca80-iot  32768 Dec 25 13:17 iot.db-shm
+-rw------- 1 cca80-iot cca80-iot 300792 Dec 25 13:19 iot.db-wal
+472K	/var/lib/cca80-iot
+--- listeners (ss -ltnp) ---
+LISTEN 0      4096       127.0.0.1:8090      0.0.0.0:*    users:(("cca80-iot",pid=4632,fd=10))     
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=790,fd=6))            
+LISTEN 0      4096               *:1883            *:*    users:(("cca80-iot",pid=4632,fd=8))      
+LISTEN 0      4096               *:80              *:*    users:(("cca80-panel",pid=4984,fd=3))    
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=790,fd=7))            
+--- listeners filtered: http 8090 / mqtt 1883 ---
+127.0.0.1:8090
+*:1883
+--- services ---
+cca80-panel=active relayd=active bluetooth=active cca80-iot=active 
+panel_enabled=enabled  iot_enabled=enabled
+--- gateway startup log (last start) ---
+Dec 25 13:13:43 cubieboard4 cca80-iot[3966]: time=2026-12-25T13:13:43.385Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=45 ble_available=true ble_state=available
+Dec 25 13:17:53 cubieboard4 cca80-iot[4632]: time=2026-12-25T13:17:53.612Z level=INFO msg="cca80-iot gateway started" version=0.1.0 commit=nogit http=http://127.0.0.1:8090 mount=/iot/ mqtt=0.0.0.0:1883 data_dir=/var/lib/cca80-iot devices=45 ble_available=true ble_state=available
+--- on-board reachability: gateway loopback 127.0.0.1:8090 ---
+GET /                    (root)                      -> 404 application/json; charset=utf-8 140B
+GET /index.html                                      -> 404 application/json; charset=utf-8 140B
+GET /styles.css                                      -> 404 application/json; charset=utf-8 140B
+GET /js/app.js                                       -> 404 application/json; charset=utf-8 140B
+GET /favicon.svg                                     -> 404 application/json; charset=utf-8 140B
+GET /manifest.webmanifest                            -> 404 application/json; charset=utf-8 140B
+GET /devices          (old SPA path)                 -> 404 application/json; charset=utf-8 140B
+GET /api/healthz      (old root api)                 -> 404 application/json; charset=utf-8 140B
+GET /api/auth/me      (old root api)                 -> 404 application/json; charset=utf-8 140B
+GET /api/events/stream (old root sse)                -> 404 application/json; charset=utf-8 140B
+GET /iotx             (near-miss prefix)             -> 404 application/json; charset=utf-8 140B
+GET / body: {"error":{"code":"not_found","message":"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）"}}
+GET / headers:
+    HTTP/1.1 404 Not Found
+    Cache-Control: no-store
+    Content-Type: application/json; charset=utf-8
+    X-Content-Type-Options: nosniff
+HEAD /   -> 404
+POST /   -> 404
+--- on-board reachability: /iot/ prefix (the only console mount) ---
+GET /iot/                (console index)             -> 200 text/html; charset=utf-8 487B
+GET /iot/devices        (SPA fallback)               -> 200 text/html; charset=utf-8 487B
+GET /iot/styles.css                                  -> 200 text/css; charset=utf-8 14502B
+GET /iot/js/app.js                                   -> 200 text/javascript; charset=utf-8 8910B
+GET /iot/favicon.svg                                 -> 200 image/svg+xml 619B
+GET /iot/manifest.webmanifest                        -> 200 application/manifest+json 327B
+GET /iot/api/healthz                                 -> 200 application/json; charset=utf-8 124B
+GET /iot/api/devices   (no auth -> 401)              -> 401 application/json; charset=utf-8 59B
+GET /iot/api/events/stream (no auth -> 401)          -> 401 application/json; charset=utf-8 59B
+GET /iot?x=1            -> 301 http://127.0.0.1:8090/iot/?x=1
+GET /iot/ HTML check    -> app_div=1 io_title=1
+--- non-loopback board IPs (must be refused) ---
+non-loopback 192.168.1.45:8090 (wlan0)     -> 000
+non-loopback 192.168.1.253:8090 (br0)      -> 000
+--- panel :80 (untouched) ---
+panel :80 /                                -> 200 text/html; charset=utf-8 720
+panel :80 /iot/                            -> 200 text/html; charset=utf-8 487
+panel :80 /iot/api/healthz                 -> {"build_time":"2026-12-25T13:11:29Z","commit":"nogit","status":"ok","time":1798204763182,"uptime_sec":89,"version":"0.1.0"}
+mqtt 192.168.1.253:1883 tcp connect        -> open
+--- gateway process / rss ---
+MainPID=4632 rss_kb=19444 mem_current=8019968 mem_peak=9719808
+--- network unchanged ---
+br0              UP             192.168.1.253/24 fe80::6e6:76ff:fe32:f775/64 
+wlan0            UP             192.168.1.45/24 metric 600 fe80::6e6:76ff:fe32:f775/64 
+--- leftover checks ---
+acceptance webhook procs: 0
+tmp acc files: 0
+deploy stage dir: /tmp/cca80-iot-deploy
+--- db counts (python3 sqlite3, read-only) ---
+devices=44
+rules=0
+rule_logs=20
+audit_logs=203
+mqtt_users=0
+users=1
+sessions=32

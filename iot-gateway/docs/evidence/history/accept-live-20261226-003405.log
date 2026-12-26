@@ -1,0 +1,74 @@
+=== cca80-iot live acceptance 20261226-003405  base=http://192.168.1.253/iot mqtt=192.168.1.253:1883 ===
+--- A. public entry http://192.168.1.253/iot (panel :80 reverse proxy): auth / static console ---
+PASS  healthz 200 ok (via :80 /iot)                version=0.1.0 uptime=61s
+PASS  unauthenticated api 401                      status=401
+PASS  login wrong password 401                     status=401
+PASS  admin login 200 (via :80 /iot)               token_len=64 must_change=False
+PASS  auth/me admin                                
+PASS  console index 200 + CSP + no external        csp=True
+PASS  index assets are relative                    relative=./styles.css,./js/app.js
+PASS  all static assets 200                        13 files 
+PASS  frontend api.js has subpath logic            bytes=5824
+PASS  SPA route fallback 200                       
+PASS  unknown api 404 json                         
+--- A2. /iot/ prefix mount details + write path + SSE + exposure ---
+PASS  /iot redirects to /iot/ (via :80)            curl: 301 http://192.168.1.253/iot/
+PASS  /iot?query redirect keeps query              curl: 301 http://192.168.1.253/iot/?x=1
+PASS  /iot/ SPA fallback == /iot/ index            
+PASS  /iot/api unauth 401 (cookie-less)            status=401 (cookie-less client)
+PASS  /iot/api create device 201                   id=mqtt-iotacc-1
+PASS  /iot/api get device 200                      name=ACC 前缀挂载校验
+PASS  /iot/api SSE hello event (via :80)           bytes=58
+PASS  /iot/api delete device 200 (cleanup)         status=200
+PASS  /iot/api deleted device 404                  
+ROOT_PROBE /|404|application/json
+ROOT_PROBE /index.html|404|application/json
+ROOT_PROBE /styles.css|404|application/json
+ROOT_PROBE /js/app.js|404|application/json
+ROOT_PROBE /favicon.svg|404|application/json
+ROOT_PROBE /manifest.webmanifest|404|application/json
+ROOT_PROBE /devices|404|application/json
+ROOT_PROBE /api/healthz|404|application/json
+ROOT_PROBE /api/auth/me|404|application/json
+ROOT_PROBE /api/events/stream|404|application/json
+ROOT_PROBE /iotx|404|application/json
+ROOT_BODY_META 404 application/json; charset=utf-8 140
+ROOT_BODY={"error":{"code":"not_found","message":"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）"}} 
+PREFIX_INDEX_HTML=1
+PREFIX_ME=200
+PASS  loopback root + root assets + root /api all 404 JSON checked=11 bad=
+PASS  loopback root 404 is JSON (no HTML/login page) meta=404 application/json; charset=utf-8 140 body={"error":{"code":"not_found","message":"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）"}}
+PASS  loopback /iot/ console + /iot/api/auth/me 200 (prefix token) app_div_hits=1 prefix_me=200
+PASS  LAN http://192.168.1.253:8090 refused        tcp_connected=False curl_exit=7 code=000 err=無法連線，因為目標電腦拒絕連線。
+--- B. settings ---
+PASS  settings get 200                             mqtt=0.0.0.0:1883 ble.enabled=True site=CC-A80 IoT 网关
+PASS  settings invalid port 400                    msg=mqtt.port 需在 1024..65535 之间（服务以非 root 用户运行，不能绑定特权端口）
+PASS  settings invalid retention 400               
+FAIL  system status 200                            version= rss_mb= go= arch=
+--- C. MQTT broker / device / rule / notify ---
+FAIL  create device 201                            id=
+FAIL  create mqtt device user 201                  username=dev-acc-esp32-1 device_id=
+mqtt probe: { "anonymous_error": "not Authorized", "anonymous_rejected": true, "device_connect": false, "device_connect_error": "not Authorized", "pass": false, "wrong_password_error": "not Authorized", "wrong_password_rejected": true }
+PASS  MQTT anonymous rejected                      error=not Authorized
+PASS  MQTT wrong password rejected                 error=not Authorized
+FAIL  MQTT device own subscribe/publish ok         topic=
+FAIL  MQTT ACL denies foreign wildcard sub         codes=null
+FAIL  MQTT ACL denies foreign namespace pub        topic=
+FAIL  mqtt probe overall pass                      
+PASS  acceptance webhook receiver up               WEBHOOK_UP
+FAIL  notify webhook configured 200                enabled=
+FAIL  create rule 201                              id=
+sim(24.5): 2026/12/26 00:34:41 connect to 192.168.1.253:1883: not Authorized
+FAIL  telemetry ingested via MQTT -> device state  temperature= source=
+FAIL  retained meta applied (name/room)            name= room=
+FAIL  device online via availability (retained)    seen_online=False
+FAIL  device offline after disconnect (LWT/offline) online= last_seen=
+FAIL  telemetry history persisted                  count=1 (flushed within ~1.5s batch window)
+FAIL  rule not fired below threshold               logs=1
+sim(33.5): 2026/12/26 00:34:57 connect to 192.168.1.253:1883: not Authorized
+FAIL  rule fired on threshold                      status= trigger= duration=ms
+FAIL  rule action device_command ok                target=
+FAIL  rule action webhook notify ok                detail=
+FAIL  webhook received on board                    body=
+FAIL  device state updated to 33.5                 temperature=
+FAIL  command event recorded on device             name= ts=
