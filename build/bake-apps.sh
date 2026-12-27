@@ -291,6 +291,10 @@ ce dnsmasq --test --conf-file=/etc/cca80/setup-dnsmasq.conf >/dev/null 2>&1 || d
 # 6.5 安装 OTA（initramfs 写入钩子 + local-top 刷写脚本）并重建 initramfs
 # ---------------------------------------------------------------------------
 log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum）"
+# initramfs 里是 klibc mount：不传 -t 不会自动探测文件系统，只会打印 usage 并返回 1。
+# 回归断言：cleanup 与主流程两处挂载都必须显式带 -t ext4 -o ...noload。
+ota_mount_checks="$(grep -c -- '-t ext4 -o .*noload' "$OTA_SCRIPT" || true)"
+[ "$ota_mount_checks" -eq 2 ] || die "OTA initramfs 脚本必须两处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
 install -m 0755 "$OTA_HOOK" "$MNT/etc/initramfs-tools/hooks/cca80-ota"
 install -m 0755 "$OTA_SCRIPT" "$MNT/etc/initramfs-tools/scripts/local-top/cca80-ota"
 rm -f "$MNT/etc/cca80-ota/initrd-ready"

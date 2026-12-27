@@ -103,7 +103,7 @@ if [ -x /bin/mv ]; then MV=/bin/mv; else MV=/usr/bin/mv; fi
 remove_flag() {
     : > "$RAM_FILE" 2>/dev/null
     mkdir -p "$SRC_DIR" 2>/dev/null
-    if "$MOUNT" -o rw,noload "$PART" "$SRC_DIR" 2>/dev/null; then
+    if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
         "$MV" -f "$SRC_DIR$FLAG_REL" "$SRC_DIR${FLAG_REL}.failed" 2>/dev/null || : > "$SRC_DIR$FLAG_REL" 2>/dev/null
         sync
         "$UMOUNT" "$SRC_DIR" 2>/dev/null
@@ -124,8 +124,10 @@ if [ ! -b "$PART" ]; then
 fi
 
 mkdir -p "$SRC_DIR"
-if ! "$MOUNT" -o ro,noload "$PART" "$SRC_DIR" 2>/dev/null; then
-    log_failure_msg "CCA80 OTA: cannot mount $PART read-only, skip"
+# klibc mount (unlike util-linux) does NOT auto-detect the filesystem type and
+# prints usage/returns 1 when -t is omitted; always pass -t ext4 explicitly.
+if ! "$MOUNT" -t ext4 -o ro,noload "$PART" "$SRC_DIR"; then
+    log_failure_msg "CCA80 OTA: cannot mount $PART read-only (ext4), skip"
     exit 0
 fi
 

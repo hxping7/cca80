@@ -162,7 +162,11 @@ func cmdOtaDisarm() int {
 
 func cmdOtaReboot() int {
 	if _, err := runCmd("systemctl", "reboot", "--no-block"); err != nil {
-		return writeErr("ota_reboot_failed", "触发重启失败："+err.Error())
+		// 兜底：systemd/dbus 异常时直接触发内核重启，确保标记写入后一定自动重启。
+		syscall.Sync()
+		if rerr := syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART); rerr != nil {
+			return writeErr("ota_reboot_failed", "触发重启失败："+err.Error()+"；直接重启失败："+rerr.Error())
+		}
 	}
 	writeOK(map[string]any{"rebooting": true, "message": "系统即将重启"})
 	return 0

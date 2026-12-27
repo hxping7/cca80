@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -175,9 +176,17 @@ func (a *App) handleOtaFlash(w http.ResponseWriter, r *http.Request) {
 		"message":   "升级标记已写入，系统即将重启并写入 eMMC；写入期间请勿断电",
 	})
 	// 先让 HTTP 响应送达浏览器，再触发重启；helperclient 忽略请求取消。
+	// 标记写入成功后必须自动重启进入 initramfs 写盘，失败时记录日志并重试一次。
 	go func() {
 		time.Sleep(delay)
-		_ = a.ota.Reboot(context.Background())
+		var err error
+		for attempt := 1; attempt <= 2; attempt++ {
+			if err = a.ota.Reboot(context.Background()); err == nil {
+				return
+			}
+			log.Printf("ota: reboot request after arming failed (attempt %d/2): %v", attempt, err)
+			time.Sleep(2 * time.Second)
+		}
 	}()
 }
 
