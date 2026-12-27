@@ -94,7 +94,8 @@ func (a *App) handleOtaUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			if !strings.HasSuffix(strings.ToLower(name), ".gz") {
 				part.Close()
-				WriteError(w, http.StatusBadRequest, "invalid_filename", "仅支持 .img.gz 压缩固件包（可先用 gzip -1 压缩镜像）")
+				WriteError(w, http.StatusBadRequest, "invalid_filename",
+					"仅支持 .img.gz（整盘）、.rootfs.img.gz（仅 rootfs）、.kernel.tar.gz（仅内核）、.boot.img.gz（仅 bootloader）")
 				return
 			}
 			est := int64(0)

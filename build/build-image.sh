@@ -424,8 +424,14 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# 7. 输出到项目 armbian/ 目录并生成 sha256
+# 7. 输出到项目 armbian/ 目录并生成 sha256 与 OTA 组件包
 # ---------------------------------------------------------------------------
+make_artifact_sha() {
+    local name="$1"
+    ( cd "$OUT_DIR" && sha256sum "$name" > "$name.sha256" )
+    awk '{print $1}' "$OUT_DIR/$name.sha256"
+}
+
 deliver_image() {
     log "[7/7] 输出成品到 $OUT_DIR/$OUT_NAME"
     mkdir -p "$OUT_DIR"
@@ -438,21 +444,105 @@ deliver_image() {
     md5="$(md5sum "$OUT_DIR/$OUT_NAME" | awk '{print $1}')"
     local fsize; fsize="$(stat -c %s "$OUT_DIR/$OUT_NAME")"
 
-    # 同时生成供面板「固件升级（OTA）」上传的压缩包 .img.gz + .sha256。
+    local base="${OUT_NAME%.img}"
     local gz_name="${OUT_NAME}.gz" gz_sha="" gz_size=""
+    local rootfs_name="${base}.rootfs.img.gz" rootfs_sha="" rootfs_size=""
+    local kernel_name="${base}.kernel.tar.gz" kernel_sha="" kernel_size="" kernel_rel=""
+    local boot_name="${base}.boot.img.gz" boot_sha="" boot_size=""
+
     if [ "${CCA80_SKIP_OTA_GZ:-0}" = "1" ]; then
-        warn "CCA80_SKIP_OTA_GZ=1：跳过生成 ${gz_name}"
+        warn "CCA80_SKIP_OTA_GZ=1：跳过生成 OTA 升级包（.img.gz 及组件包）"
     else
-        log "[7/7] 生成 OTA 固件包 $gz_name（gzip -1，约 1–2 分钟）"
+        # 7.1 整盘镜像 .img.gz（兼容旧全量 OTA）
+        log "[7/7] 生成 OTA 整盘升级包 $gz_name（gzip -1，约 1–2 分钟）"
         local gz_tmp="$OUT_DIR/.${gz_name}.tmp.$$"
         if gzip -1 -c "$OUT_DIR/$OUT_NAME" > "$gz_tmp"; then
             mv -f "$gz_tmp" "$OUT_DIR/$gz_name"
-            ( cd "$OUT_DIR" && sha256sum "$gz_name" > "$gz_name.sha256" )
-            gz_sha="$(awk '{print $1}' "$OUT_DIR/$gz_name.sha256")"
+            gz_sha="$(make_artifact_sha "$gz_name")"
             gz_size="$(stat -c %s "$OUT_DIR/$gz_name")"
         else
             rm -f "$gz_tmp"
             warn "生成 ${gz_name} 失败（可手动执行 gzip -1 -c ${OUT_NAME} > ${gz_name}）"
+        fi
+
+        # 7.2 挂载新镜像 p1（只读）以生成 rootfs / kernel / boot 组件包
+        log "[7/7] 生成 OTA 组件包：仅 rootfs / 仅 kernel / 仅 bootloader"
+        local art_mnt="/mnt/cca80-ota-artifacts"
+        local manifest_dir="$OUT_DIR/.ota-manifest.$$"
+        local loop_ok=0
+        mkdir -p "$art_mnt" "$manifest_dir"
+        if LOOP="$(losetup -f --show -r "$OUT_DIR/$OUT_NAME")"; then
+            partx -a "$LOOP" >/dev/null 2>&1 || true
+            local i
+            for i in $(seq 1 25); do [ -b "${LOOP}p1" ] && break; sleep 0.2; done
+            if [ -b "${LOOP}p1" ] && mount -t ext4 -o ro "${LOOP}p1" "$art_mnt"; then
+                loop_ok=1
+                # 仅 rootfs：p1 纯 ext4 分区镜像（不含 MBR/U-Boot），initramfs 只写 p1
+                local rootfs_tmp="$OUT_DIR/.${rootfs_name}.tmp.$$"
+                if dd if="${LOOP}p1" bs=4M status=none | gzip -1 > "$rootfs_tmp" && [ -s "$rootfs_tmp" ]; then
+                    mv -f "$rootfs_tmp" "$OUT_DIR/$rootfs_name"
+                    rootfs_sha="$(make_artifact_sha "$rootfs_name")"
+                    rootfs_size="$(stat -c %s "$OUT_DIR/$rootfs_name")"
+                else
+                    rm -f "$rootfs_tmp"
+                    warn "生成 ${rootfs_name} 失败"
+                fi
+
+                # 仅 kernel：manifest.json + /boot 内核/DTB/initrd + /lib/modules/<kver>
+                local vmlinuz
+                vmlinuz="$(ls -1 "$art_mnt"/boot/vmlinuz-* 2>/dev/null | head -1 || true)"
+                if [ -n "$vmlinuz" ]; then
+                    kernel_rel="$(basename "$vmlinuz")"
+                    kernel_rel="${kernel_rel#vmlinuz-}"
+                fi
+                if [ -n "$kernel_rel" ] && [ -f "$art_mnt/boot/vmlinuz-$kernel_rel" ] && \
+                   [ -f "$art_mnt/boot/uInitrd-$kernel_rel" ] && \
+                   [ -f "$art_mnt/boot/initrd.img-$kernel_rel" ] && \
+                   [ -d "$art_mnt/boot/dtb-$kernel_rel" ] && \
+                   [ -d "$art_mnt/lib/modules/$kernel_rel" ]; then
+                    printf '{\n  "format": 1,\n  "kind": "kernel",\n  "board": "cubieboard4",\n  "kernel_release": "%s"\n}\n' "$kernel_rel" > "$manifest_dir/manifest.json"
+                    local kernel_tmp="$OUT_DIR/.${kernel_name}.tmp.$$"
+                    if (
+                        tar -cf - -C "$manifest_dir" manifest.json \
+                            -C "$art_mnt" \
+                            "boot/vmlinuz-$kernel_rel" "boot/zImage" \
+                            "boot/uInitrd-$kernel_rel" "boot/uInitrd" \
+                            "boot/initrd.img-$kernel_rel" \
+                            "boot/dtb-$kernel_rel" "boot/dtb" \
+                            "boot/System.map-$kernel_rel" "boot/config-$kernel_rel" \
+                            "lib/modules/$kernel_rel" 2>/dev/null
+                    ) | gzip -1 > "$kernel_tmp" && [ -s "$kernel_tmp" ]; then
+                        mv -f "$kernel_tmp" "$OUT_DIR/$kernel_name"
+                        kernel_sha="$(make_artifact_sha "$kernel_name")"
+                        kernel_size="$(stat -c %s "$OUT_DIR/$kernel_name")"
+                    else
+                        rm -f "$kernel_tmp"
+                        warn "生成 ${kernel_name} 失败"
+                    fi
+                else
+                    warn "发现内核版本 ${kernel_rel:-<none>} 但 /boot 或 /lib/modules 文件不完整，跳过 ${kernel_name}"
+                fi
+
+                umount "$art_mnt" || warn "卸载 $art_mnt 失败"
+                rmdir "$art_mnt" 2>/dev/null || true
+            else
+                warn "挂载新镜像 p1 失败，跳过 rootfs/kernel 组件包"
+            fi
+            detach_loop
+        else
+            warn "无法以只读 loop 打开成品镜像，跳过 rootfs/kernel 组件包"
+        fi
+        rm -rf "$manifest_dir"
+
+        # 7.3 仅 bootloader：raw sector 16..8191（保留 sector 0 的 MBR 分区表）
+        local boot_tmp="$OUT_DIR/.${boot_name}.tmp.$$"
+        if dd if="$OUT_DIR/$OUT_NAME" bs=512 skip=16 count=8176 status=none | gzip -1 > "$boot_tmp" && [ -s "$boot_tmp" ]; then
+            mv -f "$boot_tmp" "$OUT_DIR/$boot_name"
+            boot_sha="$(make_artifact_sha "$boot_name")"
+            boot_size="$(stat -c %s "$OUT_DIR/$boot_name")"
+        else
+            rm -f "$boot_tmp"
+            warn "生成 ${boot_name} 失败"
         fi
     fi
 
@@ -469,12 +559,18 @@ deliver_image() {
     echo " 内核    : $(basename "$BASE_IMG" | sed -E 's/.*legacy_([0-9.]+)_minimal\.img/\1/') (基线 $(basename "$BASE_IMG"))"
     echo " 软件包  : ${PACKAGES[*]}"
     echo " 应用    : firerouter panel + firerouterIoT + relayd（已预装并设为开机自启）"
-    echo " OTA     : initramfs 写入钩子 + /ota 面板页已内置（支持网页上传 .img.gz 升级）"
+    echo " OTA     : initramfs 多模式升级钩子 + /ota 页面（整盘/仅 rootfs/仅 kernel/仅 bootloader）"
     if [ -n "$gz_sha" ]; then
-        echo " OTA包   : $OUT_DIR/$gz_name"
-        echo " OTA大小 : $gz_size 字节 ($(awk -v s="$gz_size" 'BEGIN{printf "%.2f GiB", s/1073741824}'))"
-        echo " OTA sha : $gz_sha"
-        echo "           可在面板「系统设置 → 固件升级」直接上传该 .img.gz"
+        echo " 整盘包  : $OUT_DIR/$gz_name ($gz_size 字节, sha256 $gz_sha)"
+    fi
+    if [ -n "$rootfs_sha" ]; then
+        echo " rootfs  : $OUT_DIR/$rootfs_name ($rootfs_size 字节, sha256 $rootfs_sha)"
+    fi
+    if [ -n "$kernel_sha" ]; then
+        echo " kernel  : $OUT_DIR/$kernel_name ($kernel_size 字节, kernel_release=$kernel_rel, sha256 $kernel_sha)"
+    fi
+    if [ -n "$boot_sha" ]; then
+        echo " boot    : $OUT_DIR/$boot_name ($boot_size 字节, sha256 $boot_sha)"
     fi
     echo "------------------------------------------------------------------"
     echo " 下一步  : bash build/flash-final.sh 刷入 eMMC 后，必须【断电冷启动】！"

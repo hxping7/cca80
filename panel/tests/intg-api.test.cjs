@@ -1304,6 +1304,7 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
     const arm = recs.find((r) => r.argv[0] === 'ota-arm');
     assert.ok(arm, 'ota-arm called');
     assert.deepEqual(arm.argv.slice(1), [
+      '--kind', 'full',
       '--sha256', image.gzSha,
       '--size', String(image.gz.length),
       '--img-sha256', image.imgSha,

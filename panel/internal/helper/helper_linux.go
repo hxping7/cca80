@@ -99,6 +99,10 @@ func runLinux(cmd string, args []string) int {
 		return cmdOtaSnapshot(args)
 	case "ota-restore":
 		return cmdOtaRestore(args)
+	case "ota-kernel-apply":
+		return cmdOtaKernelApply(args)
+	case "ota-boot-apply":
+		return cmdOtaBootApply(args)
 	case "ssh-status":
 		return cmdSshStatus()
 	case "ssh-config-set":

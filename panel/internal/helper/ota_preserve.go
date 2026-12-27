@@ -84,8 +84,11 @@ type otaPreserveManifest struct {
 }
 
 // OtaRestoreResult 是写入新系统 /var/lib/cca80-ota/restore-result.json 的结果，
-// 同时由 helper ota-status 读取后在面板上展示“上次升级配置恢复”状态。
+// 同时由 helper ota-status 读取后在面板上展示“上次升级”状态。
+// Mode 取 full / rootfs / kernel / boot，用于区分整盘、rootfs、内核与 bootloader 升级。
 type OtaRestoreResult struct {
+	Mode           string   `json:"mode,omitempty"`
+	KernelRelease  string   `json:"kernel_release,omitempty"`
 	Status         string   `json:"status"` // ok / failed
 	Time           string   `json:"time"`
 	RestoredFiles  int      `json:"restored_files"`
@@ -330,9 +333,16 @@ type otaAccountBlob struct {
 }
 
 // OtaRestoreConfig 把归档 in 恢复到 root（新系统 p1 挂载点），并写出结果文件。
-// 返回的 result.Status 为 "ok" 或 "failed"。
+// 返回的 result.Status 为 "ok" 或 "failed"；默认 mode 标记为 full。
 func OtaRestoreConfig(root, in string) OtaRestoreResult {
-	res := OtaRestoreResult{Status: "failed", Time: time.Now().UTC().Format(time.RFC3339)}
+	return otaRestoreConfigMode(root, in, otaKindFull)
+}
+
+func otaRestoreConfigMode(root, in, mode string) OtaRestoreResult {
+	if mode == "" {
+		mode = otaKindFull
+	}
+	res := OtaRestoreResult{Mode: mode, Status: "failed", Time: time.Now().UTC().Format(time.RFC3339)}
 	if root == "" || in == "" {
 		res.Error = "root/in 不能为空"
 		return res
@@ -348,10 +358,8 @@ func OtaRestoreConfig(root, in string) OtaRestoreResult {
 		if res.Status == "ok" {
 			res.Error = ""
 		}
-		if raw, err := json.MarshalIndent(res, "", "  "); err == nil {
-			if err := otaWriteFileAtomic(root, otaRestoreResultRel, append(raw, '\n'), 0o644, 0, 0); err != nil {
-				res.Warnings = append(res.Warnings, "写入恢复结果失败: "+err.Error())
-			}
+		if err := writeOtaResultFile(root, res); err != nil {
+			res.Warnings = append(res.Warnings, "写入升级结果失败: "+err.Error())
 		}
 		return res
 	}
@@ -520,6 +528,14 @@ func OtaRestoreConfig(root, in string) OtaRestoreResult {
 		res.Status = "ok"
 	}
 	return finish()
+}
+
+func writeOtaResultFile(root string, res OtaRestoreResult) error {
+	raw, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	return otaWriteFileAtomic(root, otaRestoreResultRel, append(raw, '\n'), 0o644, 0, 0)
 }
 
 func otaDestPath(root, rel string) string {

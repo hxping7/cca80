@@ -56,7 +56,7 @@ func TestSshDispatchAllowed(t *testing.T) {
 
 // TestOtaDispatchAllowed 回归：OTA 子命令必须通过 Run() 外层白名单，不能返回 unknown_command。
 func TestOtaDispatchAllowed(t *testing.T) {
-	for _, cmd := range []string{"ota-status", "ota-arm", "ota-disarm", "ota-reboot", "ota-snapshot", "ota-restore"} {
+	for _, cmd := range []string{"ota-status", "ota-arm", "ota-disarm", "ota-reboot", "ota-snapshot", "ota-restore", "ota-kernel-apply", "ota-boot-apply"} {
 		old := os.Stdout
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -150,9 +150,13 @@ func TestOtaValidationHelpers(t *testing.T) {
 	if _, ok := parsePositiveInt64("100001", 100000); ok {
 		t.Fatal("over max accepted")
 	}
-	got := formatOtaPending(strings.ToUpper(good), 10, strings.ToUpper(good), 20)
-	want := "sha256=" + good + "\nsize=10\nimg_sha256=" + good + "\nimg_size=20\n"
+	got := formatOtaPending(otaKindFull, strings.ToUpper(good), 10, strings.ToUpper(good), 20, "")
+	want := "kind=full\nsha256=" + good + "\nsize=10\nimg_sha256=" + good + "\nimg_size=20\n"
 	if got != want {
 		t.Fatalf("formatOtaPending mismatch:\n%s", got)
+	}
+	gotK := formatOtaPending(otaKindKernel, good, 10, good, 20, "6.12.123-legacy-sunxi")
+	if !strings.Contains(gotK, "kind=kernel\n") || !strings.Contains(gotK, "kernel_release=6.12.123-legacy-sunxi\n") {
+		t.Fatalf("formatOtaPending kernel mismatch:\n%s", gotK)
 	}
 }
