@@ -297,3 +297,128 @@ func TestChannelFromFreq(t *testing.T) {
 		t.Error("未知频率应返回 0")
 	}
 }
+
+func TestRenderNetplanAP(t *testing.T) {
+	out, err := RenderNetplanAP(sampleNetplan, "br0")
+	if err != nil {
+		t.Fatalf("RenderNetplanAP: %v", err)
+	}
+	if strings.Contains(out, "wifis:") || strings.Contains(out, "PHICOMM_9F") {
+		t.Errorf("AP 模式应移除 wifis 块:\n%s", out)
+	}
+	if !strings.Contains(out, "    br0:\n      dhcp4: yes\n      interfaces: [eth0, ccadummy0]\n") {
+		t.Errorf("AP 模式 br0 应开启 dhcp4: yes:\n%s", out)
+	}
+	// 保留管理静态地址/路由/其他配置。
+	for _, keep := range []string{"192.168.1.253/24", "to: default", "via: 192.168.1.1", "eth0:\n      dhcp4: false"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("AP netplan 丢失 %q:\n%s", keep, out)
+		}
+	}
+	if strings.Count(out, "wifis:") != 0 {
+		t.Errorf("不应残留 wifis:\n%s", out)
+	}
+
+	// 无 wifis 块的 netplan 也应安全开启 br0 dhcp4 并插入到 bridge 子项顶部。
+	generic := `network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: no
+      optional: true
+  bridges:
+    br0:
+      interfaces: [eth0]
+      addresses: [192.168.1.253/24]
+`
+	out2, err := RenderNetplanAP(generic, "br0")
+	if err != nil {
+		t.Fatalf("RenderNetplanAP generic: %v", err)
+	}
+	if !strings.Contains(out2, "    br0:\n      dhcp4: yes\n") {
+		t.Errorf("无 dhcp4 时应插入 dhcp4: yes:\n%s", out2)
+	}
+	// 幂等：再次调用不重复插入。
+	out3, err := RenderNetplanAP(out2, "br0")
+	if err != nil {
+		t.Fatalf("RenderNetplanAP idempotent: %v", err)
+	}
+	if strings.Count(out3, "dhcp4: yes") != 1 {
+		t.Errorf("重复调用不应插入多个 dhcp4: yes:\n%s", out3)
+	}
+	if _, err := RenderNetplanAP(sampleNetplan, ""); err == nil {
+		t.Error("空 bridge 应报错")
+	}
+	if _, err := RenderNetplanAP(generic, "br9"); err == nil {
+		t.Error("不存在的 bridge 应报错")
+	}
+}
+
+func TestRenderNetplanSTAFromAP(t *testing.T) {
+	// 先切到 AP 模式（无 wifis、br0 dhcp4 yes），再切回 STA。
+	apNetplan, err := RenderNetplanAP(sampleNetplan, "br0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := RenderNetplanSTA(apNetplan, "br0", NetplanWiFiOptions{
+		Interface: "wlan0", RegulatoryDomain: "CN", SSID: "Home", Password: "new-pass-123", Hidden: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderNetplanSTA: %v", err)
+	}
+	if !strings.Contains(out, "    br0:\n      dhcp4: no\n      interfaces: [eth0, ccadummy0]\n") {
+		t.Errorf("切回 STA 后 br0 应恢复 dhcp4: no:\n%s", out)
+	}
+	for _, want := range []string{"\n  wifis:\n", "\n    wlan0:\n", "\n      access-points:\n", "'Home':", "password: 'new-pass-123'", "hidden: true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("STA netplan 缺少 %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "wifis:") != 1 || strings.Count(out, "br0:") != 1 {
+		t.Errorf("不应重复 wifis/br0:\n%s", out)
+	}
+	if !NetplanWiFiConfigured(out) {
+		t.Errorf("应识别为已配置 WiFi:\n%s", out)
+	}
+	if _, err := RenderNetplanSTA(apNetplan, "br9", NetplanWiFiOptions{SSID: "Home", Password: "pw123456"}); err == nil {
+		t.Error("不存在的 bridge 应报错")
+	}
+}
+
+func TestRenderNetplanAPStripEdgeCases(t *testing.T) {
+	// wifis 在 ethernets 之前，且块内带注释与空行，后面还有兄弟块。
+	src := `network:
+  version: 2
+  wifis:
+    wlan0:
+      # comment inside wifis
+      dhcp4: true
+      access-points:
+        "Old":
+          password: "pw"
+
+  ethernets:
+    eth0:
+      dhcp4: false
+  bridges:
+    br0:
+      interfaces: [eth0, ccadummy0]
+      dhcp4: no
+`
+	out, err := RenderNetplanAP(src, "br0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "wifis") || strings.Contains(out, "Old") || strings.Contains(out, "wlan0") {
+		t.Errorf("wifis 块应被完整移除:\n%s", out)
+	}
+	for _, keep := range []string{"  ethernets:\n", "    eth0:\n", "  bridges:\n", "    br0:\n"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("兄弟块被误删 %q:\n%s", keep, out)
+		}
+	}
+	if !strings.Contains(out, "      dhcp4: yes\n") {
+		t.Errorf("br0 dhcp4 未改为 yes:\n%s", out)
+	}
+}

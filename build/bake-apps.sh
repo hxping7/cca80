@@ -258,7 +258,15 @@ install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.service" "$MNT/etc/systemd/syste
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.timer" "$MNT/etc/systemd/system/cca80-relayd-guard.timer"
 install -m 0644 "$RELAYD_DIR/cca80-setup-dhcp.service" "$MNT/etc/systemd/system/cca80-setup-dhcp.service"
 install -m 0644 "$RELAYD_DIR/99-cca80-relayd.conf" "$MNT/etc/sysctl.d/99-cca80-relayd.conf"
+# 有线 AP 模式：hostapd 在 helper net-mode-set 中按需 enable/start；镜像默认禁用。
+install -m 0755 "$RELAYD_DIR/cca80-ap-pre.sh" "$MNT/usr/local/sbin/cca80-ap-pre.sh"
+install -m 0644 "$RELAYD_DIR/cca80-ap.service" "$MNT/etc/systemd/system/cca80-ap.service"
 [ -x "$MNT/usr/sbin/dnsmasq" ] || die "镜像内缺少 /usr/sbin/dnsmasq（需在 build-image.sh 的 PACKAGES 中包含 dnsmasq-base）"
+[ -x "$MNT/usr/sbin/hostapd" ] || die "镜像内缺少 /usr/sbin/hostapd（需在 build-image.sh 的 PACKAGES 中包含 hostapd）"
+ce systemctl disable cca80-ap.service >/dev/null 2>&1 || true
+# 屏蔽发行版自带 hostapd.service，避免开机与 cca80-ap.service 争用 wlan0；AP 模式只由 cca80-ap.service 管理。
+ce systemctl mask hostapd.service >/dev/null 2>&1 || true
+[ -L "$MNT/etc/systemd/system/hostapd.service" ] || die "未能 mask 发行版 hostapd.service（会与 cca80-ap.service 冲突）"
 
 log "安装设备 profile 到 /etc/firerouter/device.json"
 ce install -d -m 0755 -o root -g root /etc/firerouter
@@ -290,11 +298,13 @@ ce dnsmasq --test --conf-file=/etc/cca80/setup-dnsmasq.conf >/dev/null 2>&1 || d
 # ---------------------------------------------------------------------------
 # 6.5 安装 OTA（initramfs 写入钩子 + local-top 刷写脚本）并重建 initramfs
 # ---------------------------------------------------------------------------
-log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum）"
+log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum/helper）"
 # initramfs 里是 klibc mount：不传 -t 不会自动探测文件系统，只会打印 usage 并返回 1。
-# 回归断言：cleanup 与主流程两处挂载都必须显式带 -t ext4 -o ...noload。
+# 回归断言：remove_flag/只读挂载/恢复挂载三处都必须显式带 -t ext4 -o ...noload。
 ota_mount_checks="$(grep -c -- '-t ext4 -o .*noload' "$OTA_SCRIPT" || true)"
-[ "$ota_mount_checks" -eq 2 ] || die "OTA initramfs 脚本必须两处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
+[ "$ota_mount_checks" -eq 3 ] || die "OTA initramfs 脚本必须三处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
+grep -Fq 'ota-snapshot' "$OTA_SCRIPT" && grep -Fq 'ota-restore' "$OTA_SCRIPT" || die "OTA initramfs 脚本缺少配置快照/恢复调用"
+grep -Fq 'copy_exec /usr/local/libexec/cca80-panel-helper /bin' "$OTA_HOOK" || die "OTA initramfs hook 未拷入 cca80-panel-helper"
 install -m 0755 "$OTA_HOOK" "$MNT/etc/initramfs-tools/hooks/cca80-ota"
 install -m 0755 "$OTA_SCRIPT" "$MNT/etc/initramfs-tools/scripts/local-top/cca80-ota"
 rm -f "$MNT/etc/cca80-ota/initrd-ready"
@@ -343,12 +353,12 @@ def has_tool(base):
 missing = []
 if 'scripts/local-top/cca80-ota' not in names:
     missing.append('scripts/local-top/cca80-ota')
-for tool in ('gzip', 'sha256sum', 'umount', 'dd'):
+for tool in ('gzip', 'sha256sum', 'umount', 'dd', 'cca80-panel-helper'):
     if not has_tool(tool):
         missing.append(tool)
 if missing:
     sys.exit('uInitrd missing OTA components: ' + ','.join(sorted(missing)))
-print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd (entries=%d)' % len(names))
+print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd+cca80-panel-helper (entries=%d)' % len(names))
 PY
 # 确保脚本可执行（hook 由 initramfs-tools 执行；local-top 由 init 脚本执行）。
 chmod 0755 "$MNT/etc/initramfs-tools/hooks/cca80-ota" "$MNT/etc/initramfs-tools/scripts/local-top/cca80-ota"

@@ -31,11 +31,43 @@ type DHCPServer struct {
 	DNS     []string `json:"dns"`
 }
 
+// 面板网络工作模式。
+const (
+	// ModeWiFiSTARelayd：WiFi STA 上网，eth0/AP 侧经 relayd 伪桥共享上行（3 地址，不依赖 4 地址）。
+	ModeWiFiSTARelayd = "wifi_sta_relayd"
+	// ModeWiredAP：有线网口上行接入上级路由器，wlan0 作为 AP 桥入 br0 给下游无线设备接入。
+	ModeWiredAP = "wired_ap"
+)
+
+// WiFiAP 设备自身提供的 WiFi AP 配置。
+type WiFiAP struct {
+	SSID        string `json:"ssid,omitempty"`
+	Password    string `json:"password,omitempty"`
+	Hidden      bool   `json:"hidden,omitempty"`
+	Channel     int    `json:"channel,omitempty"`
+	CountryCode string `json:"country_code,omitempty"`
+}
+
 // Settings 面板统一网络设置（权威配置）。
 type Settings struct {
+	Mode           string     `json:"mode,omitempty"`
+	WiFiAP         WiFiAP     `json:"wifi_ap,omitempty"`
 	ManagementCIDR string     `json:"management_cidr"`
 	ExtraAddresses []string   `json:"extra_addresses"`
 	DHCPServer     DHCPServer `json:"dhcp_server"`
+}
+
+// NetworkMode 返回规范化后的当前网络模式（旧配置缺省为 WiFi STA + relayd）。
+func (s Settings) NetworkMode() string {
+	if s.Mode == "" {
+		return ModeWiFiSTARelayd
+	}
+	return s.Mode
+}
+
+// APConfigured 是否已保存可用的 AP SSID/密码（不校验强度）。
+func (s Settings) APConfigured() bool {
+	return strings.TrimSpace(s.WiFiAP.SSID) != "" && s.WiFiAP.Password != ""
 }
 
 // Defaults 按设备 profile 生成初始网络设置。
@@ -49,7 +81,10 @@ func Defaults(p *deviceprofile.Profile) Settings {
 		mgmtCIDR = "192.168.1.253/24"
 	}
 	start, end, gateway, dns := defaultDHCPParamsFromProfile(mgmtCIDR, p)
+	caps := p.WiFiCapabilities()
 	return Settings{
+		Mode:           ModeWiFiSTARelayd,
+		WiFiAP:         defaultWiFiAP(caps),
 		ManagementCIDR: mgmtCIDR,
 		ExtraAddresses: []string{},
 		DHCPServer: DHCPServer{
@@ -366,6 +401,37 @@ func ValidateSettings(s Settings, p *deviceprofile.Profile) (Settings, error) {
 	if err := ValidateDHCPServer(s.DHCPServer, m); err != nil {
 		return Settings{}, err
 	}
+	s.Mode = s.NetworkMode()
+	if s.Mode != ModeWiFiSTARelayd && s.Mode != ModeWiredAP {
+		return Settings{}, fmt.Errorf("不支持的网络模式: %s", s.Mode)
+	}
+	if p != nil {
+		caps := p.WiFiCapabilities()
+		if s.WiFiAP.Channel <= 0 {
+			s.WiFiAP.Channel = caps.APChannelDefault
+		}
+		if strings.TrimSpace(s.WiFiAP.CountryCode) == "" {
+			s.WiFiAP.CountryCode = caps.APCountryCode
+		}
+		cc := strings.ToUpper(strings.TrimSpace(s.WiFiAP.CountryCode))
+		if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' {
+			return Settings{}, fmt.Errorf("AP 国家码必须是两位大写字母（ISO 3166-1）")
+		}
+		s.WiFiAP.CountryCode = cc
+		if s.Mode == ModeWiredAP {
+			if !p.SupportsWiFiAP() {
+				return Settings{}, fmt.Errorf("当前设备无线模块未声明支持 AP 模式")
+			}
+			if p.EthernetPortCount() < 1 {
+				return Settings{}, fmt.Errorf("当前设备没有可用有线网口，无法使用有线 AP 模式")
+			}
+			ap, err := validateWiFiAP(s.WiFiAP, caps)
+			if err != nil {
+				return Settings{}, err
+			}
+			s.WiFiAP = ap
+		}
+	}
 	// 额外静态地址不能落在 DHCP 地址池内（管理接口自身的静态 IP 不应被租给客户端）。
 	if s.DHCPServer.Enabled || s.DHCPServer.Auto {
 		_, poolNet, _ := net.ParseCIDR(m)
@@ -384,6 +450,48 @@ func ValidateSettings(s Settings, p *deviceprofile.Profile) (Settings, error) {
 		}
 	}
 	return s, nil
+}
+
+func validateWiFiAP(ap WiFiAP, caps deviceprofile.WiFiCapabilities) (WiFiAP, error) {
+	if ap.SSID == "" {
+		return WiFiAP{}, fmt.Errorf("AP 名称（SSID）不能为空")
+	}
+	if len(ap.SSID) > 32 {
+		return WiFiAP{}, fmt.Errorf("AP 名称（SSID）不能超过 32 字节")
+	}
+	for i := 0; i < len(ap.SSID); i++ {
+		if ap.SSID[i] < 0x20 || ap.SSID[i] == 0x7f {
+			return WiFiAP{}, fmt.Errorf("AP 名称（SSID）不能包含控制字符或换行")
+		}
+	}
+	if len(ap.Password) < 8 || len(ap.Password) > 63 {
+		return WiFiAP{}, fmt.Errorf("AP 密码长度需为 8–63 位")
+	}
+	for i := 0; i < len(ap.Password); i++ {
+		if ap.Password[i] < 0x20 || ap.Password[i] > 0x7e {
+			return WiFiAP{}, fmt.Errorf("AP 密码只能包含可打印 ASCII 字符")
+		}
+	}
+	maxCh := caps.APChannelMax
+	if maxCh <= 0 {
+		maxCh = 13
+	}
+	if ap.Channel < 1 || ap.Channel > maxCh {
+		return WiFiAP{}, fmt.Errorf("AP 信道需在 1–%d 之间", maxCh)
+	}
+	return ap, nil
+}
+
+func defaultWiFiAP(caps deviceprofile.WiFiCapabilities) WiFiAP {
+	ch := caps.APChannelDefault
+	if ch <= 0 {
+		ch = 6
+	}
+	cc := caps.APCountryCode
+	if cc == "" {
+		cc = "CN"
+	}
+	return WiFiAP{Channel: ch, CountryCode: cc}
 }
 
 func defaultDHCPParamsFromProfile(mgmtCIDR string, p *deviceprofile.Profile) (start, end, gateway string, dns []string) {
@@ -433,7 +541,7 @@ func deriveDHCPRange(mgmtCIDR string) (string, string, bool) {
 		if !ipnet.Contains(s) || !ipnet.Contains(e) || bytesCompare(s, bcast) >= 0 || bytesCompare(e, bcast) >= 0 {
 			continue
 		}
-		if (mgmtIP != nil && bytesCompare(mgmtIP, s) >= 0 && bytesCompare(mgmtIP, e) <= 0) {
+		if mgmtIP != nil && bytesCompare(mgmtIP, s) >= 0 && bytesCompare(mgmtIP, e) <= 0 {
 			continue
 		}
 		return s.String(), e.String(), true
@@ -537,7 +645,11 @@ func ApplyManagementCIDR(s Settings, newCIDR string, p *deviceprofile.Profile) (
 			d.Auto = false
 		}
 	}
-	out := Settings{ManagementCIDR: newCIDR, ExtraAddresses: extras, DHCPServer: d}
+	out := s
+	out.Mode = s.NetworkMode()
+	out.ManagementCIDR = newCIDR
+	out.ExtraAddresses = extras
+	out.DHCPServer = d
 	return ValidateSettings(out, p)
 }
 
@@ -572,6 +684,7 @@ func RenderRelaydEnv(p *deviceprofile.Profile, s Settings) string {
 	var b strings.Builder
 	b.WriteString("# Managed by firerouter panel; DO NOT EDIT.\n")
 	b.WriteString("NETWORK_MODE=" + shellQuote(p.Network.Mode) + "\n")
+	b.WriteString("PANEL_NETWORK_MODE=" + shellQuote(s.NetworkMode()) + "\n")
 	b.WriteString("NETPLAN_FILE=" + shellQuote(p.Network.NetplanFile) + "\n")
 	b.WriteString("MGMT_IP=" + shellQuote(mgmtIP) + "\n")
 	b.WriteString("MGMT_CIDR=" + shellQuote(s.ManagementCIDR) + "\n")
@@ -611,6 +724,52 @@ func RenderDHCPEnv(p *deviceprofile.Profile, s Settings) string {
 	b.WriteString("DHCP_END=" + shellQuote(d.End) + "\n")
 	b.WriteString("DHCP_GATEWAY=" + shellQuote(d.Gateway) + "\n")
 	b.WriteString("DHCP_DNS=" + shellQuote(strings.Join(d.DNS, ",")) + "\n")
+	return b.String()
+}
+
+// RenderHostAPD 生成 /etc/cca80/hostapd.conf（有线 AP 模式：wlan0 作 AP 桥入 br0）。
+func RenderHostAPD(p *deviceprofile.Profile, s Settings) string {
+	if p == nil {
+		b := deviceprofile.BuiltinCubieboard4()
+		p = &b
+	}
+	bridge := p.BridgeInterfaceName()
+	if bridge == "" {
+		bridge = p.ManagementInterfaceName()
+	}
+	ap := s.WiFiAP
+	cc := strings.ToUpper(strings.TrimSpace(ap.CountryCode))
+	if cc == "" {
+		cc = "CN"
+	}
+	ch := ap.Channel
+	if ch <= 0 {
+		ch = 6
+	}
+	hidden := "0"
+	if ap.Hidden {
+		hidden = "1"
+	}
+	var b strings.Builder
+	b.WriteString("# Managed by firerouter panel; DO NOT EDIT.\n")
+	b.WriteString("interface=" + p.WiFiInterfaceName() + "\n")
+	b.WriteString("bridge=" + bridge + "\n")
+	b.WriteString("driver=nl80211\n")
+	b.WriteString("ctrl_interface=/run/hostapd\n")
+	b.WriteString("ctrl_interface_group=0\n")
+	b.WriteString("country_code=" + cc + "\n")
+	b.WriteString("ssid=" + ap.SSID + "\n")
+	b.WriteString("hw_mode=g\n")
+	b.WriteString("channel=" + strconv.Itoa(ch) + "\n")
+	b.WriteString("ieee80211n=1\n")
+	b.WriteString("wmm_enabled=1\n")
+	b.WriteString("macaddr_acl=0\n")
+	b.WriteString("auth_algs=1\n")
+	b.WriteString("ignore_broadcast_ssid=" + hidden + "\n")
+	b.WriteString("wpa=2\n")
+	b.WriteString("wpa_passphrase=" + ap.Password + "\n")
+	b.WriteString("wpa_key_mgmt=WPA-PSK\n")
+	b.WriteString("rsn_pairwise=CCMP\n")
 	return b.String()
 }
 

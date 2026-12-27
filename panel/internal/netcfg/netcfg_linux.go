@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	settingsPath     = "/etc/cca80-panel/network.json"
-	relaydEnvPath    = "/etc/default/cca80-relayd"
-	dhcpEnvPath      = "/etc/default/cca80-dhcp"
-	setupDhcpUnit    = "cca80-setup-dhcp.service"
+	settingsPath  = "/etc/cca80-panel/network.json"
+	relaydEnvPath = "/etc/default/cca80-relayd"
+	dhcpEnvPath   = "/etc/default/cca80-dhcp"
+	setupDhcpUnit = "cca80-setup-dhcp.service"
 )
 
 func pendingFilePath() string { return "/run/cca80-panel-net.json" }
@@ -173,6 +173,9 @@ func parseTableNumber(v any) int {
 func readOverview() Overview {
 	p := deviceprofile.Resolve()
 	s := readConfiguredSettings(p)
+	mode := s.NetworkMode()
+	caps := p.WiFiCapabilities()
+	activeNetworkMode := mode == networkcfg.ModeWiFiSTARelayd
 	o := Overview{
 		ProfileID:           p.ID,
 		ProfileName:         p.DisplayName,
@@ -184,10 +187,24 @@ func readOverview() Overview {
 		BridgeInterface:     p.BridgeInterfaceName(),
 		UplinkInterface:     p.UplinkInterfaceName(),
 		WiFiInterface:       p.WiFiInterfaceName(),
-		RelaydMode:          p.UsesRelayd(),
+		RelaydMode:          p.UsesRelayd() && activeNetworkMode,
+		NetworkMode:         mode,
+		APSupported:         p.SupportsWiFiAP(),
+		APSTASupported:      p.SupportsAPSTA(),
+		APSTANote:           caps.APSTANote,
+		APConfigured:        s.APConfigured(),
+		APSSID:              s.WiFiAP.SSID,
+		APChannel:           s.WiFiAP.Channel,
+		APHidden:            s.WiFiAP.Hidden,
+		EthernetPorts:       p.EthernetPorts(),
 		ExtraAddresses:      []string{},
 		ManagementCIDR:      s.ManagementCIDR,
 		ManagementIP:        cidrIP(s.ManagementCIDR),
+	}
+	if mode == networkcfg.ModeWiredAP {
+		if out, err := exec.Command("systemctl", "is-active", "cca80-ap.service").Output(); err == nil {
+			o.APActive = strings.TrimSpace(string(out)) == "active"
+		}
 	}
 	mgmtIface := p.ManagementInterfaceName()
 	mgmtIP := o.ManagementIP
@@ -243,7 +260,7 @@ func readOverview() Overview {
 			}
 		}
 	}
-	if p.UsesRelayd() {
+	if o.RelaydMode && p.UsesRelayd() {
 		seenTable := map[int]bool{}
 		for _, table := range p.PolicyTableList() {
 			if seenTable[table] || table == 0 {
@@ -264,7 +281,7 @@ func readOverview() Overview {
 		}
 	}
 
-	if p.UsesRelayd() {
+	if o.RelaydMode && p.UsesRelayd() {
 		if ruleOut, err := exec.Command("ip", "rule", "show").Output(); err == nil {
 			rules := string(ruleOut)
 			o.Relayd.RulesOK = true

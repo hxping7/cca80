@@ -1,0 +1,17 @@
+[Unit]
+Description=firerouter WiFi AP (hostapd bridged to management bridge)
+After=systemd-networkd.service cca80-mgmt-ip.service
+Wants=systemd-networkd.service cca80-mgmt-ip.service
+ConditionPathExists=/etc/cca80/hostapd.conf
+ConditionPathExists=/usr/sbin/hostapd
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/cca80-ap-pre.sh
+ExecStart=/usr/sbin/hostapd /etc/cca80/hostapd.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

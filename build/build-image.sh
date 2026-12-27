@@ -51,7 +51,7 @@ WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
 WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
 MNT="${MNT:-/mnt/cca80-build-root}"
 
-PACKAGES=(bluez dnsmasq-base vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace samba samba-common-bin)
+PACKAGES=(bluez dnsmasq-base hostapd vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace samba samba-common-bin)
 DTS_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dts"
 DTB_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dtb"
 DTB_NAME="sun9i-a80-cubieboard4.dtb"
@@ -367,11 +367,18 @@ EOF
     rm -rf "$MNT/run/systemd"
     sync
 
-    umount "$MNT/dev/pts"
-    umount "$MNT/dev"
-    umount "$MNT/proc"
-    umount "$MNT/sys"
-    umount "$MNT"
+    local umount_try
+    for umount_try in $(seq 1 10); do
+        for d in "$MNT/dev/pts" "$MNT/dev" "$MNT/proc" "$MNT/sys"; do
+            if mountpoint -q "$d" 2>/dev/null; then umount "$d" 2>/dev/null || true; fi
+        done
+        if umount "$MNT" 2>/dev/null; then break; fi
+        sync
+        sleep 1
+    done
+    if mountpoint -q "$MNT" 2>/dev/null; then
+        die "无法卸载构建根文件系统 $MNT（可能仍有进程占用）"
+    fi
     info "已卸载镜像"
 
     # --- 5. 收缩文件系统与分区 ---

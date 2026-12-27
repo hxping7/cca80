@@ -19,6 +19,17 @@
       "regulatory_domain": "CN"
     },
     "wifi_interface": "wlan0",
+    "wifi": {
+      "interface": "wlan0",
+      "sta": true,
+      "ap": true,
+      "ap_sta_concurrent": false,
+      "ap_sta_note": "AP6330（BCM4330）当前固件不支持 AP+STA 并发：实测创建虚拟 AP 接口返回 Operation not supported (-95)",
+      "ap_channel_default": 6,
+      "ap_channel_max": 13,
+      "ap_country_code": "CN"
+    },
+    "ethernet_ports": ["eth0"],
     "lan": {
       "interfaces": ["eth0"],
       "bridge": "br0",

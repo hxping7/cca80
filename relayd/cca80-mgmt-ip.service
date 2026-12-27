@@ -2,7 +2,7 @@
 Description=Ensure firerouter management address on management interface (fallback for networkd drop-in)
 After=systemd-networkd.service
 Wants=systemd-networkd.service
-Before=cca80-setup-dhcp.service relayd.service
+Before=cca80-setup-dhcp.service relayd.service cca80-ap.service
 
 [Service]
 Type=oneshot

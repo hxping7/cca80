@@ -54,6 +54,7 @@ try {
   const ws = new WebSocket(wsUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   let seq = 0; const pending = new Map(); const consoleErrors = [];
+  let consoleErrorsAtCheck = null;
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result); return; }
@@ -141,7 +142,70 @@ try {
     await sleep(1500);
     const reloaded = await evalJs(`({ ok: !!document.querySelector('[data-setup-page]'), path: location.pathname, step1: !!document.querySelector('[data-setup-step="password"]'), step2: !!document.querySelector('[data-setup-step="wifi"]'), step3: !!document.querySelector('[data-setup-step="done"]'), text: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 120) })`);
     check('direct reload /setup with session renders wizard (no login bounce)', reloaded.ok && reloaded.path === '/setup', JSON.stringify(reloaded));
-    check('no unexpected console errors', consoleErrors.length === 0, JSON.stringify(consoleErrors));
+
+    // ---- AP（有线网口上行 + WiFi AP）模式下的“连接网络”分支与网络页 ----
+    const apPanel = await h.startPanel({ adminPassword: 'cca80-admin', extraEnv: { CCA80_FAKE_NETWORK_MODE: 'wired_ap' } });
+    try {
+      const apLoginResp = await fetch(apPanel.baseUrl + '/api/auth/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'cca80-admin' }),
+      });
+      const apLogin = await apLoginResp.json();
+      if (!apLogin.token) throw new Error('ap panel login failed: ' + JSON.stringify(apLogin));
+      await send('Network.enable');
+      await send('Network.setCookie', { name: 'cca80_session', value: apLogin.token, url: apPanel.baseUrl });
+      await send('Page.navigate', { url: apPanel.baseUrl + '/setup' });
+      const apReady = await waitFor(`!!document.querySelector('[data-setup-step="wifi"]')`);
+      const apState = await evalJs(`(() => {
+        const txt = document.body ? document.body.innerText : '';
+        const next = document.querySelector('[data-setup-next]');
+        return {
+          step2: !!document.querySelector('[data-setup-step="wifi"]'),
+          modeCard: !!document.querySelector('[data-setup-mode-card]'),
+          apSelected: document.querySelector('[data-setup-mode="wired_ap"]')?.classList.contains('active') || false,
+          apForm: !!document.querySelector('[data-setup-ap-form]'),
+          apInputs: !!document.querySelector('[data-setup-ap-ssid]') && !!document.querySelector('[data-setup-ap-password]') && !!document.querySelector('[data-setup-ap-channel]'),
+          apSsidValue: document.querySelector('[data-setup-ap-ssid]')?.value || '',
+          hasModeText: txt.includes('连接网络') && txt.includes('有线网口上行 + WiFi AP') && txt.includes('当前：有线网口上行 + WiFi AP'),
+          hasApStaNote: txt.includes('当前硬件不支持') && txt.includes('AP+STA'),
+          hasRouterNote: txt.includes('当前设备不适用') && txt.includes('路由模式'),
+          nextEnabled: !!next && !next.disabled,
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          vw: window.innerWidth, sw: document.documentElement.scrollWidth,
+        };
+      })()`);
+      check('AP mode: step 2 selects wired_ap, shows capability cards + AP form, next enabled',
+        apReady && apState.step2 && apState.modeCard && apState.apSelected && apState.apForm && apState.apInputs &&
+        apState.apSsidValue === 'CCA80-AP' && apState.hasModeText && apState.hasApStaNote && apState.hasRouterNote && apState.nextEnabled && !apState.overflow,
+        JSON.stringify(apState));
+      await shot('ui-setup-step2-ap.png');
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await sleep(350);
+      const apMob = await evalJs(`({ vw: innerWidth, sw: document.documentElement.scrollWidth, overflow: document.documentElement.scrollWidth > innerWidth + 1, step2: !!document.querySelector('[data-setup-step="wifi"]') })`);
+      check('AP mode: step 2 at 390px has no page overflow', apMob.step2 && !apMob.overflow, JSON.stringify(apMob));
+      await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await sleep(200);
+      await evalJs(`document.querySelector('[data-setup-next]')?.click()`);
+      const apDone = await waitFor(`!!document.querySelector('[data-setup-step="done"]')`);
+      const apDoneState = await evalJs(`(() => { const txt = document.body ? document.body.innerText : ''; return { done: !!document.querySelector('[data-setup-step="done"]'), hasApSsid: txt.includes('CCA80-AP'), hasMode: txt.includes('有线网口上行 + WiFi AP'), finish: !!document.querySelector('[data-setup-finish]') && !document.querySelector('[data-setup-finish]').disabled }; })()`);
+      check('AP mode: next leads to done step summarizing AP mode', apDone && apDoneState.done && apDoneState.hasApSsid && apDoneState.hasMode && apDoneState.finish, JSON.stringify(apDoneState));
+      // 标记初始化完成，避免路由守卫把 /network 重定向回 /setup。
+      await fetch(apPanel.baseUrl + '/api/setup/complete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'cca80_session=' + apLogin.token }, body: '{}',
+      });
+      await send('Page.navigate', { url: apPanel.baseUrl + '/network' });
+      const netCard = await waitFor(`!!document.querySelector('[data-net-mode-card]')`);
+      const netState = await evalJs(`(() => { const txt = document.body ? document.body.innerText : ''; return { card: !!document.querySelector('[data-net-mode-card]'), apForm: !!document.querySelector('[data-ap-form]'), hasApConfig: txt.includes('AP 名称（SSID') && txt.includes('AP 密码（8–63 位）') && txt.includes('切换到有线 AP 模式'), overflow: document.documentElement.scrollWidth > window.innerWidth + 1 }; })()`);
+      check('network page renders mode card + AP config form without overflow', netCard && netState.card && netState.apForm && netState.hasApConfig && !netState.overflow, JSON.stringify(netState));
+      await shot('ui-network-mode-card.png');
+      // 记录停止临时 panel 前的错误数：停止后页面轮询产生的 connection refused 不算页面缺陷。
+      consoleErrorsAtCheck = consoleErrors.length;
+    } finally {
+      await apPanel.stop();
+    }
+
+    if (consoleErrorsAtCheck === null) consoleErrorsAtCheck = consoleErrors.length;
+    check('no unexpected console errors', consoleErrorsAtCheck === 0, JSON.stringify(consoleErrors.slice(0, consoleErrorsAtCheck)));
   } finally {
     try { ws.close(); } catch {}
     try { proc.kill(); } catch {}

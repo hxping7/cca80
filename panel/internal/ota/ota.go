@@ -68,25 +68,37 @@ type Staged struct {
 	UploadedAt string `json:"uploaded_at"`
 }
 
+// RestoreResult 是上次 OTA 升级后配置恢复的结果（helper ota-status.last_restore）。
+type RestoreResult struct {
+	Status         string   `json:"status"`
+	Time           string   `json:"time"`
+	RestoredFiles  int      `json:"restored_files"`
+	AccountsMerged bool     `json:"accounts_merged"`
+	Warnings       []string `json:"warnings,omitempty"`
+	Error          string   `json:"error,omitempty"`
+}
+
 // HelperStatus 是 helper ota-status 的返回。
 type HelperStatus struct {
-	Supported    bool  `json:"supported"`
-	PendingArmed bool  `json:"pending_armed"`
-	FreeBytes    int64 `json:"free_bytes"`
-	DiskBytes    int64 `json:"disk_bytes"`
+	Supported    bool           `json:"supported"`
+	PendingArmed bool           `json:"pending_armed"`
+	FreeBytes    int64          `json:"free_bytes"`
+	DiskBytes    int64          `json:"disk_bytes"`
+	LastRestore  *RestoreResult `json:"last_restore,omitempty"`
 }
 
 // Status 是 GET /api/ota/status 的完整状态。
 type Status struct {
-	HelperAvailable bool    `json:"helper_available"`
-	Supported       bool    `json:"supported"`
-	PendingArmed    bool    `json:"pending_armed"`
-	FreeBytes       int64   `json:"free_bytes"`
-	DiskBytes       int64   `json:"disk_bytes"`
-	Staged          *Staged `json:"staged"`
-	MaxUploadBytes  int64   `json:"max_upload_bytes"`
-	MinImageBytes   int64   `json:"min_image_bytes"`
-	MaxImageBytes   int64   `json:"max_image_bytes"`
+	HelperAvailable bool           `json:"helper_available"`
+	Supported       bool           `json:"supported"`
+	PendingArmed    bool           `json:"pending_armed"`
+	FreeBytes       int64          `json:"free_bytes"`
+	DiskBytes       int64          `json:"disk_bytes"`
+	LastRestore     *RestoreResult `json:"last_restore,omitempty"`
+	Staged          *Staged        `json:"staged"`
+	MaxUploadBytes  int64          `json:"max_upload_bytes"`
+	MinImageBytes   int64          `json:"min_image_bytes"`
+	MaxImageBytes   int64          `json:"max_image_bytes"`
 }
 
 // ImageInfo 是解压后镜像的校验结果。
@@ -162,6 +174,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		st.PendingArmed = hs.PendingArmed
 		st.FreeBytes = hs.FreeBytes
 		st.DiskBytes = hs.DiskBytes
+		st.LastRestore = hs.LastRestore
 	}
 	st.Staged = s.ReadStaged()
 	return st, nil

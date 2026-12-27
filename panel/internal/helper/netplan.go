@@ -306,6 +306,155 @@ func NetplanWiFiConfigured(original string) bool {
 	return false
 }
 
+// stripWifisBlock 移除 network 下的 wifis 块（用于切换到有线 AP 模式，wlan0 交给 hostapd）。
+func stripWifisBlock(original string) string {
+	lines := strings.SplitAfter(original, "\n")
+	wifisIdx := -1
+	wifisIndent := -1
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "wifis:" || strings.HasPrefix(trimmed, "wifis:") {
+			wifisIdx = i
+			wifisIndent = len(l) - len(strings.TrimLeft(l, " "))
+			break
+		}
+	}
+	if wifisIdx < 0 {
+		return original
+	}
+	endIdx := wifisIdx + 1
+	for endIdx < len(lines) {
+		trimmed := strings.TrimSpace(lines[endIdx])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			// 注释行缩进大于 wifis 时可能是块内注释；缩进不大于 wifis 的注释保留。
+			if strings.HasPrefix(trimmed, "#") {
+				ind := len(lines[endIdx]) - len(strings.TrimLeft(lines[endIdx], " "))
+				if ind <= wifisIndent {
+					break
+				}
+			}
+			endIdx++
+			continue
+		}
+		ind := len(lines[endIdx]) - len(strings.TrimLeft(lines[endIdx], " "))
+		if ind <= wifisIndent {
+			break
+		}
+		endIdx++
+	}
+	out := append(append([]string{}, lines[:wifisIdx]...), lines[endIdx:]...)
+	return strings.Join(out, "")
+}
+
+// setBridgeDHCP 设置 network.bridges.<bridge>.dhcp4 为 true/false。
+func setBridgeDHCP(original, bridge string, dhcp4 bool) (string, error) {
+	bridge = strings.TrimSpace(bridge)
+	if bridge == "" {
+		return "", fmt.Errorf("netplan: 未指定 bridge 接口")
+	}
+	lines := strings.SplitAfter(original, "\n")
+	bridgesIdx, bridgesIndent := -1, -1
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "bridges:" {
+			bridgesIdx = i
+			bridgesIndent = len(l) - len(strings.TrimLeft(l, " "))
+			break
+		}
+	}
+	if bridgesIdx < 0 {
+		return "", fmt.Errorf("netplan: 未找到 bridges 块")
+	}
+	brIdx, brIndent := -1, -1
+	for i := bridgesIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+		if ind <= bridgesIndent {
+			break
+		}
+		if trimmed == bridge+":" {
+			brIdx = i
+			brIndent = ind
+			break
+		}
+	}
+	if brIdx < 0 {
+		return "", fmt.Errorf("netplan: bridges 下未找到 %s", bridge)
+	}
+	// 仅检查 br0 的直接子键（取第一条非空子行的缩进），避免误改嵌套在 routes/nameservers 等块内的同名键。
+	childIndent := -1
+	for i := brIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+		if ind <= brIndent {
+			break
+		}
+		if childIndent < 0 {
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			childIndent = ind
+		}
+		if ind != childIndent || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "dhcp4:" || strings.HasPrefix(trimmed, "dhcp4:") {
+			val := "no"
+			if dhcp4 {
+				val = "yes"
+			}
+			lines[i] = netplanIndent(ind) + "dhcp4: " + val + "\n"
+			return strings.Join(lines, ""), nil
+		}
+	}
+	if childIndent < 0 {
+		childIndent = brIndent + 2
+	}
+	val := "no"
+	if dhcp4 {
+		val = "yes"
+	}
+	insert := netplanIndent(childIndent) + "dhcp4: " + val + "\n"
+	out := append(append(append([]string{}, lines[:brIdx+1]...), insert), lines[brIdx+1:]...)
+	return strings.Join(out, ""), nil
+}
+
+// RenderNetplanAP 生成有线 AP 模式 netplan：移除 wifis 块（wlan0 由 hostapd 桥入 br0），
+// 并让 bridge 通过 DHCP 从上级路由器获取地址（静态管理地址仍由 mgmt drop-in 保留）。
+func RenderNetplanAP(original, bridge string) (string, error) {
+	if strings.TrimSpace(bridge) == "" {
+		return "", fmt.Errorf("netplan: 未指定 bridge 接口")
+	}
+	out := stripWifisBlock(original)
+	return setBridgeDHCP(out, bridge, true)
+}
+
+// RenderNetplanSTA 生成 WiFi STA relayd 模式 netplan：桥接口关闭 DHCP（地址由 relayd 伪桥承担），
+// 并写入 wlan0 STA 配置。
+func RenderNetplanSTA(original, bridge string, opts NetplanWiFiOptions) (string, error) {
+	out := original
+	if strings.TrimSpace(bridge) != "" {
+		var err error
+		out, err = setBridgeDHCP(out, bridge, false)
+		if err != nil {
+			return "", err
+		}
+	}
+	return RenderNetplanFor(out, opts)
+}
+
 // ValidateExtraCIDR 校验单个额外地址：IPv4、前缀 1–32、非网络/广播地址。
 func ValidateExtraCIDR(cidr string) error {
 	_, err := networkcfg.ValidateSingleExtraCIDR(cidr)

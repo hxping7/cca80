@@ -14,6 +14,7 @@ func pendingFilePath() string { return `C:\Windows\Temp\cca80-panel-net.json` }
 func readOverview() Overview {
 	p := deviceprofile.Resolve()
 	s := networkcfg.Defaults(p)
+	caps := p.WiFiCapabilities()
 	return Overview{
 		ProfileID:           p.ID,
 		ProfileName:         p.DisplayName,
@@ -27,7 +28,16 @@ func readOverview() Overview {
 		BridgeInterface:     p.BridgeInterfaceName(),
 		UplinkInterface:     p.UplinkInterfaceName(),
 		WiFiInterface:       p.WiFiInterfaceName(),
-		RelaydMode:          p.UsesRelayd(),
+		RelaydMode:          p.UsesRelayd() && s.NetworkMode() != networkcfg.ModeWiredAP,
+		NetworkMode:         s.NetworkMode(),
+		APSupported:         p.SupportsWiFiAP(),
+		APSTASupported:      p.SupportsAPSTA(),
+		APSTANote:           caps.APSTANote,
+		APConfigured:        s.APConfigured(),
+		APSSID:              s.WiFiAP.SSID,
+		APChannel:           s.WiFiAP.Channel,
+		APHidden:            s.WiFiAP.Hidden,
+		EthernetPorts:       p.EthernetPorts(),
 		ExtraAddresses:      []string{},
 		Relayd:              Relayd{},
 		DHCPServer: DHCPServer{

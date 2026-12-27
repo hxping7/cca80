@@ -26,6 +26,7 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("GET /api/network/wifi/status", a.handleWifiStatus)
 	m.HandleFunc("GET /api/network/wifi/scan", a.handleWifiScan)
 	m.HandleFunc("POST /api/network/wifi/connect", a.handleWifiConnect)
+	m.HandleFunc("POST /api/network/mode", a.handleNetModeSet)
 	m.HandleFunc("POST /api/network/confirm", a.handleNetConfirm)
 	m.HandleFunc("POST /api/network/rollback", a.handleNetRollback)
 	m.HandleFunc("PUT /api/network/extra", a.handleNetExtra)

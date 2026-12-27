@@ -85,16 +85,31 @@ type FirstBootDHCP struct {
 	DNS     []string `json:"dns"`
 }
 
+// WiFiCapabilities 设备无线模块能力（来自板级 profile 实测声明）。
+// 仅声明芯片/固件实际支持的能力，不能按驱动通用宣告推断。
+type WiFiCapabilities struct {
+	Interface        string `json:"interface,omitempty"`
+	STA              bool   `json:"sta"`
+	AP               bool   `json:"ap"`
+	APSTAConcurrent  bool   `json:"ap_sta_concurrent"`
+	APSTANote        string `json:"ap_sta_note,omitempty"`
+	APChannelDefault int    `json:"ap_channel_default,omitempty"`
+	APChannelMax     int    `json:"ap_channel_max,omitempty"`
+	APCountryCode    string `json:"ap_country_code,omitempty"`
+}
+
 // Network 网络角色与默认值。
 type Network struct {
-	Mode          string        `json:"mode"`
-	NetplanFile   string        `json:"netplan_file"`
-	Uplink        Uplink        `json:"uplink"`
-	WiFiInterface string        `json:"wifi_interface,omitempty"`
-	LAN           LAN           `json:"lan"`
-	Management    Management    `json:"management"`
-	Routing       Routing       `json:"routing"`
-	FirstBootDHCP FirstBootDHCP `json:"first_boot_dhcp"`
+	Mode          string            `json:"mode"`
+	NetplanFile   string            `json:"netplan_file"`
+	Uplink        Uplink            `json:"uplink"`
+	WiFiInterface string            `json:"wifi_interface,omitempty"`
+	WiFi          *WiFiCapabilities `json:"wifi,omitempty"`
+	EthernetPorts []string          `json:"ethernet_ports,omitempty"`
+	LAN           LAN               `json:"lan"`
+	Management    Management        `json:"management"`
+	Routing       Routing           `json:"routing"`
+	FirstBootDHCP FirstBootDHCP     `json:"first_boot_dhcp"`
 }
 
 // Bluetooth 蓝牙配置。
@@ -145,6 +160,17 @@ func BuiltinCubieboard4() Profile {
 				Kind: "wifi", Interface: "wlan0", RegulatoryDomain: "CN",
 			},
 			WiFiInterface: "wlan0",
+			WiFi: &WiFiCapabilities{
+				Interface:        "wlan0",
+				STA:              true,
+				AP:               true,
+				APSTAConcurrent:  false,
+				APSTANote:        "AP6330（BCM4330）当前固件不支持 AP+STA 并发：实测创建虚拟 AP 接口返回 Operation not supported (-95)",
+				APChannelDefault: 6,
+				APChannelMax:     13,
+				APCountryCode:    "CN",
+			},
+			EthernetPorts: []string{"eth0"},
 			LAN: LAN{
 				Interfaces: []string{"eth0"}, Bridge: "br0", Dummy: "ccadummy0",
 				BridgeMAC: BridgeMACUplink, UplinkPromisc: true,
@@ -267,6 +293,32 @@ func (p *Profile) Normalize() {
 	if p.Network.LAN.Interfaces == nil {
 		p.Network.LAN.Interfaces = []string{}
 	}
+	if len(p.Network.EthernetPorts) == 0 && len(p.Network.LAN.Interfaces) > 0 {
+		p.Network.EthernetPorts = append([]string{}, p.Network.LAN.Interfaces...)
+	}
+	if p.Network.EthernetPorts == nil {
+		p.Network.EthernetPorts = []string{}
+	}
+	if p.Network.WiFi != nil {
+		if p.Network.WiFi.Interface == "" {
+			p.Network.WiFi.Interface = p.Network.WiFiInterface
+			if p.Network.WiFi.Interface == "" && p.Network.Uplink.Kind == "wifi" {
+				p.Network.WiFi.Interface = p.Network.Uplink.Interface
+			}
+		}
+		if p.Network.WiFi.APChannelDefault == 0 {
+			p.Network.WiFi.APChannelDefault = 6
+		}
+		if p.Network.WiFi.APChannelMax == 0 {
+			p.Network.WiFi.APChannelMax = 13
+		}
+		if p.Network.WiFi.APCountryCode == "" {
+			p.Network.WiFi.APCountryCode = p.Network.Uplink.RegulatoryDomain
+		}
+		if p.Network.WiFi.APCountryCode == "" {
+			p.Network.WiFi.APCountryCode = "CN"
+		}
+	}
 	if p.Network.FirstBootDHCP.DNS == nil {
 		p.Network.FirstBootDHCP.DNS = []string{}
 	}
@@ -276,7 +328,7 @@ func (p *Profile) Normalize() {
 }
 
 // Validate 校验 profile 的必要字段与基础安全约束。
-	func (p *Profile) Validate() error {
+func (p *Profile) Validate() error {
 	if p.Schema != 1 {
 		return fmt.Errorf("不支持的设备 profile schema: %d", p.Schema)
 	}
@@ -292,13 +344,21 @@ func (p *Profile) Normalize() {
 			return fmt.Errorf("设备 profile netplan_file 非法: %q", nf)
 		}
 	}
-	for _, iface := range append([]string{p.Network.Uplink.Interface, p.Network.WiFiInterface, p.Network.LAN.Bridge, p.Network.LAN.Dummy, p.Network.Management.Interface}, p.Network.LAN.Interfaces...) {
+	allIfaces := append([]string{p.Network.Uplink.Interface, p.Network.WiFiInterface, p.Network.LAN.Bridge, p.Network.LAN.Dummy, p.Network.Management.Interface}, p.Network.LAN.Interfaces...)
+	allIfaces = append(allIfaces, p.Network.EthernetPorts...)
+	if p.Network.WiFi != nil {
+		allIfaces = append(allIfaces, p.Network.WiFi.Interface)
+	}
+	for _, iface := range allIfaces {
 		if iface == "" {
 			continue
 		}
 		if !safeToken(iface, 15) {
 			return fmt.Errorf("设备 profile 接口名非法: %q", iface)
 		}
+	}
+	if p.Network.WiFi != nil && p.Network.WiFi.APSTAConcurrent && !p.Network.WiFi.AP {
+		return fmt.Errorf("设备 profile wifi.ap_sta_concurrent=true 需要同时声明 wifi.ap=true")
 	}
 	if lbl := p.Network.Management.Label; lbl != "" {
 		parts := strings.Split(lbl, ":")
@@ -429,6 +489,60 @@ func (p *Profile) WiFiInterfaceName() string {
 	}
 	return ""
 }
+
+// WiFiCapabilities 返回无线能力；未声明 wifi 块时按仅支持 STA 的保守默认处理。
+func (p *Profile) WiFiCapabilities() WiFiCapabilities {
+	if p.Network.WiFi != nil {
+		c := *p.Network.WiFi
+		if c.Interface == "" {
+			c.Interface = p.WiFiInterfaceName()
+		}
+		if c.APChannelDefault == 0 {
+			c.APChannelDefault = 6
+		}
+		if c.APChannelMax == 0 {
+			c.APChannelMax = 13
+		}
+		if c.APCountryCode == "" {
+			c.APCountryCode = "CN"
+		}
+		return c
+	}
+	iface := p.WiFiInterfaceName()
+	return WiFiCapabilities{
+		Interface: iface, STA: iface != "", AP: false,
+		APChannelDefault: 6, APChannelMax: 13, APCountryCode: "CN",
+	}
+}
+
+// SupportsWiFiAP 无线模块是否支持独立 AP 模式。
+func (p *Profile) SupportsWiFiAP() bool {
+	return p.Features.WiFi && p.WiFiInterfaceName() != "" && p.WiFiCapabilities().AP
+}
+
+// SupportsAPSTA AP 与 STA 并发能力（由 profile 声明，必须基于芯片/固件实测）。
+func (p *Profile) SupportsAPSTA() bool {
+	c := p.WiFiCapabilities()
+	return p.Features.WiFi && p.WiFiInterfaceName() != "" && c.STA && c.AP && c.APSTAConcurrent
+}
+
+// EthernetPorts 返回可用有线网口列表（至少包含 LAN 接口，去重）。
+func (p *Profile) EthernetPorts() []string {
+	out := make([]string, 0, len(p.Network.EthernetPorts)+len(p.Network.LAN.Interfaces))
+	seen := map[string]bool{}
+	for _, list := range [][]string{p.Network.EthernetPorts, p.Network.LAN.Interfaces} {
+		for _, iface := range list {
+			if iface != "" && !seen[iface] {
+				seen[iface] = true
+				out = append(out, iface)
+			}
+		}
+	}
+	return out
+}
+
+// EthernetPortCount 返回有线网口数量（用于单网口 AP / 多网口路由模式判定）。
+func (p *Profile) EthernetPortCount() int { return len(p.EthernetPorts()) }
 
 // UplinkInterfaceName 返回上行接口名。
 func (p *Profile) UplinkInterfaceName() string {

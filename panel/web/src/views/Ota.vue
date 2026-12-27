@@ -27,6 +27,15 @@
       <div class="alert-title">面板已重新连接</div>
       设备已完成重启并重新上线。请确认系统状态正常；若长时间无法启动，需通过 FEL/串口重新烧录固件。
     </div>
+    <div v-if="status && status.last_restore" class="alert" :class="status.last_restore.status === 'ok' ? 'info' : 'warn'" data-ota-restore-result>
+      <div class="alert-title">{{ status.last_restore.status === 'ok' ? '✅ 上次升级：用户配置已保留' : '⚠ 上次升级：用户配置恢复失败' }}</div>
+      <div v-if="status.last_restore.status === 'ok'">
+        已从升级前系统恢复 {{ status.last_restore.restored_files }} 项配置（WiFi/管理 IP/面板账号/SSH/共享/IoT/代理/蓝牙/站点与音乐设置等）。恢复时间：{{ formatTime(status.last_restore.time) }}
+      </div>
+      <div v-else>
+        新系统已按默认配置启动；恢复错误：{{ status.last_restore.error || '未知错误' }}。时间：{{ formatTime(status.last_restore.time) }}
+      </div>
+    </div>
 
     <div v-if="status && status.pending_armed" class="alert warn" data-ota-armed>
       <div class="alert-title">⚠ 已写入待执行标记：下次重启将写入 eMMC</div>
@@ -79,7 +88,7 @@
       <section class="card">
         <div class="card-title">第一步：上传固件包</div>
         <div class="alert warn ota-risk">
-          <b>单分区升级（无 A/B 回滚）：</b>写入过程会覆盖整个 eMMC，期间断电或镜像异常可能导致无法启动，需要 FEL/串口重新烧录。请确认固件来源可靠并保持供电稳定。
+          <b>单分区升级（无 A/B 回滚）：</b>写入过程会覆盖整个 eMMC，期间断电或镜像异常可能导致无法启动，需要 FEL/串口重新烧录。升级会自动备份并恢复用户配置（WiFi/管理 IP/面板账号/SSH/共享/IoT/代理/NatHub/蓝牙/站点与音乐设置等）；<b>共享目录文件、站点附件、音乐音频等数据文件不会保留</b>。请确认固件来源可靠并保持供电稳定。
         </div>
         <div class="form-group">
           <label>固件文件（仅支持 <span class="mono">.img.gz</span>，最大 {{ status ? Math.floor(status.max_upload_bytes / 1073741824) : 1.5 }} GiB）</label>
@@ -144,7 +153,7 @@
         <dt>上传时间</dt><dd>{{ formatTime(status.staged.uploaded_at) }}</dd>
       </dl>
       <div class="alert info" style="margin-top:12px">
-        点击「写入 eMMC 并重启」后：系统会先写入升级标记并在约 1–2 秒后重启，进入 initramfs 把固件流式写入 eMMC，写完自动重启进入新系统。
+        点击「写入 eMMC 并重启」后：系统会先把当前用户配置快照到内存，写入升级标记并在约 1–2 秒后重启；initramfs 把固件流式写入 eMMC 后，再挂载新系统并把配置恢复进去，最后自动重启。
         全程约 2–5 分钟，<b>期间严禁断电</b>。
       </div>
       <div class="btn-row">
@@ -179,6 +188,8 @@
           <div class="alert-title">⚠ 此操作将覆盖整个 eMMC，不可撤销</div>
           <ul class="ota-warn-list">
             <li>系统将重启进入 initramfs，把解压后的镜像写入 eMMC（单分区，无 A/B 回滚分区）。</li>
+            <li>写入前会自动把当前用户配置快照到内存，写入后恢复到新系统：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留；共享文件、站点附件、音乐音频等数据文件不保留。</li>
+            <li>配置保留依赖板端已安装新版 OTA initramfs（含配置快照/恢复）；从旧版本首次升级前请先部署一次新版 initramfs，否则会恢复默认配置。</li>
             <li>写入过程约 2–4 分钟，<b>严禁断电、断电重启或拔掉电源</b>；写入完成后会自动重启。</li>
             <li>重启期间面板/SSH 会断开，WiFi 不会广播；属于正常现象，请等待设备重新上线。</li>
             <li>若写入中断或镜像异常，设备可能无法启动，需要 FEL/串口重新烧录。</li>

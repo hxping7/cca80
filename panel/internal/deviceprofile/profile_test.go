@@ -3,6 +3,7 @@ package deviceprofile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,33 @@ func TestBuiltinCubieboard4(t *testing.T) {
 	}
 	if got := p.PolicyTableList(); len(got) != 3 || got[0] != 16800 || got[1] != 16801 || got[2] != 16802 {
 		t.Fatalf("unexpected policy tables: %v", got)
+	}
+	// CC-A80 无线能力：支持 AP 单独模式，不支持 AP+STA 并发（固件实测 interface add 返回 -95）。
+	caps := p.WiFiCapabilities()
+	if !caps.STA || !caps.AP || caps.APSTAConcurrent || caps.Interface != "wlan0" || caps.APChannelDefault != 6 || caps.APChannelMax != 13 || caps.APCountryCode != "CN" {
+		t.Fatalf("unexpected WiFi capabilities: %+v", caps)
+	}
+	if !p.SupportsWiFiAP() || p.SupportsAPSTA() {
+		t.Fatalf("CC-A80 should support AP only (SupportsWiFiAP=%v SupportsAPSTA=%v)", p.SupportsWiFiAP(), p.SupportsAPSTA())
+	}
+	if caps.APSTANote == "" {
+		t.Fatal("AP+STA note should explain firmware limitation")
+	}
+	ports := p.EthernetPorts()
+	if len(ports) != 1 || ports[0] != "eth0" || p.EthernetPortCount() != 1 {
+		t.Fatalf("unexpected ethernet ports: %v", ports)
+	}
+}
+
+func TestWiFiCapabilitiesFallbackWithoutBlock(t *testing.T) {
+	p := BuiltinCubieboard4()
+	p.Network.WiFi = nil
+	caps := p.WiFiCapabilities()
+	if caps.AP || caps.APSTAConcurrent || !caps.STA {
+		t.Fatalf("missing wifi capability block should fall back to conservative STA-only: %+v", caps)
+	}
+	if p.SupportsWiFiAP() || p.SupportsAPSTA() {
+		t.Fatal("profile without wifi block must not advertise AP/AP+STA")
 	}
 }
 
@@ -48,6 +76,13 @@ func TestRepoCubieboard4ProfileMatchesBuiltin(t *testing.T) {
 		p.Network.FirstBootDHCP.Start != b.Network.FirstBootDHCP.Start || p.Network.FirstBootDHCP.End != b.Network.FirstBootDHCP.End ||
 		p.Features != b.Features {
 		t.Fatalf("repo profile diverges from builtin:\nrepo=%+v\nbuiltin=%+v", p, b)
+	}
+	// wifi 能力块与网口列表必须与内置默认一致。
+	if rw, bw := p.WiFiCapabilities(), b.WiFiCapabilities(); rw != bw {
+		t.Fatalf("repo wifi capabilities diverge:\nrepo=%+v\nbuiltin=%+v", rw, bw)
+	}
+	if strings.Join(p.EthernetPorts(), ",") != strings.Join(b.EthernetPorts(), ",") {
+		t.Fatalf("repo ethernet ports diverge: repo=%v builtin=%v", p.EthernetPorts(), b.EthernetPorts())
 	}
 }
 

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h1>网络与 WiFi</h1>
-        <div class="sub">接口、路由、DNS、WiFi 连接、管理 IP、DHCP 服务器与额外静态 IP（拓扑与接口来自当前设备 profile）</div>
+        <div class="sub">接口、路由、DNS、网络模式（WiFi STA + relayd / 有线网口 + WiFi AP）、管理 IP、DHCP 服务器与额外静态 IP（拓扑与接口来自当前设备 profile）</div>
       </div>
       <div class="btn-row">
         <button class="btn" @click="loadAll()" :disabled="loading"><span v-if="loading" class="spinner"></span> 刷新</button>
@@ -18,6 +18,10 @@
       <div v-if="pending.action === 'mgmt'">
         管理 IP 已切换到 <b class="mono">{{ pendingTarget || mgmtCidr }}</b>；请在倒计时内从新地址访问面板并登录，再点击「确认保持」。
         超时未确认将自动回滚到原管理 IP（自动回滚由 systemd timer 执行，即使当前连接已断开也会生效）。
+      </div>
+      <div v-else-if="pending.action === 'mode'">
+        网络模式已应用但尚未确认：若切换到「有线网口上行 + WiFi AP」，当前 WiFi STA 管理连接会断开，请改用网口直连或连接新 AP 后访问
+        <b class="mono">{{ mgmtIp || mgmtCidr || '—' }}</b> 并点击「确认保持」；超时后系统将自动回滚到原网络模式。
       </div>
       <div v-else>
         配置已应用但尚未确认；超时后系统将自动回滚并重启 relayd。请确认当前管理链路（{{ mgmtIp || mgmtCidr || '—' }}）仍可访问后，再保持该配置。
@@ -34,6 +38,59 @@
     </div>
 
     <div v-if="error" class="alert err"><div class="alert-title">加载失败</div>{{ error }}</div>
+
+    <!-- 网络模式与 WiFi AP -->
+    <div class="card" data-net-mode-card>
+      <div class="card-title">
+        网络模式
+        <span class="badge" :class="currentMode === 'wired_ap' ? 'info' : 'ok'">当前：{{ currentModeLabel }}</span>
+      </div>
+      <div class="hint" style="margin-bottom:10px">
+        可选模式：<b>WiFi STA + relayd</b>（wlan0 连接上级 WiFi，网口经 relayd 共享；不支持 4 地址时的方案）或
+        <b>有线网口上行 + WiFi AP</b>（eth0 接上级路由器，wlan0 作 AP 桥入 {{ bridgeInterface }} 供下游设备接入）。
+        模式切换与 AP 配置均采用两阶段确认：校验通过后需在 180 秒内点击页面顶部「确认保持」，否则自动回滚。
+      </div>
+      <div class="hint" style="margin-bottom:10px">
+        <span class="badge muted">AP+STA 并发</span>
+        {{ apStaSupported ? '当前无线模块声明支持并发，但本版本尚未提供并发模式配置。' : (apStaNote || '当前无线模块不支持 AP+STA 并发（STA 上行时不能同时提供 AP SSID）。') }}
+        <span class="badge muted" style="margin-left:8px">路由模式</span>
+        {{ routerModeNote }}
+      </div>
+      <template v-if="apSupported">
+        <div v-if="currentMode !== 'wired_ap'" class="alert warn" style="margin-bottom:10px">
+          切换到有线 AP 模式会停止当前 wlan0 的 WiFi STA 上行并关闭 relayd；若你正通过本机 WiFi 管理面板，提交后当前连接会断开，
+          请改用网线把电脑接到 eth0（{{ ethernetPorts.join(' / ') || 'eth0' }}）后访问管理地址并确认。
+        </div>
+        <form @submit.prevent="applyAP" data-ap-form>
+          <div class="form-row">
+            <div class="form-group">
+              <label>AP 名称（SSID，1–32 字节）</label>
+              <input v-model="apForm.ssid" data-ap-ssid maxlength="32" placeholder="例如 CCA80-AP" autocomplete="off" required />
+            </div>
+            <div class="form-group">
+              <label>AP 密码（8–63 位）</label>
+              <input v-model="apForm.password" data-ap-password type="password" autocomplete="new-password" :placeholder="overview && overview.ap_configured ? '已设置，修改时请重新输入' : '至少 8 位'" />
+            </div>
+            <div class="form-group" style="max-width:130px">
+              <label>信道（1–13）</label>
+              <input v-model.number="apForm.channel" data-ap-channel type="number" min="1" max="13" />
+            </div>
+          </div>
+          <div class="btn-row">
+            <label class="inline-check"><input type="checkbox" v-model="apForm.hidden" /> 隐藏 SSID</label>
+            <button class="btn btn-primary" data-ap-apply type="submit" :disabled="busy || apSaving || !!pending">
+              {{ apSaving ? '正在应用并校验…' : (currentMode === 'wired_ap' ? '更新 AP 配置（待确认）' : '切换到有线 AP 模式（待确认）') }}
+            </button>
+            <span class="hint" v-if="overview && overview.ap_configured">当前 AP：{{ overview.ap_ssid }} · 信道 {{ overview.ap_channel || '—' }}</span>
+          </div>
+          <div class="hint" style="margin-top:6px">
+            应用后 hostapd 以 wlan0 提供该 SSID 并桥入 {{ bridgeInterface }}；eth0 接上级路由器，下游设备由上游 DHCP 直接分配地址。
+            若上游网段与本机静态管理地址不同，请通过 br0 从上游获取的地址访问或修改管理 IP。
+          </div>
+        </form>
+      </template>
+      <div v-else class="hint">当前设备无线模块未声明支持 AP 模式，仅可使用 WiFi STA + relayd。</div>
+    </div>
 
     <!-- 管理 IP（主地址） -->
     <div class="card" data-mgmt-card>
@@ -93,6 +150,10 @@
           <label>网关（自动）</label>
           <input :value="dhcpServer.gateway || mgmtIp || ''" disabled />
         </div>
+      <template v-if="currentMode === 'wired_ap'">
+          有线 AP 模式下桥接 br0 与上级路由器同一二层网络，自动模式 DHCP 会自动停用，建议保持 DHCP 关闭；
+          如在此显式开启常驻 DHCP，可能与上游路由器 DHCP 冲突。
+        </template>
       </div>
       <div class="btn-row" style="margin-top:8px">
         <button class="btn btn-primary" data-dhcp-save @click="saveDHCP" :disabled="busy || dhcpSaving || !!pending">
@@ -106,12 +167,27 @@
     <div v-if="showWifi" class="grid-2">
       <div class="card">
         <div class="card-title">
-          WiFi 状态（{{ wifiInterface }}）
-          <span class="badge" :class="wifi && wifi.connected ? 'ok' : 'muted'">
+          {{ currentMode === 'wired_ap' ? 'WiFi AP 状态' : 'WiFi STA 状态' }}（{{ wifiInterface }}）
+          <span v-if="currentMode === 'wired_ap'" class="badge" :class="apActive ? 'ok' : 'warn'">
+            {{ apActive ? 'AP 运行中' : 'AP 未运行' }}
+          </span>
+          <span v-else class="badge" :class="wifi && wifi.connected ? 'ok' : 'muted'">
             {{ wifi && wifi.connected ? '已连接' : '未连接' }}
           </span>
         </div>
-        <dl class="kv" v-if="wifi">
+        <dl class="kv" v-if="currentMode === 'wired_ap'">
+          <dt>AP SSID</dt><dd>{{ (overview && overview.ap_ssid) || '—' }}</dd>
+          <dt>信道 / 隐藏</dt><dd>{{ (overview && overview.ap_channel) || '—' }}<template v-if="overview && overview.ap_hidden"> · 隐藏</template></dd>
+          <dt>上游有线网口</dt><dd class="mono">{{ ethernetPorts.join(', ') || '—' }}</dd>
+          <dt>桥接口 / 管理地址</dt><dd class="mono">{{ bridgeInterface }} · {{ mgmtCidr || '—' }}</dd>
+          <dt>本地 DHCP</dt>
+          <dd>
+            <span class="badge" :class="dhcpServer.active ? 'warn' : 'muted'">
+              {{ dhcpServer.active ? '运行中（可能冲突）' : '已关闭（由上游路由器分配）' }}
+            </span>
+          </dd>
+        </dl>
+        <dl class="kv" v-else-if="wifi">
           <dt>SSID</dt><dd>{{ wifi.ssid || '—' }}</dd>
           <dt>BSSID</dt><dd class="mono">{{ wifi.bssid || '—' }}</dd>
           <dt>频段 / 信号</dt><dd>{{ wifi.freq_mhz ? wifi.freq_mhz + ' MHz' : '—' }} · {{ wifi.signal_dbm != null ? wifi.signal_dbm + ' dBm' : '—' }}</dd>
@@ -125,10 +201,18 @@
 
       <div class="card">
         <div class="card-title">
-          连接新 WiFi
-          <button class="btn btn-sm" @click="doScan" :disabled="scanning">
-            {{ scanning ? '扫描中…' : '扫描周边网络' }}
-          </button>
+            {{ currentMode === 'wired_ap' ? '切换到 WiFi STA（relayd）' : '连接新 WiFi' }}
+            <span class="btn-row">
+              <button v-if="currentMode !== 'wired_ap'" class="btn btn-sm" @click="doScan" :disabled="scanning">
+                {{ scanning ? '扫描中…' : '扫描周边网络' }}
+              </button>
+              <button class="btn btn-sm" data-wifi-manual @click="connectForm.visible = !connectForm.visible">
+                {{ connectForm.visible ? '收起表单' : '手动输入' }}
+              </button>
+            </span>
+          </div>
+        <div v-if="currentMode === 'wired_ap'" class="alert warn" style="margin-bottom:10px">
+          提交后将关闭 AP 并切换为 WiFi STA + relayd；若正通过本机 AP 访问，当前连接会断开，请在 120 秒内连接新 WiFi 后的管理地址确认。
         </div>
         <form v-if="connectForm.visible" @submit.prevent="doConnect">
           <div class="form-row">
@@ -143,7 +227,7 @@
           </div>
           <div class="btn-row">
             <label class="inline-check"><input type="checkbox" v-model="connectForm.hidden" /> 隐藏网络</label>
-            <button class="btn btn-primary" type="submit" :disabled="busy || !!pending">应用并进入待确认</button>
+            <button class="btn btn-primary" type="submit" :disabled="busy || !!pending">{{ currentMode === 'wired_ap' ? '切换并验证 WiFi' : '应用并进入待确认' }}</button>
           </div>
           <div class="hint">提交后会进入两阶段确认：先校验配置，确认无误后请在上方横幅保持；失败将自动回滚。</div>
         </form>
@@ -261,6 +345,7 @@ const busy = ref(false)
 const extraSaving = ref(false)
 const mgmtSaving = ref(false)
 const dhcpSaving = ref(false)
+const apSaving = ref(false)
 const error = ref('')
 const overview = ref(null)
 const wifi = ref(null)
@@ -272,10 +357,22 @@ const dhcpForm = reactive({ enabled: true, start: '', end: '' })
 const SWITCH_HINT = '网络地址切换中，若当前页面失去连接请稍后尝试原/新地址'
 
 const connectForm = reactive({ ssid: '', password: '', hidden: false, visible: false })
+const apForm = reactive({ ssid: '', password: '', hidden: false, channel: 6 })
 
 let timer = null
 
 const pending = computed(() => (overview.value && overview.value.pending) || null)
+const currentMode = computed(() => ((overview.value && overview.value.network_mode) === 'wired_ap' ? 'wired_ap' : 'wifi_sta_relayd'))
+const currentModeLabel = computed(() => (currentMode.value === 'wired_ap' ? '有线网口上行 + WiFi AP' : 'WiFi STA + relayd'))
+const apSupported = computed(() => !!(overview.value && overview.value.ap_supported))
+const apStaSupported = computed(() => !!(overview.value && overview.value.ap_sta_supported))
+const apStaNote = computed(() => (overview.value && overview.value.ap_sta_note) || '当前无线模块不支持 AP+STA 并发。')
+const apActive = computed(() => !!(overview.value && overview.value.ap_active))
+const ethernetPorts = computed(() => (overview.value && overview.value.ethernet_ports) || [])
+const routerModeNote = computed(() => {
+  const n = ethernetPorts.value.length
+  return n >= 2 ? '当前构建尚未实现多网口路由模式（WAN/LAN 分流与 NAT）。' : `当前设备仅 ${n || 1} 个有线网口，只能使用有线 AP 模式；多网口路由模式需至少 2 个网口。`
+})
 const mgmtIp = computed(() => (overview.value && overview.value.management_ip) || '')
 const mgmtCidr = computed(() => {
   const o = overview.value
@@ -298,6 +395,7 @@ const pendingLabel = computed(() => {
   if (a === 'wifi') return 'WiFi'
   if (a === 'extra') return '额外静态 IP'
   if (a === 'mgmt') return '管理 IP'
+  if (a === 'mode') return '网络模式'
   return a || '网络配置'
 })
 const pendingTarget = computed(() => (pending.value && pending.value.target) || '')
@@ -321,6 +419,8 @@ function syncInputsFromOverview() {
   dhcpForm.enabled = !!d.enabled
   dhcpForm.start = d.start || ''
   dhcpForm.end = d.end || ''
+  if (!apForm.ssid && o.ap_ssid) apForm.ssid = o.ap_ssid
+  if (apForm.channel === 6 && o.ap_channel) apForm.channel = Number(o.ap_channel) || 6
 }
 
 async function loadAll(opts = {}) {
@@ -374,6 +474,31 @@ async function doConnect() {
     connectForm.visible = false
     await loadAll({ quiet: true })
   } catch (e) { errToast(e) } finally { busy.value = false }
+}
+
+async function applyAP() {
+  const ssid = apForm.ssid.trim()
+  if (!ssid) { toast('请输入 AP 名称（SSID）', 'err'); return }
+  if (apForm.password.length < 8 || apForm.password.length > 63) {
+    toast('AP 密码长度需为 8–63 位', 'err')
+    return
+  }
+  const ch = Number(apForm.channel)
+  if (!Number.isInteger(ch) || ch < 1 || ch > 13) { toast('AP 信道需在 1–13 之间', 'err'); return }
+  apSaving.value = true
+  try {
+    const res = await networkApi.setMode({ mode: 'wired_ap', ssid, password: apForm.password, hidden: !!apForm.hidden, channel: ch })
+    apForm.password = ''
+    toast(res.message || 'AP 模式已应用，请在倒计时内确认保持', 'ok', 5000)
+    await loadAll({ quiet: true })
+  } catch (e) {
+    if (isNetworkSwitchError(e)) {
+      toast('AP 模式切换中，若当前页面失联请改用网线接 eth0 后访问管理地址确认；超时 180 秒自动回滚。', 'info', 9000)
+    } else {
+      errToast(e)
+    }
+    await loadAll({ quiet: true })
+  } finally { apSaving.value = false }
 }
 
 function isNetworkSwitchError(e) {

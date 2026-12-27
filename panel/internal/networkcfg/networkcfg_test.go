@@ -214,3 +214,89 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 		t.Fatalf("LoadOrDefault fallback unexpected: %+v", fallback)
 	}
 }
+
+func TestWiFiAPModeSettingsAndRender(t *testing.T) {
+	p := mustProfile(t)
+	s := Defaults(p)
+	if s.NetworkMode() != ModeWiFiSTARelayd || s.APConfigured() {
+		t.Fatalf("default mode should be wifi_sta_relayd without AP config: %+v", s)
+	}
+	if s.WiFiAP.Channel != 6 || s.WiFiAP.CountryCode != "CN" {
+		t.Fatalf("AP defaults unexpected: %+v", s.WiFiAP)
+	}
+	if !strings.Contains(RenderRelaydEnv(p, s), "PANEL_NETWORK_MODE=wifi_sta_relayd") {
+		t.Fatalf("relayd env missing default PANEL_NETWORK_MODE:\n%s", RenderRelaydEnv(p, s))
+	}
+
+	s.Mode = ModeWiredAP
+	s.WiFiAP = WiFiAP{SSID: "CCA80-AP", Password: "ap-pass-123", Hidden: true, Channel: 11, CountryCode: "cn"}
+	got, err := ValidateSettings(s, p)
+	if err != nil {
+		t.Fatalf("valid wired_ap settings rejected: %v", err)
+	}
+	if got.NetworkMode() != ModeWiredAP || !got.APConfigured() {
+		t.Fatalf("validated wired_ap state unexpected: %+v", got)
+	}
+	if got.WiFiAP.CountryCode != "CN" {
+		t.Fatalf("country code should be normalized to CN, got %q", got.WiFiAP.CountryCode)
+	}
+	env := RenderRelaydEnv(p, got)
+	if !strings.Contains(env, "PANEL_NETWORK_MODE=wired_ap") {
+		t.Fatalf("relayd env missing wired_ap mode:\n%s", env)
+	}
+	conf := RenderHostAPD(p, got)
+	for _, want := range []string{
+		"interface=wlan0\n", "bridge=br0\n", "driver=nl80211\n",
+		"country_code=CN\n", "ssid=CCA80-AP\n", "hw_mode=g\n", "channel=11\n",
+		"ignore_broadcast_ssid=1\n", "wpa=2\n", "wpa_passphrase=ap-pass-123\n",
+		"wpa_key_mgmt=WPA-PSK\n", "rsn_pairwise=CCMP\n",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("hostapd.conf missing %q:\n%s", want, conf)
+		}
+	}
+
+	// ApplyManagementCIDR 应保留网络模式与 AP 配置。
+	recalc, err := ApplyManagementCIDR(got, "192.168.10.253/24", p)
+	if err != nil {
+		t.Fatalf("ApplyManagementCIDR: %v", err)
+	}
+	if recalc.NetworkMode() != ModeWiredAP || recalc.WiFiAP.SSID != "CCA80-AP" || recalc.WiFiAP.Channel != 11 || !recalc.WiFiAP.Hidden {
+		t.Fatalf("ApplyManagementCIDR dropped mode/AP fields: %+v", recalc)
+	}
+
+	badCases := []struct {
+		name   string
+		mutate func(*Settings)
+	}{
+		{"empty ssid", func(s *Settings) { s.WiFiAP.SSID = "" }},
+		{"ssid too long", func(s *Settings) { s.WiFiAP.SSID = strings.Repeat("A", 33) }},
+		{"ssid control char", func(s *Settings) { s.WiFiAP.SSID = "Bad\nSSID" }},
+		{"password too short", func(s *Settings) { s.WiFiAP.Password = "1234567" }},
+		{"password too long", func(s *Settings) { s.WiFiAP.Password = strings.Repeat("p", 64) }},
+		{"password non-ascii", func(s *Settings) { s.WiFiAP.Password = "pass中文1234" }},
+		{"channel 0 after default? out of range", func(s *Settings) { s.WiFiAP.Channel = 14 }},
+		{"country invalid", func(s *Settings) { s.WiFiAP.CountryCode = "USA" }},
+		{"unknown mode", func(s *Settings) { s.Mode = "router_mode" }},
+	}
+	for _, tc := range badCases {
+		s := got
+		tc.mutate(&s)
+		if _, err := ValidateSettings(s, p); err == nil {
+			t.Errorf("%s: expected validation error", tc.name)
+		}
+	}
+
+	// 未声明支持 AP 的 profile 拒绝 wired_ap；无网口 profile 拒绝 wired_ap。
+	noAP := deviceprofile.BuiltinCubieboard4()
+	noAP.Network.WiFi.AP = false
+	if _, err := ValidateSettings(got, &noAP); err == nil {
+		t.Error("profile without WiFi AP should reject wired_ap")
+	}
+	noEth := deviceprofile.BuiltinCubieboard4()
+	noEth.Network.EthernetPorts = nil
+	noEth.Network.LAN.Interfaces = nil
+	if _, err := ValidateSettings(got, &noEth); err == nil {
+		t.Error("profile without ethernet ports should reject wired_ap")
+	}
+}

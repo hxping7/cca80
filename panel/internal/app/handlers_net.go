@@ -68,6 +68,56 @@ func (a *App) handleWifiConnect(w http.ResponseWriter, r *http.Request) {
 		"expires_at": out["expires_at"], "message": "配置已下发，待确认后生效"})
 }
 
+type netModeReq struct {
+	Mode     string `json:"mode"`
+	SSID     string `json:"ssid"`
+	Password string `json:"password"`
+	Hidden   bool   `json:"hidden"`
+	Channel  int    `json:"channel"`
+}
+
+// handleNetModeSet 两阶段切换网络模式（当前支持 wired_ap：有线网口上行 + WiFi AP）。
+func (a *App) handleNetModeSet(w http.ResponseWriter, r *http.Request) {
+	var req netModeReq
+	if err := DecodeJSON(r, 8<<20, &req); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "请求体非法")
+		return
+	}
+	if req.Mode != "" && req.Mode != "wired_ap" {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", "当前仅支持 wired_ap 模式的模式切换接口；WiFi STA 请使用连接 WiFi")
+		return
+	}
+	if err := netcfg.ValidateSSID(req.SSID); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+		return
+	}
+	if err := netcfg.ValidateWiFiPassword(req.Password); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", "AP 密码"+err.Error())
+		return
+	}
+	if req.Password == "" {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", "AP 密码不能为空（至少 8 位）")
+		return
+	}
+	if req.Channel < 0 || req.Channel > 13 {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", "AP 信道需在 1–13 之间（0 表示使用默认信道）")
+		return
+	}
+	out, err := a.net.NetworkModeSet(r.Context(), "wired_ap", req.SSID, req.Password, req.Hidden, req.Channel)
+	if err != nil {
+		writeHelperError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"pending_id": out["pending_id"],
+		"expires_at": out["expires_at"],
+		"target":     out["target"],
+		"mode":       out["mode"],
+		"message":    "AP 模式已应用，待确认后保持",
+	})
+}
+
 type idReq struct {
 	ID string `json:"id"`
 }
@@ -219,7 +269,8 @@ func writeHelperError(w http.ResponseWriter, err error) {
 		switch he.Code {
 		case "invalid_argument":
 			WriteError(w, http.StatusBadRequest, he.Code, he.Message)
-		case "pending_exists", "wifi_not_configured", "wifi_unsupported":
+		case "pending_exists", "wifi_not_configured", "wifi_unsupported",
+			"wifi_ap_unsupported", "wired_port_missing", "ap_unsupported":
 			WriteError(w, http.StatusConflict, he.Code, he.Message)
 		default:
 			WriteError(w, http.StatusBadGateway, he.Code, he.Message)

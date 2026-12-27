@@ -23,12 +23,17 @@ DHCP_ENABLED="${DHCP_ENABLED:-1}"
 DHCP_AUTO="${DHCP_AUTO:-1}"
 DHCP_IF="${DHCP_IF:-${BRIDGE_IF:-br0}}"
 SETUP_REQUIRES_WIFI="${SETUP_REQUIRES_WIFI:-0}"
+PANEL_NETWORK_MODE="${PANEL_NETWORK_MODE:-}"
 
 if [ "$DHCP_ENABLED" != "1" ]; then
     exit 1
 fi
 
 if [ "$DHCP_AUTO" = "1" ]; then
+    # 有线 AP 桥接模式与上级路由器同一二层网络，自动 DHCP 会与上游冲突，始终跳过。
+    if [ "$PANEL_NETWORK_MODE" = "wired_ap" ]; then
+        exit 1
+    fi
     if [ -f /var/lib/cca80-panel/setup-done ]; then
         exit 1
     fi

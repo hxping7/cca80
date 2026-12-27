@@ -76,6 +76,17 @@ if (-not $NoStage) {
     $txt = [System.IO.File]::ReadAllText($src).Replace("`r`n", "`n")
     [System.IO.File]::WriteAllText($dst, $txt, (New-Object System.Text.UTF8Encoding($false)))
   }
+  # OTA initramfs hook/script (config-preserving OTA) staged for hot-deploy so
+  # an already-flashed board can upgrade via /ota without losing configuration.
+  $OtaStage = Join-Path $Stage "deploy\ota"
+  New-Item -ItemType Directory -Force -Path $OtaStage | Out-Null
+  $RepoRoot = Split-Path -Parent $Root
+  foreach ($pair in @(@("hook", "hook"), @("cca80-ota", "cca80-ota"))) {
+    $src = Join-Path $RepoRoot ("ota\initramfs\" + $pair[0])
+    $dst = Join-Path $OtaStage $pair[1]
+    $txt = [System.IO.File]::ReadAllText($src).Replace("`r`n", "`n")
+    [System.IO.File]::WriteAllText($dst, $txt, (New-Object System.Text.UTF8Encoding($false)))
+  }
   $readme = Join-Path $Root "README.md"
   if (Test-Path $readme) {
     Copy-Item $readme (Join-Path $Stage "README.md")

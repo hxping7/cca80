@@ -12,9 +12,10 @@ const (
 	otaDir          = "/var/lib/cca80-ota"
 	otaStagedFile   = otaDir + "/firmware.img.gz"
 	otaFlagDir      = "/etc/cca80-ota"
-	otaPendingFile  = otaFlagDir + "/pending"
-	otaInitrdReady  = otaFlagDir + "/initrd-ready"
-	otaMaxImageSize = int64(8) << 30 // 8 GiB 上限，防止异常参数
+	otaPendingFile       = otaFlagDir + "/pending"
+	otaInitrdReady       = otaFlagDir + "/initrd-ready"
+	otaRestoreResultFile = otaDir + "/restore-result.json"
+	otaMaxImageSize      = int64(8) << 30 // 8 GiB 上限，防止异常参数
 )
 
 // validSHA256Hex 校验 64 位十六进制 sha256（大小写均可，忽略首尾空白不允许）。

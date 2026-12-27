@@ -75,23 +75,33 @@ type Pending struct {
 
 // Overview 网络概览响应（接口名与拓扑来自设备 profile，不再写死 CC-A80）。
 type Overview struct {
-	ProfileID            string      `json:"profile_id"`
-	ProfileName          string      `json:"profile_name"`
-	Interfaces           []Interface `json:"interfaces"`
-	Routes               []Route     `json:"routes"`
-	DNS                  []string    `json:"dns"`
-	ManagementIP         string      `json:"management_ip"`
-	ManagementCIDR       string      `json:"management_cidr"`
-	ManagementInterface  string      `json:"management_interface"`
-	ManagementLabel      string      `json:"management_label"`
-	BridgeInterface      string      `json:"bridge_interface"`
-	UplinkInterface      string      `json:"uplink_interface"`
-	WiFiInterface        string      `json:"wifi_interface"`
-	RelaydMode           bool        `json:"relayd_mode"`
-	Relayd               Relayd      `json:"relayd"`
-	DHCPServer           DHCPServer  `json:"dhcp_server"`
-	ExtraAddresses       []string    `json:"extra_addresses"`
-	Pending              *Pending    `json:"pending"`
+	ProfileID           string      `json:"profile_id"`
+	ProfileName         string      `json:"profile_name"`
+	Interfaces          []Interface `json:"interfaces"`
+	Routes              []Route     `json:"routes"`
+	DNS                 []string    `json:"dns"`
+	ManagementIP        string      `json:"management_ip"`
+	ManagementCIDR      string      `json:"management_cidr"`
+	ManagementInterface string      `json:"management_interface"`
+	ManagementLabel     string      `json:"management_label"`
+	BridgeInterface     string      `json:"bridge_interface"`
+	UplinkInterface     string      `json:"uplink_interface"`
+	WiFiInterface       string      `json:"wifi_interface"`
+	RelaydMode          bool        `json:"relayd_mode"`
+	NetworkMode         string      `json:"network_mode"`
+	APSupported         bool        `json:"ap_supported"`
+	APSTASupported      bool        `json:"ap_sta_supported"`
+	APSTANote           string      `json:"ap_sta_note,omitempty"`
+	APActive            bool        `json:"ap_active"`
+	APConfigured        bool        `json:"ap_configured"`
+	APSSID              string      `json:"ap_ssid"`
+	APChannel           int         `json:"ap_channel"`
+	APHidden            bool        `json:"ap_hidden"`
+	EthernetPorts       []string    `json:"ethernet_ports"`
+	Relayd              Relayd      `json:"relayd"`
+	DHCPServer          DHCPServer  `json:"dhcp_server"`
+	ExtraAddresses      []string    `json:"extra_addresses"`
+	Pending             *Pending    `json:"pending"`
 }
 
 // Service 网络服务。
@@ -307,6 +317,36 @@ func (s *Service) WifiConnect(ctx context.Context, ssid, password string, hidden
 		Action:    "wifi",
 		ExpiresAt: strVal(out["expires_at"]),
 		Target:    ssid,
+	})
+	return out, nil
+}
+
+// NetworkModeSet 调用 helper 两阶段切换网络模式（当前支持 wired_ap：有线网口上行 + WiFi AP）。
+func (s *Service) NetworkModeSet(ctx context.Context, mode, ssid, password string, hidden bool, channel int) (map[string]any, error) {
+	args := []string{
+		"--mode", mode,
+		"--ssid-b64", base64.StdEncoding.EncodeToString([]byte(ssid)),
+		"--password-b64", base64.StdEncoding.EncodeToString([]byte(password)),
+	}
+	if channel > 0 {
+		args = append(args, "--channel", strconv.Itoa(channel))
+	}
+	if hidden {
+		args = append(args, "--hidden", "true")
+	}
+	var out map[string]any
+	if err := s.helper.Call(ctx, &out, "net-mode-set", args...); err != nil {
+		return nil, err
+	}
+	target := strVal(out["target"])
+	if target == "" {
+		target = "AP：" + ssid
+	}
+	s.setPending(&Pending{
+		ID:        strVal(out["pending_id"]),
+		Action:    "mode",
+		ExpiresAt: strVal(out["expires_at"]),
+		Target:    target,
 	})
 	return out, nil
 }

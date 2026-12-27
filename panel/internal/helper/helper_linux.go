@@ -73,6 +73,8 @@ func runLinux(cmd string, args []string) int {
 		return cmdDHCPSet(args)
 	case "dhcp-reconcile":
 		return cmdDHCPReconcile()
+	case "net-mode-set":
+		return cmdNetModeSet(args)
 	case "net-confirm":
 		return cmdNetConfirm(args)
 	case "net-rollback":
@@ -93,6 +95,10 @@ func runLinux(cmd string, args []string) int {
 		return cmdOtaDisarm()
 	case "ota-reboot":
 		return cmdOtaReboot()
+	case "ota-snapshot":
+		return cmdOtaSnapshot(args)
+	case "ota-restore":
+		return cmdOtaRestore(args)
 	case "ssh-status":
 		return cmdSshStatus()
 	case "ssh-config-set":
@@ -305,7 +311,15 @@ func collectWifiStatus(p *deviceprofile.Profile) map[string]any {
 
 func cmdWifiStatus() int {
 	p := activeProfile()
-	writeOK(map[string]any{"status": collectWifiStatus(p)})
+	s := loadNetworkSettings(p)
+	st := collectWifiStatus(p)
+	st["network_mode"] = s.NetworkMode()
+	st["ap_active"] = unitActive(apUnit)
+	st["ap_configured"] = s.APConfigured()
+	st["ap_ssid"] = s.WiFiAP.SSID
+	st["ap_channel"] = s.WiFiAP.Channel
+	st["ap_hidden"] = s.WiFiAP.Hidden
+	writeOK(map[string]any{"status": st})
 	return 0
 }
 
@@ -330,32 +344,76 @@ func unitActive(unit string) bool {
 	return err == nil && strings.TrimSpace(out) == "active"
 }
 
-// cmdSetupStatus 供面板初始化向导判断首启状态与网络就绪情况。
+// cmdSetupStatus 供面板初始化向导判断首启状态、网络模式与网络就绪情况。
 func cmdSetupStatus() int {
 	p := activeProfile()
 	s := loadNetworkSettings(p)
+	mode := s.NetworkMode()
 	ws := collectWifiStatus(p)
 	cidr, ip, _ := readMgmtInfo()
 	wifiConfigured := netplanWiFiConfiguredFor(p)
-	wifiRequired := p.RequiresWiFiSetup()
+	apActive := unitActive(apUnit)
+	addrOK, _, _ := checkMgmt(p)
+	apReady := s.APConfigured() && apActive && addrOK
 	networkReady := true
-	if wifiRequired {
-		networkReady = wifiConfigured
+	wifiRequired := false
+	switch mode {
+	case networkcfg.ModeWiredAP:
+		networkReady = apReady
+		wifiRequired = false
+	default:
+		wifiRequired = p.RequiresWiFiSetup()
+		if wifiRequired {
+			networkReady = wifiConfigured
+		}
+	}
+	caps := p.WiFiCapabilities()
+	iface := p.WiFiInterfaceName()
+	apSupported := p.SupportsWiFiAP()
+	ports := p.EthernetPorts()
+	supportedModes := []string{}
+	if p.Features.WiFi && iface != "" {
+		supportedModes = append(supportedModes, networkcfg.ModeWiFiSTARelayd)
+	}
+	if apSupported && len(ports) > 0 {
+		supportedModes = append(supportedModes, networkcfg.ModeWiredAP)
+	}
+	routerNote := "当前设备仅 1 个有线网口，只能使用有线 AP 模式；多网口路由模式需要至少 2 个网口"
+	if len(ports) >= 2 {
+		routerNote = "当前构建尚未实现多网口路由模式（WAN/LAN 分流与 NAT），请使用 WiFi STA（relayd）或有线 AP 模式"
 	}
 	out := map[string]any{
-		"profile_id":             p.ID,
-		"profile_display_name":   p.DisplayName,
-		"wifi_required":          wifiRequired,
-		"network_ready":          networkReady,
-		"wifi_configured":        wifiConfigured,
-		"wifi_connected":         ws["connected"],
-		"management_cidr":        cidr,
-		"management_ip":          ip,
-		"management_interface":   p.ManagementInterfaceName(),
-		"relayd_mode":            p.UsesRelayd(),
-		"setup_dhcp_active":      unitActive(setupDhcpUnit),
-		"relayd_active":          p.UsesRelayd() && unitActive("relayd.service"),
-		"dhcp_server":            dhcpStatusMap(p, s),
+		"profile_id":            p.ID,
+		"profile_display_name":  p.DisplayName,
+		"wifi_required":         wifiRequired,
+		"network_ready":         networkReady,
+		"wifi_configured":       wifiConfigured,
+		"wifi_connected":        ws["connected"],
+		"management_cidr":       cidr,
+		"management_ip":         ip,
+		"management_interface":  p.ManagementInterfaceName(),
+		"relayd_mode":           p.UsesRelayd(),
+		"network_mode":          mode,
+		"supported_modes":       supportedModes,
+		"wifi_ap_supported":     apSupported,
+		"ap_sta_supported":      p.SupportsAPSTA(),
+		"ap_sta_note":           caps.APSTANote,
+		"ap_configured":         s.APConfigured(),
+		"ap_active":             apActive,
+		"ap_ssid":               s.WiFiAP.SSID,
+		"ap_channel":            s.WiFiAP.Channel,
+		"ap_hidden":             s.WiFiAP.Hidden,
+		"ap_country_code":       s.WiFiAP.CountryCode,
+		"ap_password_set":       s.WiFiAP.Password != "",
+		"ap_channel_default":    caps.APChannelDefault,
+		"ap_channel_max":        caps.APChannelMax,
+		"ethernet_ports":        ports,
+		"ethernet_port_count":   len(ports),
+		"router_mode_supported": false,
+		"router_mode_note":      routerNote,
+		"setup_dhcp_active":     unitActive(setupDhcpUnit),
+		"relayd_active":         mode == networkcfg.ModeWiFiSTARelayd && p.UsesRelayd() && unitActive(relaydUnit),
+		"dhcp_server":           dhcpStatusMap(p, s),
 	}
 	if ssid, ok := ws["ssid"]; ok {
 		out["ssid"] = ssid
@@ -694,6 +752,9 @@ func cmdWifiConnect(args []string) int {
 		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
 	}
 
+	settings := loadNetworkSettings(p)
+	wasAP := settings.NetworkMode() == networkcfg.ModeWiredAP
+
 	targetNetplan := netplanPath(p)
 	original, err := os.ReadFile(targetNetplan)
 	if err != nil {
@@ -703,10 +764,17 @@ func cmdWifiConnect(args []string) int {
 	if regDomain == "" {
 		regDomain = "CN"
 	}
-	candidate, err := RenderNetplanFor(string(original), NetplanWiFiOptions{
+	opts := NetplanWiFiOptions{
 		Interface: iface, RegulatoryDomain: regDomain,
 		SSID: string(ssid), Password: string(pw), Hidden: hidden,
-	})
+	}
+	var candidate string
+	if wasAP {
+		// 从有线 AP 模式切回 WiFi STA+relayd：恢复 br0 dhcp4=no 并写入 wlan0 STA 配置。
+		candidate, err = RenderNetplanSTA(string(original), p.BridgeInterfaceName(), opts)
+	} else {
+		candidate, err = RenderNetplanFor(string(original), opts)
+	}
 	if err != nil {
 		return writeErr("invalid_argument", err.Error())
 	}
@@ -716,56 +784,49 @@ func cmdWifiConnect(args []string) int {
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return writeErr("backup_failed", err.Error())
 	}
-	backupNetplan(backupDir)
+	backupModeFiles(backupDir)
 
-	// 候选配置先在临时 root-dir 下校验：复制现有全部 netplan yaml，再覆盖目标文件
-	tmpRoot, err := os.MkdirTemp("", "netplan-validate-")
-	if err != nil {
-		return writeErr("internal", err.Error())
-	}
-	defer os.RemoveAll(tmpRoot)
-	tmpNetplan := filepath.Join(tmpRoot, "etc", "netplan")
-	if err := os.MkdirAll(tmpNetplan, 0o700); err != nil {
-		return writeErr("internal", err.Error())
-	}
-	if entries, err := os.ReadDir(netplanDir); err == nil {
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".yaml") {
-				continue
-			}
-			data, _ := os.ReadFile(filepath.Join(netplanDir, e.Name()))
-			_ = os.WriteFile(filepath.Join(tmpNetplan, e.Name()), data, 0o600)
-		}
-	}
-	_ = os.WriteFile(filepath.Join(tmpNetplan, p.Network.NetplanFile), []byte(candidate), 0o600)
-	if _, err := runCmd("netplan", "generate", "--root-dir", tmpRoot); err != nil {
+	if err := validateNetplanCandidate(p, candidate); err != nil {
 		return writeErr("netplan_invalid", "候选配置校验失败: "+err.Error())
 	}
 
+	rollback := func() {
+		stopTimer(pendingID)
+		restoreNetworkFilesAndServices(backupDir, p)
+	}
+
 	if err := writeAtomic(targetNetplan, []byte(candidate), 0o600); err != nil {
-		restoreBackup("wifi", backupDir, p)
+		rollback()
 		return writeErr("write_failed", err.Error())
+	}
+	if wasAP {
+		next := settings
+		next.Mode = networkcfg.ModeWiFiSTARelayd
+		if _, werr := writeAllNetworkFiles(p, next); werr != nil {
+			rollback()
+			return writeErr("write_failed", werr.Error())
+		}
 	}
 	armedAt := time.Now()
 	if err := armRollbackTimer(pendingID, rollbackSecs); err != nil {
-		restoreBackup("wifi", backupDir, p)
+		rollback()
 		return writeErr("rollback_timer_failed", err.Error())
 	}
 	// 仅自动模式的临时 DHCP 在应用 WiFi 前停止，避免与上游路由器 DHCP 冲突；
 	// 用户显式常驻开启的 DHCP 服务保持不变。
-	settings := loadNetworkSettings(p)
 	explicitDHCP := settings.DHCPServer.Enabled && !settings.DHCPServer.Auto
 	if !explicitDHCP {
 		stopSetupDhcp()
 	}
+	if wasAP {
+		teardownAPMode()
+	}
 	if _, err := runCmd("netplan", "apply"); err != nil {
-		restoreBackup("wifi", backupDir, p)
-		stopTimer(pendingID)
+		rollback()
 		return writeErr("netplan_apply_failed", err.Error())
 	}
 	if err := alignBridgeMAC(p); err != nil {
-		restoreBackup("wifi", backupDir, p)
-		stopTimer(pendingID)
+		rollback()
 		return writeErr("bridge_mac_failed", "桥 MAC 对齐失败: "+err.Error())
 	}
 	if p.UsesRelayd() {
@@ -775,8 +836,7 @@ func cmdWifiConnect(args []string) int {
 		_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
 	}
 	if !waitForWifiConnect(string(ssid), p) {
-		restoreBackup("wifi", backupDir, p)
-		stopTimer(pendingID)
+		rollback()
 		return writeErr("validation_failed", "连接校验失败，已回滚")
 	}
 	expiresAt := armedAt.Add(rollbackSecs * time.Second)
@@ -1343,30 +1403,9 @@ func restoreBackup(action, backupDir string, p *deviceprofile.Profile) {
 	}
 
 	switch action {
-	case "wifi":
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".yaml") {
-				continue
-			}
-			data, _ := os.ReadFile(filepath.Join(backupDir, e.Name()))
-			_ = os.WriteFile(filepath.Join(netplanDir, e.Name()), data, 0o600)
-		}
-		_, _ = runCmd("netplan", "apply")
-		_ = alignBridgeMAC(p)
-		s := loadNetworkSettings(p)
-		if p.UsesRelayd() {
-			if netplanWiFiConfiguredFor(p) {
-				syncDHCPService(p, s)
-				_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
-				_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
-			} else {
-				// 恢复到尚未配置 WiFi 的首启状态：停 relayd，恢复自动 DHCP。
-				_, _ = runCmd("systemctl", "stop", "relayd.service")
-				syncDHCPService(p, s)
-			}
-		} else {
-			syncDHCPService(p, s)
-		}
+	case "wifi", "mode":
+		// 回滚 netplan/统一设置/派生配置并按恢复后的模式重启 AP 或 relayd。
+		restoreNetworkFilesAndServices(backupDir, p)
 		return
 	case "extra":
 		if !restoreFile("network.json", settingsFile, 0o644) {

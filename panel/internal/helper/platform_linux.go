@@ -221,6 +221,14 @@ func writeAllNetworkFiles(p *deviceprofile.Profile, s networkcfg.Settings) (netw
 	} else if err := writeAtomic(extraConfPath(p), []byte(networkcfg.RenderExtraDropin(norm)), 0o600); err != nil {
 		return networkcfg.Settings{}, err
 	}
+	if norm.NetworkMode() == networkcfg.ModeWiredAP {
+		if err := os.MkdirAll(filepath.Dir(apConfPath), 0o755); err != nil {
+			return networkcfg.Settings{}, err
+		}
+		if err := writeAtomic(apConfPath, []byte(networkcfg.RenderHostAPD(p, norm)), 0o600); err != nil {
+			return networkcfg.Settings{}, err
+		}
+	}
 	if err := networkcfg.Save(settingsFile, norm); err != nil {
 		return networkcfg.Settings{}, fmt.Errorf("写入网络设置失败: %w", err)
 	}
@@ -245,6 +253,11 @@ func autoDHCPAllowed(p *deviceprofile.Profile, s networkcfg.Settings) bool {
 		return false
 	}
 	if d.Auto {
+		// 有线 AP 桥接模式下 eth0/AP 与上级路由器同一二层网络，自动 DHCP 会与上游冲突，始终不启用；
+		// 仅用户显式常驻开启（Auto=false）时才运行。
+		if s.NetworkMode() == networkcfg.ModeWiredAP {
+			return false
+		}
 		if setupDoneExists() {
 			return false
 		}

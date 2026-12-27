@@ -162,6 +162,7 @@ export const networkApi = {
   wifiStatus: () => request('GET', '/api/network/wifi/status'),
   wifiScan: () => request('GET', '/api/network/wifi/scan'),
   wifiConnect: (payload) => request('POST', '/api/network/wifi/connect', payload),
+  setMode: (payload) => request('POST', '/api/network/mode', payload),
   confirm: (id) => request('POST', '/api/network/confirm', { id }),
   rollback: (id) => request('POST', '/api/network/rollback', id ? { id } : {}),
   setExtra: (addresses) => request('PUT', '/api/network/extra', { addresses }),

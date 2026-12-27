@@ -1,5 +1,6 @@
 #!/bin/sh
-# CC-A80 OTA: offline eMMC image writer (runs early in initramfs).
+# CC-A80 OTA: offline eMMC image writer with user-config preservation
+# (runs early in initramfs).
 #
 # When the root filesystem carries /etc/cca80-ota/pending (written by the
 # panel helper only after an image was fully uploaded and verified), this
@@ -7,18 +8,25 @@
 #   1. mounts p1 read-only,
 #   2. copies the staged firmware.img.gz into RAM (ramfs) so that p1 can be
 #      overwritten without reading and writing the same partition,
-#   3. verifies the gzip sha256 against the pending file,
-#   4. streams the decompressed image onto the whole eMMC device,
-#   5. reboots into the new system.
+#   3. snapshots the old system's user configuration into a RAM tar.gz via
+#      `cca80-panel-helper ota-snapshot` (if this fails, the OTA is aborted
+#      and the old system boots unchanged with its configuration intact),
+#   4. verifies the gzip sha256 against the pending file,
+#   5. streams the decompressed image onto the whole eMMC device,
+#   6. mounts the freshly written p1 and restores the configuration via
+#      `cca80-panel-helper ota-restore` (accounts are merged, Samba/IoT DBs
+#      and network/panel/SSH/IoT/Bluetooth config are restored),
+#   7. reboots into the new system.
 #
-# On any failure the pending flag is renamed aside (when the old rootfs is
-# still intact) and boot continues into the existing system so the panel/SSH
-# stays reachable with the error visible in dmesg/console.
+# On any failure before step 5 the pending flag is renamed aside (when the old
+# rootfs is still intact) and boot continues into the existing system so the
+# panel/SSH stays reachable with the error visible in dmesg/console.
 #
 # NOTE: This script runs in the stock Ubuntu initramfs where only klibc
 # utilities are available: there is NO rm/tr/chmod, and klibc dd supports
 # neither bs=4M nor conv=fsync. Keep to: sh builtins, cat, mkdir, mount,
-# umount, dd with numeric bs, sync, sleep, mv, plus copied gzip/sha256sum.
+# umount, dd with numeric bs, sync, sleep, mv, plus copied gzip/sha256sum
+# and cca80-panel-helper.
 #
 # Environment overrides exist only to make the script testable on a loop
 # device in a development VM; the initramfs never sets them.
@@ -73,10 +81,20 @@ fi
 PART="${DEV}p1"
 SRC_DIR="${CCA80_OTA_SRC_DIR:-/mnt/cca80-ota-src}"
 RAM_FILE="${CCA80_OTA_RAM_FILE:-/cca80-ota-firmware.img.gz}"
+CFG_FILE="${CCA80_OTA_CFG_FILE:-/cca80-ota-config.tar.gz}"
 RC_FILE="${CCA80_OTA_RC_FILE:-/run/cca80-ota-gzip.rc}"
 FLAG_REL="/etc/cca80-ota/pending"
 IMG_REL="/var/lib/cca80-ota/firmware.img.gz"
 
+if [ -n "${CCA80_OTA_HELPER:-}" ]; then
+    HELPER="$CCA80_OTA_HELPER"
+elif [ -x /bin/cca80-panel-helper ]; then
+    HELPER=/bin/cca80-panel-helper
+elif [ -x /usr/bin/cca80-panel-helper ]; then
+    HELPER=/usr/bin/cca80-panel-helper
+else
+    HELPER=""
+fi
 if [ -n "${CCA80_OTA_GZIP:-}" ]; then
     GZIP="$CCA80_OTA_GZIP"
 elif [ -x /bin/gzip ]; then
@@ -102,6 +120,7 @@ if [ -x /bin/mv ]; then MV=/bin/mv; else MV=/usr/bin/mv; fi
 # falling back to truncating it (which the next boot treats as no pending).
 remove_flag() {
     : > "$RAM_FILE" 2>/dev/null
+    : > "$CFG_FILE" 2>/dev/null
     mkdir -p "$SRC_DIR" 2>/dev/null
     if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
         "$MV" -f "$SRC_DIR$FLAG_REL" "$SRC_DIR${FLAG_REL}.failed" 2>/dev/null || : > "$SRC_DIR$FLAG_REL" 2>/dev/null
@@ -188,6 +207,25 @@ if ! cat "$SRC_DIR$IMG_REL" > "$RAM_FILE"; then
     remove_flag
     exit 0
 fi
+
+# Preserve user configuration before the old rootfs is overwritten. Snapshot
+# is taken from the cleanly-shut-down old rootfs (mounted read-only), so
+# SQLite/TDB/config files are copied consistently. If snapshotting fails we
+# abort the OTA before touching the eMMC and boot the old system unchanged.
+log_begin_msg "CCA80 OTA: snapshotting user configuration to RAM"
+: > "$CFG_FILE"
+if [ -z "$HELPER" ] || [ ! -x "$HELPER" ]; then
+    log_failure_msg "CCA80 OTA: config snapshot helper missing; aborting OTA (old system intact)"
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    remove_flag
+    exit 0
+fi
+if ! "$HELPER" ota-snapshot --root "$SRC_DIR" --out "$CFG_FILE"; then
+    log_failure_msg "CCA80 OTA: config snapshot failed; aborting OTA (old system intact)"
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+    remove_flag
+    exit 0
+fi
 "$UMOUNT" "$SRC_DIR" 2>/dev/null
 
 set -- $("$SHA256SUM" "$RAM_FILE" 2>/dev/null)
@@ -220,6 +258,37 @@ if [ "$DD_RC" -ne 0 ] || [ "$GZ_RC" -ne 0 ]; then
     # possibly partial image. User can power-cycle or recover via FEL.
     exec /bin/sh
 fi
+
+# Restore the configuration into the freshly written rootfs before the first
+# boot of the new system (so netplan/networkd/panel/IoT/sshd/smbd see it on
+# their very first start). The kernel may still cache the old, larger
+# partition size; ext4 mounts fine when the device is larger than the fs.
+log_begin_msg "CCA80 OTA: restoring user configuration into new rootfs"
+mkdir -p "$SRC_DIR"
+i=0
+MOUNTED=0
+while [ "$i" -lt 10 ]; do
+    if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
+        MOUNTED=1
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+if [ "$MOUNTED" = "1" ]; then
+    if ! "$HELPER" ota-restore --root "$SRC_DIR" --in "$CFG_FILE"; then
+        log_failure_msg "CCA80 OTA: config restore failed; new system will boot with defaults"
+        echo "cca80-ota: CONFIG RESTORE FAILED" > /dev/console 2>/dev/null
+    else
+        log_begin_msg "CCA80 OTA: user configuration restored"
+    fi
+    sync
+    "$UMOUNT" "$SRC_DIR" 2>/dev/null
+else
+    log_failure_msg "CCA80 OTA: cannot mount new rootfs for config restore; new system will boot with defaults"
+    echo "cca80-ota: CONFIG RESTORE SKIPPED (mount failed)" > /dev/console 2>/dev/null
+fi
+: > "$CFG_FILE" 2>/dev/null
 
 log_end_msg 0
 echo "cca80-ota: flash complete, rebooting" > /dev/console 2>/dev/null

@@ -1959,6 +1959,123 @@ test('network: profile-aware overview and DHCP settings API', async (t) => {
 });
 
 /* =======================================================================
+ * 11.5 Network modes: wired_ap two-phase switching & capability fields
+ * ===================================================================== */
+
+test('network: wired_ap mode switch validates, sets pending action=mode, confirm/rollback clear it', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const st = await h.request(panel, { p: '/api/setup/status', token: auth.token });
+  assert.equal(st.status, 200, st.text);
+  assert.equal(st.json.network_mode, 'wifi_sta_relayd');
+  assert.deepEqual(st.json.supported_modes, ['wifi_sta_relayd', 'wired_ap']);
+  assert.equal(st.json.wifi_ap_supported, true);
+  assert.equal(st.json.ap_sta_supported, false);
+  assert.ok(String(st.json.ap_sta_note || '').length > 5, 'ap_sta_note explains firmware limitation');
+  assert.deepEqual(st.json.ethernet_ports, ['eth0']);
+  assert.equal(st.json.ethernet_port_count, 1);
+  assert.equal(st.json.router_mode_supported, false);
+  assert.equal(st.json.ap_channel_default, 6);
+  assert.equal(st.json.ap_channel_max, 13);
+
+  const ov = await h.request(panel, { p: '/api/network/overview', token: auth.token });
+  assert.equal(ov.status, 200, ov.text);
+  assert.equal(ov.json.network_mode, 'wifi_sta_relayd');
+  assert.equal(ov.json.ap_supported, true);
+  assert.equal(ov.json.ap_sta_supported, false);
+  assert.deepEqual(ov.json.ethernet_ports, ['eth0']);
+
+  // 参数校验：错误模式、空 SSID、短密码、信道越界都不调用 helper。
+  const before = panel.helperRecords().length;
+  for (const body of [
+    { mode: 'wifi_sta_relayd', ssid: 'CCA80-AP', password: 'ap-pass-123', channel: 6 },
+    { mode: 'wired_ap', ssid: '', password: 'ap-pass-123', channel: 6 },
+    { mode: 'wired_ap', ssid: 'CCA80-AP', password: 'short', channel: 6 },
+    { mode: 'wired_ap', ssid: 'CCA80-AP', password: 'ap-pass-123', channel: 14 },
+  ]) {
+    const bad = await h.request(panel, { method: 'POST', p: '/api/network/mode', token: auth.token, body });
+    assert.equal(bad.status, 400, JSON.stringify(body) + ' -> ' + bad.text);
+    assert.equal(bad.json.error.code, 'invalid_argument');
+  }
+  assert.equal(panel.helperRecords().length, before, 'invalid mode requests must not call helper');
+
+  const ok = await h.request(panel, {
+    method: 'POST', p: '/api/network/mode', token: auth.token,
+    body: { mode: 'wired_ap', ssid: 'CCA80-AP', password: 'ap-pass-123', hidden: true, channel: 11 },
+  });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.mode, 'wired_ap');
+  assert.equal(ok.json.target, 'AP：CCA80-AP');
+  assert.ok(ok.json.pending_id, 'pending_id returned');
+  assert.ok(ok.json.expires_at, 'expires_at returned');
+  const last = panel.helperRecords().slice(-1)[0];
+  assert.equal(last.argv[0], 'net-mode-set');
+  assert.equal(last.mode, 'wired_ap');
+  assert.equal(last.ssid_decoded, 'CCA80-AP');
+  assert.equal(last.password_decoded, 'ap-pass-123');
+  assert.equal(last.channel, 11);
+  assert.equal(last.hidden, true);
+  for (const [k, v] of [['--mode', 'wired_ap'], ['--channel', '11'], ['--hidden', 'true']]) {
+    const i = last.argv.indexOf(k);
+    assert.ok(i >= 0 && last.argv[i + 1] === v, `helper argv ${k} ${v}: ${JSON.stringify(last.argv)}`);
+  }
+
+  const ovPending = await h.request(panel, { p: '/api/network/overview', token: auth.token });
+  assert.equal(ovPending.status, 200, ovPending.text);
+  assert.ok(ovPending.json.pending, 'pending present');
+  assert.equal(ovPending.json.pending.action, 'mode');
+  assert.equal(ovPending.json.pending.target, 'AP：CCA80-AP');
+  assert.equal(ovPending.json.pending.id, ok.json.pending_id);
+
+  // 已存在待确认时再次提交应返回 409 pending_exists（handler/Service 保护，或 fake 忽略由服务端 pending 判断）。
+  // 注：服务端是否短路由实现决定；至少 confirm 后 pending 必须清空。
+  const cf = await h.request(panel, {
+    method: 'POST', p: '/api/network/confirm', token: auth.token, body: { id: ok.json.pending_id },
+  });
+  assert.equal(cf.status, 200, cf.text);
+  const ovAfter = await h.request(panel, { p: '/api/network/overview', token: auth.token });
+  assert.equal(ovAfter.json.pending, null);
+
+  // 第二次切换并走 rollback。
+  const ok2 = await h.request(panel, {
+    method: 'POST', p: '/api/network/mode', token: auth.token,
+    body: { mode: 'wired_ap', ssid: 'CCA80-AP2', password: 'ap-pass-456', channel: 6 },
+  });
+  assert.equal(ok2.status, 200, ok2.text);
+  const rb = await h.request(panel, {
+    method: 'POST', p: '/api/network/rollback', token: auth.token, body: { id: ok2.json.pending_id },
+  });
+  assert.equal(rb.status, 200, rb.text);
+  const ovAfterRb = await h.request(panel, { p: '/api/network/overview', token: auth.token });
+  assert.equal(ovAfterRb.json.pending, null);
+});
+
+test('network: AP unsupported device advertises STA-only and rejects wired_ap with 409', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_AP_SUPPORTED: '0' } });
+  try {
+    assert.ok(p.healthy, 'AP-unsupported panel healthy');
+    const good = await h.login(p, 'admin', p.adminPassword);
+    assert.ok(good.token, 'login token');
+    const st = await h.request(p, { p: '/api/setup/status', token: good.token });
+    assert.equal(st.status, 200, st.text);
+    assert.equal(st.json.wifi_ap_supported, false);
+    assert.deepEqual(st.json.supported_modes, ['wifi_sta_relayd']);
+    assert.equal(st.json.ap_configured, false);
+    assert.equal(st.json.ap_active, false);
+
+    const r = await h.request(p, {
+      method: 'POST', p: '/api/network/mode', token: good.token,
+      body: { mode: 'wired_ap', ssid: 'CCA80-AP', password: 'ap-pass-123', channel: 6 },
+    });
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.json.error.code, 'wifi_ap_unsupported');
+  } finally {
+    await p.stop();
+  }
+});
+
+/* =======================================================================
  * 12. Rate limiting (last: consumes the failure budget)
  * ===================================================================== */
 

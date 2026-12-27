@@ -168,6 +168,30 @@ install -m 0644 -o root -g root "$WEBDAV_UNIT_SRC" /etc/systemd/system/cca80-web
 systemctl daemon-reload
 systemctl enable cca80-panel.service >/dev/null
 
+# Hot-deploy the config-preserving OTA initramfs hook/script so the board can
+# keep its configuration on the next /ota upgrade without re-flashing first.
+OTA_HOOK_SRC="$STAGE/deploy/ota/hook"
+OTA_SCRIPT_SRC="$STAGE/deploy/ota/cca80-ota"
+if [ -f "$OTA_HOOK_SRC" ] && [ -f "$OTA_SCRIPT_SRC" ]; then
+  log "installing OTA initramfs hook/script and rebuilding initramfs (config-preserving OTA)"
+  install -d -m 0755 -o root -g root /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/local-top /etc/cca80-ota
+  [ -f /etc/initramfs-tools/scripts/local-top/cca80-ota ] && cp -a /etc/initramfs-tools/scripts/local-top/cca80-ota "$BACKUP_DIR/ota-cca80-ota" || true
+  [ -f /etc/initramfs-tools/hooks/cca80-ota ] && cp -a /etc/initramfs-tools/hooks/cca80-ota "$BACKUP_DIR/ota-hook" || true
+  install -m 0755 -o root -g root "$OTA_HOOK_SRC" /etc/initramfs-tools/hooks/cca80-ota
+  install -m 0755 -o root -g root "$OTA_SCRIPT_SRC" /etc/initramfs-tools/scripts/local-top/cca80-ota
+  if ! update-initramfs -u -k all; then
+    fail "update-initramfs failed while installing config-preserving OTA hook/script"
+  fi
+  [ -e /boot/uInitrd ] || fail "update-initramfs did not produce /boot/uInitrd"
+  date -u +%Y-%m-%dT%H:%M:%SZ > /etc/cca80-ota/initrd-ready
+  chmod 0644 /etc/cca80-ota/initrd-ready
+  ota_status_out="$(/usr/local/libexec/cca80-panel-helper ota-status 2>/dev/null || true)"
+  printf '%s\n' "$ota_status_out" | grep -q '"supported":true' || fail "helper ota-status not supported after initramfs rebuild: $ota_status_out"
+  log "OTA initramfs updated (config-preserving OTA enabled)"
+else
+  log "WARN: OTA initramfs source not staged; skipping OTA initramfs update"
+fi
+
 log "starting/restarting cca80-panel.service"
 systemctl restart cca80-panel.service
 

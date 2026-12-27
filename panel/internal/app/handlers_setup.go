@@ -27,13 +27,20 @@ func (a *App) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, helperclient.ErrUnavailable) {
 			WriteJSON(w, http.StatusOK, map[string]any{
-				"helper_available": false,
-				"setup_required":   false,
-				"setup_completed":  a.setupCompleted(),
-				"network_ready":    false,
-				"wifi_required":    false,
-				"wifi_configured":  false,
-				"wifi_connected":   false,
+				"helper_available":  false,
+				"setup_required":    false,
+				"setup_completed":   a.setupCompleted(),
+				"network_ready":     false,
+				"wifi_required":     false,
+				"wifi_configured":   false,
+				"wifi_connected":    false,
+				"network_mode":      "wifi_sta_relayd",
+				"wifi_ap_supported": false,
+				"ap_sta_supported":  false,
+				"ap_active":         false,
+				"ap_configured":     false,
+				"supported_modes":   []string{},
+				"ethernet_ports":    []string{},
 			})
 			return
 		}

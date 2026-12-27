@@ -5,6 +5,7 @@ package helper
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,11 +23,19 @@ func cmdOtaStatus() int {
 		}
 	}
 	_, armedErr := os.Stat(otaPendingFile)
+	var lastRestore any
+	if raw, err := os.ReadFile(otaRestoreResultFile); err == nil {
+		var r OtaRestoreResult
+		if json.Unmarshal(raw, &r) == nil && r.Status != "" {
+			lastRestore = r
+		}
+	}
 	writeOK(map[string]any{
 		"supported":     supported,
 		"pending_armed": armedErr == nil,
 		"free_bytes":    otaFreeBytes(),
 		"disk_bytes":    otaDiskBytes(),
+		"last_restore":  lastRestore,
 	})
 	return 0
 }
@@ -157,6 +166,50 @@ func cmdOtaDisarm() int {
 	}
 	syscall.Sync()
 	writeOK(map[string]any{"pending_armed": false, "message": "已解除固件写入标记"})
+	return 0
+}
+
+// cmdOtaSnapshot：initramfs 写盘前把旧系统 rootfs 的配置打包到 RAM 归档。
+func cmdOtaSnapshot(args []string) int {
+	root, _ := flagString(args, "root")
+	if root == "" {
+		return writeErr("invalid_argument", "缺少参数 --root")
+	}
+	out, _ := flagString(args, "out")
+	if out == "" {
+		return writeErr("invalid_argument", "缺少参数 --out")
+	}
+	stats, err := otaSnapshotConfig(root, out)
+	if err != nil {
+		return writeErr("ota_snapshot_failed", err.Error())
+	}
+	writeOK(map[string]any{
+		"out":      out,
+		"files":    stats.Files,
+		"bytes":    stats.Bytes,
+		"warnings": stats.Warnings,
+	})
+	return 0
+}
+
+// cmdOtaRestore：整盘写入新镜像后，把 RAM 中的配置归档恢复到新 p1。
+func cmdOtaRestore(args []string) int {
+	root, _ := flagString(args, "root")
+	if root == "" {
+		return writeErr("invalid_argument", "缺少参数 --root")
+	}
+	in, _ := flagString(args, "in")
+	if in == "" {
+		return writeErr("invalid_argument", "缺少参数 --in")
+	}
+	res := OtaRestoreConfig(root, in)
+	writeJSON(map[string]any{
+		"ok":     res.Status == "ok",
+		"result": res,
+	})
+	if res.Status != "ok" {
+		return 1
+	}
 	return 0
 }
 
