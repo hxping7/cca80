@@ -30,6 +30,7 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/network/rollback", a.handleNetRollback)
 	m.HandleFunc("PUT /api/network/extra", a.handleNetExtra)
 	m.HandleFunc("PUT /api/network/mgmt-ip", a.handleNetMgmtIP)
+	m.HandleFunc("PUT /api/network/dhcp", a.handleNetDHCP)
 
 	// 蓝牙
 	m.HandleFunc("GET /api/bluetooth/status", a.handleBTStatus)

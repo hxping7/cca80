@@ -11,19 +11,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"cca80-panel/internal/deviceprofile"
+	"cca80-panel/internal/networkcfg"
 )
 
 const (
 	netplanDir       = "/etc/netplan"
-	netplanFile      = "20-br0-cca80.yaml"
 	pendingFile      = "/run/cca80-panel-net.json"
 	runtimeProxy     = "/run/cca80-panel-proxy.json"
 	backupRoot       = "/var/lib/cca80-panel/backups"
 	runtimeDir       = "/var/lib/cca80-panel"
-	extraConf        = "/etc/systemd/network/10-netplan-br0.network.d/20-panel-extra.conf"
-	mgmtLabelConf    = "/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
 	relaydEnvFile    = "/etc/default/cca80-relayd"
 	setupDhcpUnit    = "cca80-setup-dhcp.service"
 	rollbackSecs     = 120
@@ -60,12 +61,18 @@ func runLinux(cmd string, args []string) int {
 		return cmdBTDisconnect(args)
 	case "bt-remove":
 		return cmdBTRemove(args)
+	case "net-init":
+		return cmdNetInit(args)
 	case "wifi-connect":
 		return cmdWifiConnect(args)
 	case "extra-set":
 		return cmdExtraSet(args)
 	case "mgmt-set":
 		return cmdMgmtSet(args)
+	case "dhcp-set":
+		return cmdDHCPSet(args)
+	case "dhcp-reconcile":
+		return cmdDHCPReconcile()
 	case "net-confirm":
 		return cmdNetConfirm(args)
 	case "net-rollback":
@@ -119,14 +126,19 @@ func runLinux(cmd string, args []string) int {
 // --- WiFi 扫描 / 状态 ---
 
 func cmdWifiScan() int {
-	// 首启通用镜像尚未配置 wlan0，接口可能处于 DOWN，先置 UP 再扫描。
-	_, _ = runCmd("ip", "link", "set", "wlan0", "up")
+	p := activeProfile()
+	iface := p.WiFiInterfaceName()
+	if iface == "" {
+		return writeErr("wifi_unsupported", "当前设备 profile 未启用 WiFi")
+	}
+	// 首启通用镜像尚未配置无线接口，接口可能处于 DOWN，先置 UP 再扫描。
+	_, _ = runCmd("ip", "link", "set", iface, "up")
 	// 先触发一次扫描；EBUSY 时再 dump 缓存
-	_, _ = runCmd("iw", "dev", "wlan0", "scan", "trigger")
+	_, _ = runCmd("iw", "dev", iface, "scan", "trigger")
 	time.Sleep(3 * time.Second)
-	out, err := runCmd("iw", "dev", "wlan0", "scan", "dump")
+	out, err := runCmd("iw", "dev", iface, "scan", "dump")
 	if err != nil {
-		out, err = runCmd("iw", "dev", "wlan0", "scan")
+		out, err = runCmd("iw", "dev", iface, "scan")
 		if err != nil {
 			return writeErr("iw_failed", "扫描失败: "+err.Error())
 		}
@@ -221,9 +233,13 @@ func parseIwScan(out string) []map[string]any {
 	return filtered
 }
 
-func collectWifiStatus() map[string]any {
-	status := map[string]any{"interface": "wlan0", "connected": false}
-	link, err := runCmd("iw", "dev", "wlan0", "link")
+func collectWifiStatus(p *deviceprofile.Profile) map[string]any {
+	iface := p.WiFiInterfaceName()
+	status := map[string]any{"interface": iface, "connected": false, "supported": iface != ""}
+	if iface == "" {
+		return status
+	}
+	link, err := runCmd("iw", "dev", iface, "link")
 	if err == nil && !strings.Contains(link, "Not connected") {
 		for _, line := range strings.Split(link, "\n") {
 			f := strings.Fields(line)
@@ -254,7 +270,7 @@ func collectWifiStatus() map[string]any {
 			}
 		}
 	}
-	if addr, err := runCmd("ip", "-4", "addr", "show", "dev", "wlan0"); err == nil {
+	if addr, err := runCmd("ip", "-4", "addr", "show", "dev", iface); err == nil {
 		for _, line := range strings.Split(addr, "\n") {
 			if strings.Contains(line, "inet ") {
 				f := strings.Fields(line)
@@ -264,7 +280,7 @@ func collectWifiStatus() map[string]any {
 			}
 		}
 	}
-	if rt, err := runCmd("ip", "route", "show", "default", "dev", "wlan0"); err == nil {
+	if rt, err := runCmd("ip", "route", "show", "default", "dev", iface); err == nil {
 		f := strings.Fields(rt)
 		for i, v := range f {
 			if v == "via" && i+1 < len(f) {
@@ -288,17 +304,25 @@ func collectWifiStatus() map[string]any {
 }
 
 func cmdWifiStatus() int {
-	writeOK(map[string]any{"status": collectWifiStatus()})
+	p := activeProfile()
+	writeOK(map[string]any{"status": collectWifiStatus(p)})
 	return 0
 }
 
-// netplanWiFiConfigured 读取当前 netplan 判断是否已配置真实 WiFi SSID。
-func netplanWiFiConfigured() bool {
-	raw, err := os.ReadFile(filepath.Join(netplanDir, netplanFile))
+// netplanWiFiConfiguredFor 读取设备 profile 指定的 netplan 判断是否已配置真实 WiFi SSID。
+func netplanWiFiConfiguredFor(p *deviceprofile.Profile) bool {
+	if p.WiFiInterfaceName() == "" {
+		return false
+	}
+	raw, err := os.ReadFile(netplanPath(p))
 	if err != nil {
 		return false
 	}
 	return NetplanWiFiConfigured(string(raw))
+}
+
+func netplanWiFiConfigured() bool {
+	return netplanWiFiConfiguredFor(activeProfile())
 }
 
 func unitActive(unit string) bool {
@@ -308,15 +332,30 @@ func unitActive(unit string) bool {
 
 // cmdSetupStatus 供面板初始化向导判断首启状态与网络就绪情况。
 func cmdSetupStatus() int {
-	ws := collectWifiStatus()
+	p := activeProfile()
+	s := loadNetworkSettings(p)
+	ws := collectWifiStatus(p)
 	cidr, ip, _ := readMgmtInfo()
+	wifiConfigured := netplanWiFiConfiguredFor(p)
+	wifiRequired := p.RequiresWiFiSetup()
+	networkReady := true
+	if wifiRequired {
+		networkReady = wifiConfigured
+	}
 	out := map[string]any{
-		"wifi_configured":   netplanWiFiConfigured(),
-		"wifi_connected":    ws["connected"],
-		"management_cidr":   cidr,
-		"management_ip":     ip,
-		"setup_dhcp_active": unitActive(setupDhcpUnit),
-		"relayd_active":     unitActive("relayd.service"),
+		"profile_id":             p.ID,
+		"profile_display_name":   p.DisplayName,
+		"wifi_required":          wifiRequired,
+		"network_ready":          networkReady,
+		"wifi_configured":        wifiConfigured,
+		"wifi_connected":         ws["connected"],
+		"management_cidr":        cidr,
+		"management_ip":          ip,
+		"management_interface":   p.ManagementInterfaceName(),
+		"relayd_mode":            p.UsesRelayd(),
+		"setup_dhcp_active":      unitActive(setupDhcpUnit),
+		"relayd_active":          p.UsesRelayd() && unitActive("relayd.service"),
+		"dhcp_server":            dhcpStatusMap(p, s),
 	}
 	if ssid, ok := ws["ssid"]; ok {
 		out["ssid"] = ssid
@@ -626,6 +665,11 @@ func cmdBTRemove(args []string) int {
 // --- 网络两阶段变更 ---
 
 func cmdWifiConnect(args []string) int {
+	p := activeProfile()
+	iface := p.WiFiInterfaceName()
+	if iface == "" {
+		return writeErr("wifi_unsupported", "当前设备 profile 未启用 WiFi")
+	}
 	ssidB64, code, ok := requireString(args, "ssid-b64")
 	if !ok {
 		return code
@@ -646,15 +690,23 @@ func cmdWifiConnect(args []string) int {
 	if len(pw) != 0 && (len(pw) < 8 || len(pw) > 63) {
 		return writeErr("invalid_argument", "密码长度非法")
 	}
-	if p := readPending(); p != nil {
+	if pending := readPending(); pending != nil {
 		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
 	}
 
-	original, err := os.ReadFile(filepath.Join(netplanDir, netplanFile))
+	targetNetplan := netplanPath(p)
+	original, err := os.ReadFile(targetNetplan)
 	if err != nil {
 		return writeErr("netplan_read_failed", "读取现有 netplan 失败: "+err.Error())
 	}
-	candidate, err := RenderNetplan(string(original), string(ssid), string(pw), hidden)
+	regDomain := p.Network.Uplink.RegulatoryDomain
+	if regDomain == "" {
+		regDomain = "CN"
+	}
+	candidate, err := RenderNetplanFor(string(original), NetplanWiFiOptions{
+		Interface: iface, RegulatoryDomain: regDomain,
+		SSID: string(ssid), Password: string(pw), Hidden: hidden,
+	})
 	if err != nil {
 		return writeErr("invalid_argument", err.Error())
 	}
@@ -685,35 +737,45 @@ func cmdWifiConnect(args []string) int {
 			_ = os.WriteFile(filepath.Join(tmpNetplan, e.Name()), data, 0o600)
 		}
 	}
-	_ = os.WriteFile(filepath.Join(tmpNetplan, netplanFile), []byte(candidate), 0o600)
+	_ = os.WriteFile(filepath.Join(tmpNetplan, p.Network.NetplanFile), []byte(candidate), 0o600)
 	if _, err := runCmd("netplan", "generate", "--root-dir", tmpRoot); err != nil {
 		return writeErr("netplan_invalid", "候选配置校验失败: "+err.Error())
 	}
 
-	if err := os.WriteFile(filepath.Join(netplanDir, netplanFile), []byte(candidate), 0o600); err != nil {
-		restoreBackup("wifi", backupDir)
+	if err := writeAtomic(targetNetplan, []byte(candidate), 0o600); err != nil {
+		restoreBackup("wifi", backupDir, p)
 		return writeErr("write_failed", err.Error())
 	}
 	armedAt := time.Now()
 	if err := armRollbackTimer(pendingID, rollbackSecs); err != nil {
-		restoreBackup("wifi", backupDir)
+		restoreBackup("wifi", backupDir, p)
 		return writeErr("rollback_timer_failed", err.Error())
 	}
-	// 首启向导模式下 cca80-setup-dhcp.service 正在 br0 上提供临时 DHCP；
-	// 应用 WiFi 配置前先停掉，避免与上游路由器 DHCP 冲突；若后续回滚到空配置，
-	// restoreBackup 会重新启动它。
-	stopSetupDhcp()
+	// 仅自动模式的临时 DHCP 在应用 WiFi 前停止，避免与上游路由器 DHCP 冲突；
+	// 用户显式常驻开启的 DHCP 服务保持不变。
+	settings := loadNetworkSettings(p)
+	explicitDHCP := settings.DHCPServer.Enabled && !settings.DHCPServer.Auto
+	if !explicitDHCP {
+		stopSetupDhcp()
+	}
 	if _, err := runCmd("netplan", "apply"); err != nil {
-		restoreBackup("wifi", backupDir)
+		restoreBackup("wifi", backupDir, p)
 		stopTimer(pendingID)
 		return writeErr("netplan_apply_failed", err.Error())
 	}
-	// 未配置 WiFi 时 relayd.service 会被 ExecCondition 跳过；显式 reset-failed 并
-	// 非阻塞重启，waitForWifiConnect 轮询等待 relayd 规则与 wlan0 就绪。
-	_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
-	_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
-	if !waitForWifiConnect(string(ssid)) {
-		restoreBackup("wifi", backupDir)
+	if err := alignBridgeMAC(p); err != nil {
+		restoreBackup("wifi", backupDir, p)
+		stopTimer(pendingID)
+		return writeErr("bridge_mac_failed", "桥 MAC 对齐失败: "+err.Error())
+	}
+	if p.UsesRelayd() {
+		// 未配置 WiFi 时 relayd.service 会被 ExecCondition 跳过；显式 reset-failed 并
+		// 非阻塞重启，waitForWifiConnect 轮询等待 relayd 规则与上行接口就绪。
+		_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
+		_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
+	}
+	if !waitForWifiConnect(string(ssid), p) {
+		restoreBackup("wifi", backupDir, p)
 		stopTimer(pendingID)
 		return writeErr("validation_failed", "连接校验失败，已回滚")
 	}
@@ -724,20 +786,28 @@ func cmdWifiConnect(args []string) int {
 	return 0
 }
 
-func waitForWifiConnect(ssid string) bool {
-	// 最多等待约 30s：涵盖 wlan0 关联、DHCP、relayd ExecStartPre（等待 wlan0 IPv4）
+func waitForWifiConnect(ssid string, p *deviceprofile.Profile) bool {
+	iface := p.WiFiInterfaceName()
+	// 最多等待约 30s：涵盖无线接口关联、DHCP、relayd ExecStartPre（等待上行 IPv4）
 	// 与策略规则/路由建立。处于 activating 的 relayd 不重启，避免打断 precheck。
 	for i := 0; i < 60; i++ {
 		if i > 0 {
 			time.Sleep(500 * time.Millisecond)
 		}
-		link, err := runCmd("iw", "dev", "wlan0", "link")
+		link, err := runCmd("iw", "dev", iface, "link")
 		linked := err == nil && !strings.Contains(link, "Not connected") &&
 			strings.Contains(link, "SSID: "+ssid)
 		if !linked {
 			continue
 		}
-		addrOK, rulesOK, relaydOK := checkMgmt()
+		addrOK, rulesOK, relaydOK := checkMgmt(p)
+		if !p.UsesRelayd() {
+			wifiAddr, _ := runCmd("ip", "-4", "addr", "show", "dev", iface)
+			if addrOK && strings.Contains(wifiAddr, "inet ") {
+				return true
+			}
+			continue
+		}
 		if addrOK && rulesOK && relaydOK {
 			return true
 		}
@@ -753,91 +823,82 @@ func waitForWifiConnect(ssid string) bool {
 	return false
 }
 
-func stopSetupDhcp() {
-	_, _ = runCmd("systemctl", "stop", setupDhcpUnit)
-}
-
-func restartSetupDhcp() {
-	_, _ = runCmd("systemctl", "reset-failed", setupDhcpUnit)
-	_, _ = runCmd("systemctl", "restart", setupDhcpUnit)
-}
-
 func cmdExtraSet(args []string) int {
+	p := activeProfile()
 	cidrsStr, ok := flagString(args, "cidrs")
 	if !ok {
 		return writeErr("missing_argument", "缺少 --cidrs")
 	}
-	if p := readPending(); p != nil {
+	if pending := readPending(); pending != nil {
 		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
 	}
-	if !netplanWiFiConfigured() {
-		return writeErr("wifi_not_configured", "WiFi 尚未配置，请先完成 WiFi 配置后再设置额外地址")
-	}
-	_, curMgmtIP, err := readMgmtInfo()
+	s := loadNetworkSettings(p)
+	curMgmtIP := mgmtIPOf(s.ManagementCIDR)
+	cidrs, err := networkcfg.ValidateExtraCIDRs(strings.Split(cidrsStr, ","))
 	if err != nil {
-		return writeErr("mgmt_config_read_failed", "读取当前管理 IP 失败: "+err.Error())
+		return writeErr("invalid_argument", err.Error())
 	}
-	var cidrs []string
-	seen := map[string]bool{}
-	for _, c := range strings.Split(cidrsStr, ",") {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
-		}
-		norm, err := validateIPv4CIDR(c)
-		if err != nil {
-			return writeErr("invalid_argument", err.Error())
-		}
-		if seen[norm] {
-			return writeErr("invalid_argument", "重复的额外地址: "+c)
-		}
-		seen[norm] = true
+	for _, norm := range cidrs {
 		if mgmtIPOf(norm) == curMgmtIP {
-			return writeErr("invalid_argument", "不能与当前管理 IP 重复: "+c)
+			return writeErr("invalid_argument", "不能与当前管理 IP 重复: "+norm)
 		}
-		cidrs = append(cidrs, norm)
 	}
-	if len(cidrs) > 4 {
-		return writeErr("invalid_argument", "最多 4 个额外地址")
+	s.ExtraAddresses = cidrs
+	norm, err := networkcfg.ValidateSettings(s, p)
+	if err != nil {
+		return writeErr("invalid_argument", err.Error())
 	}
 
 	pendingID := newID()
 	backupDir := filepath.Join(backupRoot, "net-"+pendingID)
-	_ = os.MkdirAll(backupDir, 0o700)
-	if old, err := os.ReadFile(extraConf); err == nil {
-		_ = os.WriteFile(filepath.Join(backupDir, "20-panel-extra.conf"), old, 0o600)
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return writeErr("backup_failed", err.Error())
 	}
+	backupFile := func(name, path string) {
+		if raw, rerr := os.ReadFile(path); rerr == nil {
+			_ = os.WriteFile(filepath.Join(backupDir, name), raw, 0o600)
+		}
+	}
+	backupFile("network.json", settingsFile)
+	backupFile("20-panel-extra.conf", extraConfPath(p))
 
-	var b strings.Builder
-	for _, c := range cidrs {
-		b.WriteString("[Address]\nAddress=" + c + "\n\n")
+	if err := os.MkdirAll(filepath.Dir(settingsFile), 0o755); err != nil {
+		return writeErr("internal", err.Error())
 	}
-	if err := os.MkdirAll(filepath.Dir(extraConf), 0o755); err != nil {
+	if err := networkcfg.Save(settingsFile, norm); err != nil {
+		return writeErr("write_failed", err.Error())
+	}
+	if err := os.MkdirAll(filepath.Dir(extraConfPath(p)), 0o755); err != nil {
+		restoreBackup("extra", backupDir, p)
 		return writeErr("internal", err.Error())
 	}
 	if len(cidrs) == 0 {
-		_ = os.Remove(extraConf)
-	} else if err := writeAtomic(extraConf, []byte(b.String()), 0o600); err != nil {
+		_ = os.Remove(extraConfPath(p))
+	} else if err := writeAtomic(extraConfPath(p), []byte(networkcfg.RenderExtraDropin(norm)), 0o600); err != nil {
+		restoreBackup("extra", backupDir, p)
 		return writeErr("write_failed", err.Error())
 	}
 	armedAt := time.Now()
 	if err := armRollbackTimer(pendingID, rollbackSecs); err != nil {
-		restoreBackup("extra", backupDir)
+		restoreBackup("extra", backupDir, p)
 		return writeErr("rollback_timer_failed", err.Error())
 	}
 	_, _ = runCmd("networkctl", "reload")
-	_, _ = runCmd("systemctl", "restart", "relayd.service")
+	_ = alignBridgeMAC(p)
+	if p.UsesRelayd() && netplanWiFiConfiguredFor(p) {
+		_, _ = runCmd("systemctl", "restart", "relayd.service")
+	}
 	// networkd 的 reload 是异步的：轮询等待新地址生效，避免误判后回滚。
 	valid := false
 	for i := 0; i < 16; i++ {
-		if validateExtras(cidrs) {
+		if validateExtras(cidrs, p) {
 			valid = true
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	if !valid {
-		restoreBackup("extra", backupDir)
+		restoreBackup("extra", backupDir, p)
 		stopTimer(pendingID)
 		return writeErr("validation_failed", "额外地址校验失败，已回滚")
 	}
@@ -852,82 +913,73 @@ func cmdExtraSet(args []string) int {
 	return 0
 }
 
-// cmdMgmtSet 两阶段修改 br0 管理 IP：校验 → 备份 → 写配置/env → 先武装回滚定时器 →
-// networkctl reload + 重启 relayd → 轮询校验（br0 新地址/旧地址移除、relayd active 且 -L 新 IP、
-// ip rule 16800/16802、table 16800 src 新 IP、原有额外地址保留）→ 写 pending(action=mgmt,target)。
+// cmdMgmtSet 两阶段修改管理 IP：校验 → 备份 → 写统一设置/派生配置 → 先武装回滚定时器 →
+// networkctl reload + 对齐桥 MAC + （relayd 模式）重启 relayd → 轮询校验 → 写 pending(action=mgmt,target)。
 func cmdMgmtSet(args []string) int {
 	rawCIDR, ok := flagString(args, "cidr")
 	if !ok {
 		return writeErr("missing_argument", "缺少 --cidr")
 	}
-	cidr, err := ValidateMgmtCIDR(rawCIDR)
+	cidr, err := networkcfg.ValidateMgmtCIDR(rawCIDR)
 	if err != nil {
 		return writeErr("invalid_argument", err.Error())
 	}
-	if p := readPending(); p != nil {
+	if pending := readPending(); pending != nil {
 		return writeErr("pending_exists", "已有待确认的网络变更，请先确认或回滚后再提交")
 	}
-	curCIDR, _, err := readMgmtInfo()
-	if err != nil {
-		return writeErr("mgmt_config_read_failed", "读取当前管理 IP 失败: "+err.Error())
-	}
-	newIP := mgmtIPOf(cidr)
-	existingExtras := readExtraAddresses()
-	if mgmtConflictsWithExtra(newIP, existingExtras) {
-		return writeErr("invalid_argument", "管理 IP 不能与现有额外静态 IP 重复: "+newIP)
-	}
+	p := activeProfile()
+	s := loadNetworkSettings(p)
+	curCIDR := s.ManagementCIDR
 	if cidr == curCIDR {
 		writeOK(map[string]any{"ok": true, "unchanged": true, "target": cidr,
 			"message": "管理 IP 未变化（" + cidr + "）"})
 		return 0
 	}
-	if !netplanWiFiConfigured() {
-		return writeErr("wifi_not_configured", "WiFi 尚未配置，请先完成 WiFi 配置后再修改管理 IP")
+	norm, err := networkcfg.ApplyManagementCIDR(s, cidr, p)
+	if err != nil {
+		return writeErr("invalid_argument", err.Error())
 	}
-	extras := existingExtras
+	newIP := mgmtIPOf(cidr)
+	extras := norm.ExtraAddresses
 
 	pendingID := newID()
 	backupDir := filepath.Join(backupRoot, "net-"+pendingID)
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return writeErr("backup_failed", err.Error())
 	}
-	oldLabel, err := os.ReadFile(mgmtLabelConf)
-	if err != nil {
-		return writeErr("mgmt_config_read_failed", "读取管理地址配置失败: "+err.Error())
+	backupFile := func(name, path string) {
+		if raw, rerr := os.ReadFile(path); rerr == nil {
+			_ = os.WriteFile(filepath.Join(backupDir, name), raw, 0o600)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(backupDir, "10-mgmt-label.conf"), oldLabel, 0o600); err != nil {
-		return writeErr("backup_failed", err.Error())
-	}
-	if oldEnv, err := os.ReadFile(relaydEnvFile); err == nil {
-		_ = os.WriteFile(filepath.Join(backupDir, "relayd.env"), oldEnv, 0o600)
-	}
+	backupFile("network.json", settingsFile)
+	backupFile("10-mgmt-label.conf", mgmtLabelPath(p))
+	backupFile("relayd.env", relaydEnvFile)
+	backupFile("dhcp.env", dhcpEnvFile)
+	backupFile("setup-dnsmasq.conf", dnsmasqConfFile)
 
-	if err := os.MkdirAll(filepath.Dir(mgmtLabelConf), 0o755); err != nil {
-		return writeErr("internal", err.Error())
-	}
-	if err := os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755); err != nil {
-		return writeErr("internal", err.Error())
-	}
-	if err := writeAtomic(mgmtLabelConf, []byte("[Address]\nAddress="+cidr+"\nLabel=br0:1\n"), 0o644); err != nil {
-		return writeErr("write_failed", err.Error())
-	}
-	if err := writeAtomic(relaydEnvFile, []byte(renderRelaydEnv(cidr, newIP)), 0o644); err != nil {
-		restoreBackup("mgmt", backupDir)
+	written, err := writeAllNetworkFiles(p, norm)
+	if err != nil {
+		restoreBackup("mgmt", backupDir, p)
 		return writeErr("write_failed", err.Error())
 	}
 
 	armedAt := time.Now()
 	if err := armRollbackTimer(pendingID, mgmtRollbackSecs); err != nil {
-		restoreBackup("mgmt", backupDir)
+		restoreBackup("mgmt", backupDir, p)
 		return writeErr("rollback_timer_failed", err.Error())
 	}
 	_, _ = runCmd("networkctl", "reload")
-	_, _ = runCmd("systemctl", "restart", "relayd.service")
+	_ = alignBridgeMAC(p)
+	if p.UsesRelayd() && netplanWiFiConfiguredFor(p) {
+		_, _ = runCmd("systemctl", "restart", "relayd.service")
+	}
+	syncDHCPService(p, written)
 
 	valid := false
 	lastErr := "timeout"
 	for i := 0; i < 24; i++ {
-		if err := validateMgmtApplied(cidr, curCIDR, newIP, extras); err == nil {
+		if err := validateMgmtApplied(cidr, curCIDR, newIP, extras, p); err == nil {
 			valid = true
 			break
 		} else {
@@ -936,7 +988,7 @@ func cmdMgmtSet(args []string) int {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if !valid {
-		restoreBackup("mgmt", backupDir)
+		restoreBackup("mgmt", backupDir, p)
 		stopTimer(pendingID)
 		return writeErr("validation_failed", "管理 IP 校验失败，已回滚: "+lastErr)
 	}
@@ -951,66 +1003,15 @@ func cmdMgmtSet(args []string) int {
 	return 0
 }
 
-func renderRelaydEnv(cidr, ip string) string {
-	return "MGMT_IP=" + ip + "\nMGMT_CIDR=" + cidr + "\n"
-}
-
-// parseMgmtLabel 从 10-mgmt-label.conf 内容解析 Address= 行并规范化。
-func parseMgmtLabel(raw string) (string, error) {
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Address=") {
-			return ValidateMgmtCIDR(strings.TrimPrefix(line, "Address="))
-		}
-	}
-	return "", fmt.Errorf("未找到 Address=")
-}
-
-// readMgmtInfo 从权威配置 10-mgmt-label.conf 读取当前管理 IP（CIDR 与 IP）。
-func readMgmtInfo() (string, string, error) {
-	raw, err := os.ReadFile(mgmtLabelConf)
+// validateMgmtApplied 校验管理 IP 切换后的运行态（按设备 profile 动态检查）。
+func validateMgmtApplied(newCIDR, oldCIDR, newIP string, extras []string, p *deviceprofile.Profile) error {
+	mgmtIface := p.ManagementInterfaceName()
+	out, err := runCmd("ip", "-4", "addr", "show", "dev", mgmtIface)
 	if err != nil {
-		return "", "", fmt.Errorf("读取 %s 失败: %w", mgmtLabelConf, err)
-	}
-	cidr, err := parseMgmtLabel(string(raw))
-	if err != nil {
-		return "", "", err
-	}
-	return cidr, mgmtIPOf(cidr), nil
-}
-
-func readMgmtCIDR() (string, error) {
-	cidr, _, err := readMgmtInfo()
-	return cidr, err
-}
-
-// readExtraAddresses 读取当前 20-panel-extra.conf 中的额外地址列表。
-func readExtraAddresses() []string {
-	raw, err := os.ReadFile(extraConf)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Address=") {
-			c := strings.TrimSpace(strings.TrimPrefix(line, "Address="))
-			if c != "" {
-				out = append(out, c)
-			}
-		}
-	}
-	return out
-}
-
-// validateMgmtApplied 校验管理 IP 切换后的运行态。
-func validateMgmtApplied(newCIDR, oldCIDR, newIP string, extras []string) error {
-	out, err := runCmd("ip", "-4", "addr", "show", "dev", "br0")
-	if err != nil {
-		return fmt.Errorf("读取 br0 地址失败: %v", err)
+		return fmt.Errorf("读取 %s 地址失败: %v", mgmtIface, err)
 	}
 	if !strings.Contains(out, "inet "+newCIDR+" ") && !strings.Contains(out, "inet "+newCIDR+"\n") {
-		return fmt.Errorf("br0 未出现新管理地址 %s", newCIDR)
+		return fmt.Errorf("%s 未出现新管理地址 %s", mgmtIface, newCIDR)
 	}
 	if newCIDR != oldCIDR && strings.Contains(out, "inet "+oldCIDR+" ") {
 		return fmt.Errorf("旧管理地址 %s 仍存在", oldCIDR)
@@ -1023,6 +1024,10 @@ func validateMgmtApplied(newCIDR, oldCIDR, newIP string, extras []string) error 
 		if !strings.Contains(out, "inet "+exIP+"/") {
 			return fmt.Errorf("原有额外地址 %s 丢失", ex)
 		}
+	}
+	// 尚未配置 WiFi 时 relayd 由 ExecCondition 跳过，不应要求其 active/规则生效。
+	if !p.UsesRelayd() || !netplanWiFiConfiguredFor(p) {
+		return nil
 	}
 	if act, err := runCmd("systemctl", "is-active", "relayd.service"); err != nil || strings.TrimSpace(act) != "active" {
 		return fmt.Errorf("relayd 未处于 active")
@@ -1039,12 +1044,18 @@ func validateMgmtApplied(newCIDR, oldCIDR, newIP string, extras []string) error 
 		}
 	}
 	rules, err := runCmd("ip", "rule", "show")
-	if err != nil || !strings.Contains(rules, "16800") || !strings.Contains(rules, "16802") {
-		return fmt.Errorf("relayd 策略规则 16800/16802 缺失")
+	if err != nil {
+		return fmt.Errorf("读取策略路由失败: %v", err)
 	}
-	rt, err := runCmd("ip", "route", "show", "table", "16800")
+	for _, table := range []int{p.Network.Routing.Tables.Main, p.Network.Routing.Tables.LAN} {
+		if table > 0 && !strings.Contains(rules, strconv.Itoa(table)) {
+			return fmt.Errorf("relayd 策略规则 %d 缺失", table)
+		}
+	}
+	mainTable := p.Network.Routing.Tables.Main
+	rt, err := runCmd("ip", "route", "show", "table", strconv.Itoa(mainTable))
 	if err != nil || !strings.Contains(rt, "src "+newIP) {
-		return fmt.Errorf("table 16800 路由未使用新管理 IP（src %s）", newIP)
+		return fmt.Errorf("table %d 路由未使用新管理 IP（src %s）", mainTable, newIP)
 	}
 	return nil
 }
@@ -1103,7 +1114,7 @@ func cmdNetRollback(args []string) int {
 		writeOK(map[string]any{"ok": true, "skipped": true})
 		return 0
 	}
-	restoreBackup(pending.Action, pending.Backup)
+	restoreBackup(pending.Action, pending.Backup, activeProfile())
 	stopTimer(pending.ID)
 	_ = os.Remove(pendingFile)
 	writeOK(map[string]any{"ok": true})
@@ -1232,18 +1243,28 @@ func stopTimer(id string) {
 	_, _ = runCmd("systemctl", "disable", "cca80-netrollback-"+id+".timer")
 }
 
-func checkMgmt() (addrOK, rulesOK, relaydOK bool) {
+func checkMgmt(p *deviceprofile.Profile) (addrOK, rulesOK, relaydOK bool) {
 	cidr, err := readMgmtCIDR()
 	if err != nil || cidr == "" {
 		return
 	}
-	out, err := runCmd("ip", "-4", "addr", "show", "dev", "br0")
+	mgmtIface := p.ManagementInterfaceName()
+	out, err := runCmd("ip", "-4", "addr", "show", "dev", mgmtIface)
 	if err == nil && strings.Contains(out, "inet "+cidr+" ") {
 		addrOK = true
 	}
+	if !p.UsesRelayd() || !netplanWiFiConfiguredFor(p) {
+		return addrOK, true, true
+	}
 	rules, err := runCmd("ip", "rule", "show")
-	if err == nil && strings.Contains(rules, "16800") && strings.Contains(rules, "16802") {
+	if err == nil {
 		rulesOK = true
+		for _, table := range []int{p.Network.Routing.Tables.Main, p.Network.Routing.Tables.LAN} {
+			if table > 0 && !strings.Contains(rules, strconv.Itoa(table)) {
+				rulesOK = false
+				break
+			}
+		}
 	}
 	if out, err := runCmd("systemctl", "is-active", "relayd.service"); err == nil {
 		relaydOK = strings.TrimSpace(out) == "active"
@@ -1251,16 +1272,14 @@ func checkMgmt() (addrOK, rulesOK, relaydOK bool) {
 	return
 }
 
-func validateExtras(cidrs []string) bool {
-	_, curMgmtIP, err := readMgmtInfo()
-	if err != nil {
-		return false
-	}
-	addrOK, rulesOK, relaydOK := checkMgmt()
+func validateExtras(cidrs []string, p *deviceprofile.Profile) bool {
+	curMgmtIP := mgmtIPOf(loadNetworkSettings(p).ManagementCIDR)
+	addrOK, rulesOK, relaydOK := checkMgmt(p)
 	if !addrOK || !rulesOK || !relaydOK {
 		return false
 	}
-	out, err := runCmd("ip", "-4", "addr", "show", "br0")
+	mgmtIface := p.ManagementInterfaceName()
+	out, err := runCmd("ip", "-4", "addr", "show", mgmtIface)
 	if err != nil {
 		return false
 	}
@@ -1300,11 +1319,29 @@ func backupNetplan(backupDir string) {
 	}
 }
 
-func restoreBackup(action, backupDir string) {
+func restoreBackup(action, backupDir string, p *deviceprofile.Profile) {
 	entries, err := os.ReadDir(backupDir)
 	if err != nil {
 		return
 	}
+	restoreFile := func(name, target string, mode os.FileMode) bool {
+		for _, e := range entries {
+			if e.Name() != name {
+				continue
+			}
+			data, rerr := os.ReadFile(filepath.Join(backupDir, e.Name()))
+			if rerr != nil {
+				return false
+			}
+			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			if werr := writeAtomic(target, data, mode); werr != nil {
+				_ = os.WriteFile(target, data, mode)
+			}
+			return true
+		}
+		return false
+	}
+
 	switch action {
 	case "wifi":
 		for _, e := range entries {
@@ -1315,66 +1352,79 @@ func restoreBackup(action, backupDir string) {
 			_ = os.WriteFile(filepath.Join(netplanDir, e.Name()), data, 0o600)
 		}
 		_, _ = runCmd("netplan", "apply")
-		if netplanWiFiConfigured() {
-			stopSetupDhcp()
-			_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
-			_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
+		_ = alignBridgeMAC(p)
+		s := loadNetworkSettings(p)
+		if p.UsesRelayd() {
+			if netplanWiFiConfiguredFor(p) {
+				syncDHCPService(p, s)
+				_, _ = runCmd("systemctl", "reset-failed", "relayd.service")
+				_, _ = runCmd("systemctl", "restart", "--no-block", "relayd.service")
+			} else {
+				// 恢复到尚未配置 WiFi 的首启状态：停 relayd，恢复自动 DHCP。
+				_, _ = runCmd("systemctl", "stop", "relayd.service")
+				syncDHCPService(p, s)
+			}
 		} else {
-			// 恢复到尚未配置 WiFi 的首启状态：停 relayd，恢复网口 setup DHCP。
-			_, _ = runCmd("systemctl", "stop", "relayd.service")
-			restartSetupDhcp()
+			syncDHCPService(p, s)
 		}
 		return
 	case "extra":
-		restored := false
-		for _, e := range entries {
-			if e.Name() == "20-panel-extra.conf" {
-				data, _ := os.ReadFile(filepath.Join(backupDir, e.Name()))
-				if err := writeAtomic(extraConf, data, 0o600); err != nil {
-					_ = os.WriteFile(extraConf, data, 0o600)
-				}
-				restored = true
-			}
+		if !restoreFile("network.json", settingsFile, 0o644) {
+			_ = os.Remove(settingsFile)
 		}
-		if !restored {
-			_ = os.Remove(extraConf)
+		if !restoreFile("20-panel-extra.conf", extraConfPath(p), 0o600) {
+			_ = os.Remove(extraConfPath(p))
 		}
 		_, _ = runCmd("networkctl", "reload")
+		_ = alignBridgeMAC(p)
+		if p.UsesRelayd() && netplanWiFiConfiguredFor(p) {
+			_, _ = runCmd("systemctl", "restart", "relayd.service")
+		}
+		return
 	case "mgmt":
-		var oldCIDR string
-		if data, err := os.ReadFile(filepath.Join(backupDir, "10-mgmt-label.conf")); err == nil {
-			if err := os.MkdirAll(filepath.Dir(mgmtLabelConf), 0o755); err == nil {
-				if werr := writeAtomic(mgmtLabelConf, data, 0o644); werr != nil {
-					_ = os.WriteFile(mgmtLabelConf, data, 0o644)
-				}
-			}
-			oldCIDR, _ = parseMgmtLabel(string(data))
+		restoredSettings := restoreFile("network.json", settingsFile, 0o644)
+		if !restoredSettings {
+			_ = os.Remove(settingsFile)
 		}
-		if data, err := os.ReadFile(filepath.Join(backupDir, "relayd.env")); err == nil {
-			_ = os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755)
-			if werr := writeAtomic(relaydEnvFile, data, 0o644); werr != nil {
-				_ = os.WriteFile(relaydEnvFile, data, 0o644)
-			}
-		} else if oldCIDR != "" {
-			_ = os.MkdirAll(filepath.Dir(relaydEnvFile), 0o755)
-			_ = writeAtomic(relaydEnvFile, []byte(renderRelaydEnv(oldCIDR, mgmtIPOf(oldCIDR))), 0o644)
+		restoreFile("10-mgmt-label.conf", mgmtLabelPath(p), 0o644)
+		restoreFile("relayd.env", relaydEnvFile, 0o644)
+		dhcpRestored := restoreFile("dhcp.env", dhcpEnvFile, 0o644)
+		dnsmasqRestored := restoreFile("setup-dnsmasq.conf", dnsmasqConfFile, 0o644)
+		s := loadNetworkSettings(p)
+		oldCIDR := s.ManagementCIDR
+		if !dhcpRestored || !dnsmasqRestored {
+			_ = os.MkdirAll(filepath.Dir(dhcpEnvFile), 0o755)
+			_ = os.MkdirAll(filepath.Dir(dnsmasqConfFile), 0o755)
+			_ = writeAtomic(dhcpEnvFile, []byte(networkcfg.RenderDHCPEnv(p, s)), 0o644)
+			_ = writeAtomic(dnsmasqConfFile, []byte(networkcfg.RenderDNSMasq(p, s)), 0o644)
 		}
 		_, _ = runCmd("networkctl", "reload")
-		_, _ = runCmd("systemctl", "restart", "relayd.service")
+		_ = alignBridgeMAC(p)
+		relaydActiveExpected := p.UsesRelayd() && netplanWiFiConfiguredFor(p)
+		if relaydActiveExpected {
+			_, _ = runCmd("systemctl", "restart", "relayd.service")
+		}
+		syncDHCPService(p, s)
 		if oldCIDR != "" {
-			// 等待旧管理地址恢复与 relayd active（最长 10s），即使超时也保留已恢复的配置文件。
+			// 等待旧管理地址恢复与（WiFi 已配置时）relayd active（最长 10s），即使超时也保留已恢复的配置文件。
 			for i := 0; i < 20; i++ {
 				time.Sleep(500 * time.Millisecond)
-				out, ierr := runCmd("ip", "-4", "addr", "show", "dev", "br0")
-				act, _ := runCmd("systemctl", "is-active", "relayd.service")
-				if ierr == nil && strings.Contains(out, "inet "+oldCIDR+" ") && strings.TrimSpace(act) == "active" {
+				out, ierr := runCmd("ip", "-4", "addr", "show", "dev", p.ManagementInterfaceName())
+				ok := ierr == nil && strings.Contains(out, "inet "+oldCIDR+" ")
+				if ok && relaydActiveExpected {
+					act, _ := runCmd("systemctl", "is-active", "relayd.service")
+					ok = strings.TrimSpace(act) == "active"
+				}
+				if ok {
 					break
 				}
 			}
 		}
 		return
 	}
-	_, _ = runCmd("systemctl", "restart", "relayd.service")
+	if p.UsesRelayd() && netplanWiFiConfiguredFor(p) {
+		_, _ = runCmd("systemctl", "restart", "relayd.service")
+	}
 }
 
 func pruneBackups(keep int) {

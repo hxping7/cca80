@@ -22,22 +22,36 @@ for f in "$PANEL_BIN" "$HELPER_BIN" "$WEBDAV_BIN" "$UNIT_SRC" "$WEBDAV_UNIT_SRC"
   [ -f "$f" ] || fail "missing staging file: $f"
 done
 
-log "preflight: checking protected management plane (current management CIDR / relayd)"
-MGMT_CONF="/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
-RELAYD_ENV="/etc/default/cca80-relayd"
+log "preflight: checking management plane (informational; install only replaces panel/helper/webdav binaries)"
+MGMT_CONF="${MGMT_CONF:-/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf}"
+RELAYD_ENV="${RELAYD_ENV:-/etc/default/cca80-relayd}"
+NETWORK_SETTINGS="${NETWORK_SETTINGS:-/etc/cca80-panel/network.json}"
 MGMT_CIDR=""
-if [ -r "$MGMT_CONF" ]; then
+if [ -r "$NETWORK_SETTINGS" ]; then
+  MGMT_CIDR="$(sed -n -E 's/.*"management_cidr"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$NETWORK_SETTINGS" | head -n 1)"
+fi
+if [ -z "$MGMT_CIDR" ] && [ -r "$MGMT_CONF" ]; then
   MGMT_CIDR="$(sed -n -E 's/^[[:space:]]*Address=([^[:space:]]+).*/\1/p' "$MGMT_CONF" | head -n 1)"
 fi
 if [ -z "$MGMT_CIDR" ] && [ -r "$RELAYD_ENV" ]; then
   MGMT_CIDR="$( ( . "$RELAYD_ENV" >/dev/null 2>&1 || true; printf '%s' "${MGMT_CIDR:-}" ) )"
 fi
-[ -n "$MGMT_CIDR" ] || fail "cannot determine current management CIDR from $MGMT_CONF or $RELAYD_ENV; refusing to install"
-log "current management CIDR: $MGMT_CIDR"
-ip -4 addr show dev br0 2>/dev/null | grep -Fq "inet ${MGMT_CIDR}" || fail "br0 does not hold ${MGMT_CIDR}; refusing to install"
-systemctl is-active --quiet relayd.service || fail "relayd.service is not active; refusing to install"
-if ! ip rule show | grep -q '16802'; then
-  log "WARN: ip rule 16802 not found (relayd guard may restore it); continuing install only (no network changes)"
+if [ -n "$MGMT_CIDR" ]; then
+  log "current management CIDR: $MGMT_CIDR"
+  if ip -4 addr show dev br0 2>/dev/null | grep -Fq "inet ${MGMT_CIDR}"; then
+    log "br0 holds ${MGMT_CIDR}"
+  else
+    log "WARN: br0 does not currently hold ${MGMT_CIDR} (continuing; panel install does not change network config)"
+  fi
+else
+  log "WARN: cannot determine current management CIDR yet; continuing install (profile/network settings may be initialized by image bake or first-boot helper net-init)"
+fi
+if systemctl is-active --quiet relayd.service; then
+  if ! ip rule show | grep -q '16802'; then
+    log "WARN: ip rule 16802 not found (relayd guard may restore it); continuing install only (no network changes)"
+  fi
+else
+  log "WARN: relayd.service is not active (expected on first boot before WiFi is configured); continuing install only"
 fi
 
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -217,14 +231,23 @@ if [ -n "$PID" ] && [ "$PID" != "0" ] && [ -r "/proc/$PID/status" ]; then
   log "RSS: $(grep -E '^(VmRSS|VmHWM):' /proc/$PID/status | tr '\n' ' ')"
 fi
 
-log "postflight: management plane"
-ip -4 -br addr show dev br0
-ip rule show | grep -E '1680[0-9]' || log "WARN: relayd ip rules missing (guard timer will restore)"
-systemctl is-active relayd.service
+log "postflight: management plane (informational)"
+ip -4 -br addr show dev br0 || true
+ip rule show | grep -E '1680[0-9]' || log "WARN: relayd ip rules missing (only relevant after WiFi is configured; guard timer restores them)"
+if systemctl is-active relayd.service >/dev/null 2>&1; then
+  log "relayd.service active"
+else
+  log "relayd.service inactive (normal on first boot before WiFi is configured)"
+fi
 if ss -ltn 2>/dev/null | grep -Eq ':8080[[:space:]]'; then
   log "WARN: port 8080 still has a listener"
 else
   log "port 8080: no listener (only 80 is exposed by cca80-panel)"
 fi
 
-log "done. Panel URL: http://${MGMT_CIDR%%/*}/ (default admin / cca80-admin unless panel.env changed)"
+PANEL_URL_HOST="${MGMT_CIDR%%/*}"
+if [ -n "$PANEL_URL_HOST" ]; then
+  log "done. Panel URL: http://${PANEL_URL_HOST}/ (default admin / cca80-admin unless panel.env changed)"
+else
+  log "done. Panel listens on port ${PANEL_PORT} (default admin / cca80-admin unless panel.env changed)"
+fi

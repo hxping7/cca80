@@ -284,6 +284,7 @@ for (const [path, expect, pageTitle] of [
     setupMock = {
       ok: true, helper_available: true, wifi_configured: false, wifi_connected: false,
       setup_required: true, setup_completed: false, setup_dhcp_active: true, relayd_active: false,
+      wifi_required: true, network_ready: false, profile_id: 'cubieboard4', profile_display_name: 'CC-A80 (Cubieboard4)',
       ssid: '', wifi_ip: '', management_ip: '192.168.1.253', management_cidr: '192.168.1.253/24'
     };
     let setupUi = null;
@@ -313,8 +314,8 @@ for (const [path, expect, pageTitle] of [
           hasWifi: !!document.querySelector('[data-setup-step="wifi"]'),
           connectBtn: !!connect && connect.innerText.includes('连接并验证 WiFi'),
           scanBtn: !!scan,
-          setupDhcp: txt.includes('首启向导模式') && txt.includes('192.168.1.200-240'),
-          dhcpBadge: Array.from(document.querySelectorAll('.badge')).some((b) => (b.innerText || '').replace(/\s+/g, '').includes('运行中（192.168.1.200-240）')),
+          setupDhcp: txt.includes('首启向导模式') && txt.includes('192.168.1.200') && txt.includes('192.168.1.240'),
+          dhcpBadge: Array.from(document.querySelectorAll('.badge')).some((b) => { const t = (b.innerText || '').replace(/\s+/g, ''); return t.includes('运行中') && t.includes('192.168.1.200') && t.includes('192.168.1.240'); }),
           step2Active: !!document.querySelector('[data-setup-step-tab="2"].active'),
           overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
           vw: window.innerWidth, sw: document.documentElement.scrollWidth

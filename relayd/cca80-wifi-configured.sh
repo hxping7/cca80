@@ -1,8 +1,17 @@
 #!/bin/sh
-# CC-A80 WiFi 配置探测：/etc/netplan/20-br0-cca80.yaml 是否包含真实 access-points。
+# WiFi 配置探测：设备 profile 指定的 netplan 是否包含真实 access-points。
 # 退出 0 = 已配置至少一个 WiFi SSID；退出 1 = 未配置（空/{} /占位符/无 access-points）。
 # 被 systemd ExecCondition（relayd.service、cca80-setup-dhcp.service）与 relayd/helper 共用。
-NETPLAN_FILE="${CCA80_NETPLAN_FILE:-/etc/netplan/20-br0-cca80.yaml}"
+# netplan 文件名优先取 CCA80_NETPLAN_FILE 覆盖，其次 /etc/default/cca80-relayd 的 NETPLAN_FILE。
+if [ -z "${CCA80_NETPLAN_FILE+x}" ] && [ -r /etc/default/cca80-relayd ]; then
+    # shellcheck disable=SC1090
+    . /etc/default/cca80-relayd
+fi
+NETPLAN_FILE="${CCA80_NETPLAN_FILE:-${NETPLAN_FILE:-20-br0-cca80.yaml}}"
+case "$NETPLAN_FILE" in
+    /*) ;;
+    *) NETPLAN_FILE="/etc/netplan/$NETPLAN_FILE" ;;
+esac
 [ -r "$NETPLAN_FILE" ] || exit 1
 
 awk '

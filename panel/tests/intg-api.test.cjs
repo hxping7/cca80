@@ -1004,7 +1004,7 @@ test('helper: WiFi scan/connect/confirm, extra address, BT status/power/scan for
     method: 'PUT', p: '/api/network/extra', token: auth.token,
     body: { addresses: ['192.168.1.253/24'] },
   });
-  assert.equal(reserved.status, 502, 'helper rejects management address conflict');
+  assert.equal(reserved.status, 400, 'helper rejects management address conflict');
   assert.equal(reserved.json.error.code, 'invalid_argument');
   assert.equal(panel.helperRecords().length, helperCallsBefore + 1, 'conflict checked at helper layer');
 });
@@ -1892,6 +1892,70 @@ test('shares: unsupported Samba/WebDAV reject enabling with 409 and status flags
     await p.stop();
     try { fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }); } catch (_) {}
   }
+});
+
+/* =======================================================================
+ * 11.5 Network platform API: profile fields, DHCP settings, setup-status profile
+ * ===================================================================== */
+
+test('network: profile-aware overview and DHCP settings API', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const ov = await h.request(panel, { p: '/api/network/overview', token: auth.token });
+  assert.equal(ov.status, 200, ov.text);
+  assert.equal(ov.json.profile_id, 'cubieboard4');
+  assert.equal(ov.json.management_interface, 'br0');
+  assert.equal(ov.json.bridge_interface, 'br0');
+  assert.equal(ov.json.uplink_interface, 'wlan0');
+  assert.equal(ov.json.wifi_interface, 'wlan0');
+  assert.equal(ov.json.relayd_mode, true);
+  assert.ok(ov.json.dhcp_server && ov.json.dhcp_server.enabled === true, 'dhcp_server present');
+
+  const st = await h.request(panel, { p: '/api/setup/status', token: auth.token });
+  assert.equal(st.status, 200, st.text);
+  assert.equal(st.json.profile_id, 'cubieboard4');
+  assert.equal(st.json.wifi_required, true);
+  assert.equal(st.json.network_ready, true);
+
+  const missingEnabled = await h.request(panel, {
+    method: 'PUT', p: '/api/network/dhcp', token: auth.token, body: { start: '192.168.1.150', end: '192.168.1.190' },
+  });
+  assert.equal(missingEnabled.status, 400);
+  assert.equal(missingEnabled.json.error.code, 'invalid_argument');
+
+  const before = panel.helperRecords().length;
+  const badRange = await h.request(panel, {
+    method: 'PUT', p: '/api/network/dhcp', token: auth.token, body: { enabled: true, start: '192.168.1.240', end: '192.168.1.200' },
+  });
+  assert.equal(badRange.status, 400, badRange.text);
+  assert.equal(badRange.json.error.code, 'invalid_argument');
+  const recs1 = panel.helperRecords();
+  assert.equal(recs1.length, before + 1);
+  assert.equal(recs1[recs1.length - 1].argv[0], 'dhcp-set');
+
+  const okRes = await h.request(panel, {
+    method: 'PUT', p: '/api/network/dhcp', token: auth.token, body: { enabled: true, start: '192.168.1.150', end: '192.168.1.190' },
+  });
+  assert.equal(okRes.status, 200, okRes.text);
+  assert.equal(okRes.json.ok, true);
+  assert.equal(okRes.json.dhcp_server.start, '192.168.1.150');
+  assert.equal(okRes.json.dhcp_server.end, '192.168.1.190');
+  const rec = panel.helperRecords();
+  const last = rec[rec.length - 1].argv;
+  assert.equal(last[0], 'dhcp-set');
+  for (const [k, v] of [['--enabled', 'true'], ['--start', '192.168.1.150'], ['--end', '192.168.1.190']]) {
+    const i = last.indexOf(k);
+    assert.ok(i >= 0 && last[i + 1] === v, `helper argv ${k} ${v}: ${JSON.stringify(last)}`);
+  }
+
+  const offRes = await h.request(panel, {
+    method: 'PUT', p: '/api/network/dhcp', token: auth.token, body: { enabled: false },
+  });
+  assert.equal(offRes.status, 200, offRes.text);
+  assert.equal(offRes.json.dhcp_server.enabled, false);
+  const lastOff = panel.helperRecords().slice(-1)[0].argv;
+  assert.equal(lastOff[0], 'dhcp-set');
+  const ei = lastOff.indexOf('--enabled');
+  assert.equal(lastOff[ei + 1], 'false');
 });
 
 /* =======================================================================

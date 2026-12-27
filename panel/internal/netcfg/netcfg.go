@@ -42,6 +42,7 @@ type Route struct {
 	Gateway string `json:"gateway"`
 	Dev     string `json:"dev"`
 	Metric  int    `json:"metric"`
+	Table   int    `json:"table,omitempty"`
 }
 
 // Relayd 状态。
@@ -49,6 +50,18 @@ type Relayd struct {
 	Active  bool `json:"active"`
 	RulesOK bool `json:"rules_ok"`
 	RouteOK bool `json:"route_ok"`
+}
+
+// DHCPServer 管理面 DHCP 服务状态（由设备网络设置派生）。
+type DHCPServer struct {
+	Enabled   bool     `json:"enabled"`
+	Auto      bool     `json:"auto"`
+	Active    bool     `json:"active"`
+	Interface string   `json:"interface"`
+	Start     string   `json:"start"`
+	End       string   `json:"end"`
+	Gateway   string   `json:"gateway"`
+	DNS       []string `json:"dns"`
 }
 
 // Pending 两阶段待确认变更。
@@ -60,16 +73,25 @@ type Pending struct {
 	Target    string `json:"target,omitempty"`
 }
 
-// Overview 网络概览响应。
+// Overview 网络概览响应（接口名与拓扑来自设备 profile，不再写死 CC-A80）。
 type Overview struct {
-	Interfaces     []Interface `json:"interfaces"`
-	Routes         []Route     `json:"routes"`
-	DNS            []string    `json:"dns"`
-	ManagementIP   string      `json:"management_ip"`
-	ManagementCIDR string      `json:"management_cidr"`
-	Relayd         Relayd      `json:"relayd"`
-	ExtraAddresses []string    `json:"extra_addresses"`
-	Pending        *Pending    `json:"pending"`
+	ProfileID            string      `json:"profile_id"`
+	ProfileName          string      `json:"profile_name"`
+	Interfaces           []Interface `json:"interfaces"`
+	Routes               []Route     `json:"routes"`
+	DNS                  []string    `json:"dns"`
+	ManagementIP         string      `json:"management_ip"`
+	ManagementCIDR       string      `json:"management_cidr"`
+	ManagementInterface  string      `json:"management_interface"`
+	ManagementLabel      string      `json:"management_label"`
+	BridgeInterface      string      `json:"bridge_interface"`
+	UplinkInterface      string      `json:"uplink_interface"`
+	WiFiInterface        string      `json:"wifi_interface"`
+	RelaydMode           bool        `json:"relayd_mode"`
+	Relayd               Relayd      `json:"relayd"`
+	DHCPServer           DHCPServer  `json:"dhcp_server"`
+	ExtraAddresses       []string    `json:"extra_addresses"`
+	Pending              *Pending    `json:"pending"`
 }
 
 // Service 网络服务。
@@ -348,6 +370,29 @@ func (s *Service) MgmtSet(ctx context.Context, cidr string) (map[string]any, err
 			ExpiresAt: strVal(out["expires_at"]),
 			Target:    target,
 		})
+	}
+	return out, nil
+}
+
+// ReconcileDHCP 让 helper 按当前设置与初始化状态同步 DHCP 服务。
+func (s *Service) ReconcileDHCP(ctx context.Context) error {
+	var out map[string]any
+	return s.helper.Call(ctx, &out, "dhcp-reconcile")
+}
+
+// SetDHCP 显式开启/关闭管理面 DHCP 服务并设置地址池范围。
+// 调用方传入的 start/end 为空时由 helper 保留当前值或按管理网段推导默认地址池。
+func (s *Service) SetDHCP(ctx context.Context, enabled bool, start, end string) (map[string]any, error) {
+	args := []string{"--enabled", strconv.FormatBool(enabled)}
+	if strings.TrimSpace(start) != "" {
+		args = append(args, "--start", strings.TrimSpace(start))
+	}
+	if strings.TrimSpace(end) != "" {
+		args = append(args, "--end", strings.TrimSpace(end))
+	}
+	var out map[string]any
+	if err := s.helper.Call(ctx, &out, "dhcp-set", args...); err != nil {
+		return out, err
 	}
 	return out, nil
 }

@@ -1,5 +1,5 @@
 [Unit]
-Description=Ensure CC-A80 management address on br0 (fallback for networkd drop-in)
+Description=Ensure firerouter management address on management interface (fallback for networkd drop-in)
 After=systemd-networkd.service
 Wants=systemd-networkd.service
 Before=cca80-setup-dhcp.service relayd.service

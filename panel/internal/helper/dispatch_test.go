@@ -78,6 +78,30 @@ func TestOtaDispatchAllowed(t *testing.T) {
 	}
 }
 
+// TestNetworkPlatformDispatchAllowed 回归：Phase 0 新增的网络平台化子命令必须通过 Run() 外层白名单。
+func TestNetworkPlatformDispatchAllowed(t *testing.T) {
+	for _, cmd := range []string{"net-init", "dhcp-set", "dhcp-reconcile"} {
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		_ = Run([]string{cmd})
+		_ = w.Close()
+		os.Stdout = old
+		out, _ := io.ReadAll(r)
+		_ = r.Close()
+		s := string(out)
+		if strings.Contains(s, "unknown_command") || strings.Contains(s, "未知子命令") {
+			t.Fatalf("%s rejected by dispatch: out=%s", cmd, s)
+		}
+		if !strings.Contains(s, `"ok":`) {
+			t.Fatalf("%s produced no JSON result: out=%s", cmd, s)
+		}
+	}
+}
+
 // TestShareDispatchAllowed 回归：共享管理子命令必须通过 Run() 外层白名单，不能返回 unknown_command。
 func TestShareDispatchAllowed(t *testing.T) {
 	for _, cmd := range []string{"share-init", "share-status", "share-settings-set", "share-user-set", "share-user-delete", "share-set", "share-delete"} {

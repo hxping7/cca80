@@ -1,5 +1,5 @@
 [Unit]
-Description=CC-A80 first-boot setup DHCP on br0 (only when WiFi is not configured)
+Description=firerouter setup DHCP on management interface (auto during first-boot setup unless disabled)
 Documentation=file:///opt/cca80-panel/README.md
 After=systemd-networkd.service cca80-mgmt-ip.service
 Requires=systemd-networkd.service

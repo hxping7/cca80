@@ -215,17 +215,32 @@ function main() {
         },
       });
 
-    case 'setup-status':
+    case 'setup-status': {
+      const wifiConfigured = process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0';
+      const wifiRequired = process.env.CCA80_FAKE_WIFI_REQUIRED !== '0';
+      const relaydMode = process.env.CCA80_FAKE_RELAYD_MODE !== '0';
       return emit(0, {
         ok: true,
-        wifi_configured: process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0',
+        profile_id: process.env.CCA80_FAKE_PROFILE_ID || 'cubieboard4',
+        profile_display_name: process.env.CCA80_FAKE_PROFILE_NAME || 'CC-A80 (Cubieboard4)',
+        wifi_required: wifiRequired,
+        network_ready: wifiRequired ? wifiConfigured : true,
+        wifi_configured: wifiConfigured,
         wifi_connected: process.env.CCA80_FAKE_WIFI_CONNECTED !== '0',
-        ssid: process.env.CCA80_FAKE_WIFI_CONFIGURED === '0' ? '' : 'PHICOMM_9F',
+        ssid: wifiConfigured ? 'PHICOMM_9F' : '',
         management_cidr: '192.168.1.253/24',
         management_ip: '192.168.1.253',
-        setup_dhcp_active: process.env.CCA80_FAKE_WIFI_CONFIGURED === '0',
-        relayd_active: process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0',
+        management_interface: 'br0',
+        relayd_mode: relaydMode,
+        setup_dhcp_active: relaydMode ? relaydMode && !wifiConfigured : process.env.CCA80_FAKE_WIFI_CONFIGURED === '0',
+        relayd_active: relaydMode ? wifiConfigured : false,
+        dhcp_server: {
+          enabled: true, auto: true, active: relaydMode ? !wifiConfigured : false,
+          interface: 'br0', start: '192.168.1.200', end: '192.168.1.240',
+          gateway: '192.168.1.253', dns: ['223.5.5.5', '114.114.114.114'],
+        },
       });
+    }
 
     case 'bt-status':
       return emit(0, { ok: true, status: btStatus() });
@@ -316,6 +331,44 @@ function main() {
       }
       return emit(0, { ok: true, ...pending({ target: cidr }) });
     }
+
+    case 'dhcp-set': {
+      const enabledRaw = opt('--enabled');
+      if (!['true', 'false'].includes(enabledRaw)) {
+        return emit(1, { ok: false, error: { code: 'invalid_argument', message: '缺少参数 --enabled true|false' } });
+      }
+      const enabled = enabledRaw === 'true';
+      const start = (opt('--start') || '').trim();
+      const end = (opt('--end') || '').trim();
+      const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+      if ((start && !ipv4.test(start)) || (end && !ipv4.test(end))) {
+        return emit(1, { ok: false, error: { code: 'invalid_argument', message: 'DHCP 地址池必须是 IPv4 地址' } });
+      }
+      const finalStart = start || '192.168.1.200';
+      const finalEnd = end || '192.168.1.240';
+      if (enabled && finalStart > finalEnd) {
+        return emit(1, { ok: false, error: { code: 'invalid_argument', message: 'DHCP 地址池起始地址不能大于结束地址' } });
+      }
+      return emit(0, {
+        ok: true,
+        dhcp_server: {
+          enabled, auto: false, active: enabled, interface: 'br0',
+          start: finalStart, end: finalEnd, gateway: '192.168.1.253',
+          dns: ['223.5.5.5', '114.114.114.114'],
+        },
+        settings: {
+          management_cidr: '192.168.1.253/24', extra_addresses: [],
+          dhcp_server: { enabled, auto: false, start: finalStart, end: finalEnd, gateway: '192.168.1.253', dns: ['223.5.5.5', '114.114.114.114'] },
+        },
+        message: 'DHCP 设置已保存',
+      });
+    }
+
+    case 'dhcp-reconcile':
+      return emit(0, {
+        ok: true,
+        dhcp_server: { enabled: true, auto: true, active: false, interface: 'br0', start: '192.168.1.200', end: '192.168.1.240', gateway: '192.168.1.253', dns: ['223.5.5.5', '114.114.114.114'] },
+      });
 
     case 'net-confirm':
       return emit(0, { ok: true });

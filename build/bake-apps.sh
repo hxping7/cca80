@@ -46,6 +46,7 @@ IOT_DEPLOY="$PROJECT_DIR/iot-gateway/deploy"
 RELAYD_DIR="$PROJECT_DIR/relayd"
 OTA_HOOK="$PROJECT_DIR/ota/initramfs/hook"
 OTA_SCRIPT="$PROJECT_DIR/ota/initramfs/cca80-ota"
+BOARD_PROFILE="${FIREROUTER_BOARD_PROFILE:-$PROJECT_DIR/boards/cubieboard4/profile.json}"
 
 log()  { echo "[bake-apps] $*"; }
 warn() { echo "[bake-apps][WARN] $*" >&2; }
@@ -78,8 +79,8 @@ for f in \
     "$RELAYD_DIR/cca80-relayd-guard.service" "$RELAYD_DIR/cca80-relayd-guard.timer" \
     "$RELAYD_DIR/rollback-relayd.sh" "$RELAYD_DIR/99-cca80-relayd.conf" "$RELAYD_DIR/10-wlan0-promisc.conf" \
     "$RELAYD_DIR/20-br0-cca80.yaml" "$RELAYD_DIR/cca80-wifi-configured.sh" \
-    "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$RELAYD_DIR/cca80-setup-dhcp.service" "$RELAYD_DIR/setup-dnsmasq.conf" \
-    "$OTA_HOOK" "$OTA_SCRIPT"; do
+    "$RELAYD_DIR/cca80-setup-dhcp-pre.sh" "$RELAYD_DIR/cca80-setup-dhcp.service" \
+    "$OTA_HOOK" "$OTA_SCRIPT" "$BOARD_PROFILE"; do
     [ -f "$f" ] || die "缺少部署文件: $f"
 done
 
@@ -256,9 +257,13 @@ install -m 0644 "$RELAYD_DIR/relayd.service" "$MNT/etc/systemd/system/relayd.ser
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.service" "$MNT/etc/systemd/system/cca80-relayd-guard.service"
 install -m 0644 "$RELAYD_DIR/cca80-relayd-guard.timer" "$MNT/etc/systemd/system/cca80-relayd-guard.timer"
 install -m 0644 "$RELAYD_DIR/cca80-setup-dhcp.service" "$MNT/etc/systemd/system/cca80-setup-dhcp.service"
-install -m 0644 "$RELAYD_DIR/setup-dnsmasq.conf" "$MNT/etc/cca80/setup-dnsmasq.conf"
 install -m 0644 "$RELAYD_DIR/99-cca80-relayd.conf" "$MNT/etc/sysctl.d/99-cca80-relayd.conf"
 [ -x "$MNT/usr/sbin/dnsmasq" ] || die "镜像内缺少 /usr/sbin/dnsmasq（需在 build-image.sh 的 PACKAGES 中包含 dnsmasq-base）"
+
+log "安装设备 profile 到 /etc/firerouter/device.json"
+ce install -d -m 0755 -o root -g root /etc/firerouter
+install -m 0644 "$BOARD_PROFILE" "$MNT/etc/firerouter/device.json"
+ce test -r /etc/firerouter/device.json || die "镜像内缺少设备 profile /etc/firerouter/device.json"
 
 # 用 relayd 的 20-br0 配置替换基线镜像里的 20-wifi / 10-dhcp，避免多个 netplan 文件争用 wlan0/eth0
 mkdir -p "$MNT/etc/netplan"
@@ -268,18 +273,19 @@ rm -f "$MNT/etc/modules-load.d/allow_wifi_bridge.conf" "$MNT/etc/netplan/20-wifi
 
 ce install -d -m 0755 -o root -g root /etc/systemd/network/10-netplan-br0.network.d /etc/systemd/network/10-netplan-wlan0.network.d
 install -m 0644 "$RELAYD_DIR/10-wlan0-promisc.conf" "$MNT/etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf"
-cat > "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf" <<EOF
-[Address]
-Address=$MGMT_CIDR
-Label=br0:1
-EOF
-chmod 0644 "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
 
-cat > "$MNT/etc/default/cca80-relayd" <<EOF
-MGMT_IP=$MGMT_IP
-MGMT_CIDR=$MGMT_CIDR
-EOF
-chmod 0644 "$MNT/etc/default/cca80-relayd"
+# 按设备 profile + CCA80_MGMT_CIDR 生成统一网络设置、mgmt drop-in、relayd/DHCP env 与 dnsmasq 配置。
+net_init_out="$(ce /usr/local/libexec/cca80-panel-helper net-init --mgmt-cidr "$MGMT_CIDR" 2>&1 || true)"
+printf '%s\n' "$net_init_out" | grep -q '"ok":true' || die "镜像内 helper net-init 失败: $net_init_out"
+log "helper net-init: ${net_init_out}"
+for f in /etc/cca80-panel/network.json /etc/default/cca80-relayd /etc/default/cca80-dhcp /etc/cca80/setup-dnsmasq.conf /etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf; do
+    ce test -s "$f" || die "helper net-init 未生成 $f"
+done
+grep -Fq "Address=$MGMT_CIDR" "$MNT/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf" \
+    || die "mgmt drop-in 中的管理地址与 CCA80_MGMT_CIDR ($MGMT_CIDR) 不一致"
+grep -Fq "MGMT_CIDR=$MGMT_CIDR" "$MNT/etc/default/cca80-relayd" || die "relayd env 中的 MGMT_CIDR 与 CCA80_MGMT_CIDR 不一致"
+grep -Fq "BRIDGE_IF=br0" "$MNT/etc/default/cca80-relayd" || die "relayd env 缺少 BRIDGE_IF=br0"
+ce dnsmasq --test --conf-file=/etc/cca80/setup-dnsmasq.conf >/dev/null 2>&1 || die "镜像内 dnsmasq 配置语法校验失败"
 
 # ---------------------------------------------------------------------------
 # 6.5 安装 OTA（initramfs 写入钩子 + local-top 刷写脚本）并重建 initramfs

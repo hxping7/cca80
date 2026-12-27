@@ -165,7 +165,8 @@ export const networkApi = {
   confirm: (id) => request('POST', '/api/network/confirm', { id }),
   rollback: (id) => request('POST', '/api/network/rollback', id ? { id } : {}),
   setExtra: (addresses) => request('PUT', '/api/network/extra', { addresses }),
-  setMgmtIP: (cidr) => request('PUT', '/api/network/mgmt-ip', { cidr })
+  setMgmtIP: (cidr) => request('PUT', '/api/network/mgmt-ip', { cidr }),
+  setDHCP: (payload) => request('PUT', '/api/network/dhcp', payload)
 }
 
 // 蓝牙

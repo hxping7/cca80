@@ -2,9 +2,9 @@ package helper
 
 import (
 	"fmt"
-	"net"
-	"strconv"
 	"strings"
+
+	"cca80-panel/internal/networkcfg"
 )
 
 // escapeYAMLString 用 YAML 单引号样式转义字符串：内部单引号翻倍。
@@ -24,6 +24,15 @@ func containsControlChar(s string) bool {
 
 func netplanIndent(n int) string { return strings.Repeat(" ", n) }
 
+// NetplanWiFiOptions WiFi netplan 渲染参数（来自 device profile 与用户输入）。
+type NetplanWiFiOptions struct {
+	Interface        string
+	RegulatoryDomain string
+	SSID             string
+	Password         string
+	Hidden           bool
+}
+
 func renderAccessPointBlock(apIndent int, ssid, password string, hidden bool) string {
 	var b strings.Builder
 	b.WriteString(netplanIndent(apIndent) + "access-points:\n")
@@ -39,42 +48,58 @@ func renderAccessPointBlock(apIndent int, ssid, password string, hidden bool) st
 	return b.String()
 }
 
-// generatedWifisBlock 为通用首启 netplan（无 wifis 块）生成完整的 wifis.wlan0 配置：
-// DHCP + 默认路由 + DNS + access-points，与 relayd 的 192.168.1.0/24 上游拓扑一致。
-func generatedWifisBlock(netIndent int, ssid, password string, hidden bool) string {
-	top := netIndent + 2
-	w := top + 2
-	p := w + 2
+// renderWifiInterfaceBlock 生成 wifis 下的单个接口配置块。
+// DHCP 模式不写死网关、DNS：由上游 DHCP 下发路由与 DNS；国家码来自 profile。
+func renderWifiInterfaceBlock(ifaceIndent int, opts NetplanWiFiOptions) string {
+	iface := strings.TrimSpace(opts.Interface)
+	if iface == "" {
+		iface = "wlan0"
+	}
+	p := ifaceIndent + 2
 	var b strings.Builder
-	b.WriteString(netplanIndent(top) + "wifis:\n")
-	b.WriteString(netplanIndent(w) + "wlan0:\n")
+	b.WriteString(netplanIndent(ifaceIndent) + iface + ":\n")
 	b.WriteString(netplanIndent(p) + "dhcp4: true\n")
 	b.WriteString(netplanIndent(p) + "dhcp6: no\n")
 	b.WriteString(netplanIndent(p) + "optional: true\n")
-	b.WriteString(netplanIndent(p) + "regulatory-domain: CN\n")
-	b.WriteString(renderAccessPointBlock(p, ssid, password, hidden))
-	b.WriteString(netplanIndent(p) + "routes:\n")
-	b.WriteString(netplanIndent(p+2) + "- to: default\n")
-	b.WriteString(netplanIndent(p+4) + "via: 192.168.1.254\n")
-	b.WriteString(netplanIndent(p+4) + "metric: 600\n")
-	b.WriteString(netplanIndent(p) + "nameservers:\n")
-	b.WriteString(netplanIndent(p+2) + "addresses: [223.5.5.5, 114.114.114.114]\n")
+	if d := strings.TrimSpace(opts.RegulatoryDomain); d != "" {
+		b.WriteString(netplanIndent(p) + "regulatory-domain: " + d + "\n")
+	}
+	b.WriteString(renderAccessPointBlock(p, opts.SSID, opts.Password, opts.Hidden))
 	return b.String()
 }
 
-// RenderNetplan 读取原始 netplan 文本并写入 wifis.wlan0.access-points：
-//   - 已有 wifis.wlan0.access-points 块（预置 WiFi 的镜像/开发板）时仅替换该块，
-//     其余内容（含注释、缩进、dhcp4/routes/nameservers/bridge 配置）逐字节保留；
-//   - 通用首启 netplan 没有 wifis 块（或只有 wifis: {}）时，在 network 块内生成完整
-//     的 wifis.wlan0（DHCP/默认路由/DNS/access-points），供首次向导配置 WiFi。
+// generatedWifisBlock 为通用首启 netplan（无 wifis 块）生成完整的 wifis.<iface> 配置。
+// sectionIndent 为 wifis 键相对根级的缩进（network 块为 2）。
+func generatedWifisBlock(sectionIndent int, opts NetplanWiFiOptions) string {
+	return netplanIndent(sectionIndent) + "wifis:\n" + renderWifiInterfaceBlock(sectionIndent+2, opts)
+}
+
+// RenderNetplan 保留原有调用形式，默认无线接口 wlan0、国家码 CN。
+func RenderNetplan(original, ssid, password string, hidden bool) (string, error) {
+	return RenderNetplanFor(original, NetplanWiFiOptions{
+		Interface: "wlan0", RegulatoryDomain: "CN", SSID: ssid, Password: password, Hidden: hidden,
+	})
+}
+
+// RenderNetplanFor 读取原始 netplan 文本并写入 wifis.<Interface>.access-points：
+//   - 已有目标接口的 access-points 块时仅替换该块，其余内容逐字节保留；
+//   - 已有 wifis 但没有目标接口时，在 wifis 块内追加目标接口配置；
+//   - 通用首启 netplan 没有 wifis 块（或只有 wifis: {}）时，在 network 块内生成
+//     完整的 wifis.<Interface>（DHCP + access-points，路由和 DNS 由 DHCP 下发）。
 //
 // ssid/password 含控制字符或换行时返回错误。
-func RenderNetplan(original, ssid, password string, hidden bool) (string, error) {
-	if ssid == "" || containsControlChar(ssid) {
+func RenderNetplanFor(original string, opts NetplanWiFiOptions) (string, error) {
+	if opts.SSID == "" || containsControlChar(opts.SSID) {
 		return "", fmt.Errorf("SSID 非法（含控制字符或换行）")
 	}
-	if containsControlChar(password) {
+	if containsControlChar(opts.Password) {
 		return "", fmt.Errorf("密码非法（含控制字符或换行）")
+	}
+	if strings.ContainsAny(opts.Interface, " \t\r\n:#{}[]'\"") {
+		return "", fmt.Errorf("无线接口名非法: %q", opts.Interface)
+	}
+	if opts.Interface == "" {
+		opts.Interface = "wlan0"
 	}
 	lines := strings.SplitAfter(original, "\n")
 
@@ -110,7 +135,7 @@ func RenderNetplan(original, ssid, password string, hidden bool) (string, error)
 		}
 	}
 
-	// 已有完整 wifis.wlan0.access-points：沿用“只替换 access-points 块”的最小改动路径。
+	// 已有 wifis 块：优先最小改动目标接口。
 	if wifisIdx >= 0 && wifisInline == "" {
 		wlanIdx := -1
 		wlanIndent := -1
@@ -123,7 +148,7 @@ func RenderNetplan(original, ssid, password string, hidden bool) (string, error)
 			if ind <= wifisIndent {
 				break
 			}
-			if trimmed == "wlan0:" {
+			if trimmed == opts.Interface+":" {
 				wlanIdx = i
 				wlanIndent = ind
 				break
@@ -160,14 +185,45 @@ func RenderNetplan(original, ssid, password string, hidden bool) (string, error)
 						break
 					}
 				}
-				out := append(append(lines[:apIdx], renderAccessPointBlock(apIndent, ssid, password, hidden)), lines[endIdx:]...)
+				out := append(append(lines[:apIdx], renderAccessPointBlock(apIndent, opts.SSID, opts.Password, opts.Hidden)), lines[endIdx:]...)
 				return strings.Join(out, ""), nil
 			}
+			// 目标接口存在但没有 access-points：在接口行后插入。
+			insertAt := wlanIdx + 1
+			block := renderAccessPointBlock(wlanIndent+2, opts.SSID, opts.Password, opts.Hidden)
+			out := append(append(lines[:insertAt], block), lines[insertAt:]...)
+			return strings.Join(out, ""), nil
 		}
+
+		// wifis 块存在但没有目标接口：在 wifis 块末尾插入目标接口块。
+		endIdx := len(lines)
+		lastContent := wifisIdx
+		for i := wifisIdx + 1; i < len(lines); i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" {
+				continue
+			}
+			ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+			if ind <= wifisIndent {
+				endIdx = i
+				break
+			}
+			lastContent = i
+		}
+		insertAt := endIdx
+		if lastContent+1 < len(lines) {
+			insertAt = lastContent + 1
+		}
+		if insertAt > 0 && !strings.HasSuffix(lines[insertAt-1], "\n") {
+			lines[insertAt-1] += "\n"
+		}
+		block := renderWifiInterfaceBlock(wifisIndent+2, opts)
+		out := append(append(lines[:insertAt], block), lines[insertAt:]...)
+		return strings.Join(out, ""), nil
 	}
 
 	// 通用首启 netplan：生成完整 wifis 块。
-	gen := generatedWifisBlock(networkIndent, ssid, password, hidden)
+	gen := generatedWifisBlock(networkIndent+2, opts)
 	if wifisIdx >= 0 {
 		endIdx := len(lines)
 		for i := wifisIdx + 1; i < len(lines); i++ {
@@ -251,69 +307,18 @@ func NetplanWiFiConfigured(original string) bool {
 }
 
 // ValidateExtraCIDR 校验单个额外地址：IPv4、前缀 1–32、非网络/广播地址。
-// 不再硬编码排除 192.168.1.253；与管理 IP 的冲突由 helper 读取当前管理配置后判定。
 func ValidateExtraCIDR(cidr string) error {
-	_, err := validateIPv4CIDR(cidr)
+	_, err := networkcfg.ValidateSingleExtraCIDR(cidr)
 	return err
 }
 
-// ValidateMgmtCIDR 校验管理 IP 并返回规范化 CIDR：支持裸 IPv4→/24；
-// 要求 IPv4、前缀 1–32、非网络/广播地址（前缀 <32），拒绝 0.0.0.0/8、127/8、
-// 169.254/16、224/4 及以上保留/组播段与 255.255.255.255。
+// ValidateMgmtCIDR 校验管理 IP 并返回规范化 CIDR（实现位于 networkcfg）。
 func ValidateMgmtCIDR(cidr string) (string, error) {
-	c := strings.TrimSpace(cidr)
-	if c == "" {
-		return "", fmt.Errorf("管理 IP 不能为空")
-	}
-	if !strings.Contains(c, "/") {
-		ip := net.ParseIP(c)
-		if ip == nil || ip.To4() == nil {
-			return "", fmt.Errorf("非法 IPv4 地址: %s", cidr)
-		}
-		c = ip.To4().String() + "/24"
-	}
-	norm, ip4, err := validateIPv4CIDRFull(c)
-	if err != nil {
-		return "", err
-	}
-	if ip4[0] == 0 || ip4[0] == 127 || (ip4[0] == 169 && ip4[1] == 254) || ip4[0] >= 224 {
-		return "", fmt.Errorf("不允许使用保留/组播地址作为管理 IP: %s", cidr)
-	}
-	return norm, nil
+	return networkcfg.ValidateMgmtCIDR(cidr)
 }
 
 func validateIPv4CIDR(cidr string) (string, error) {
-	norm, _, err := validateIPv4CIDRFull(strings.TrimSpace(cidr))
-	return norm, err
-}
-
-func validateIPv4CIDRFull(cidr string) (string, net.IP, error) {
-	if cidr == "" {
-		return "", nil, fmt.Errorf("CIDR 不能为空")
-	}
-	ip, ipnet, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return "", nil, fmt.Errorf("非法 CIDR: %s", cidr)
-	}
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return "", nil, fmt.Errorf("仅支持 IPv4: %s", cidr)
-	}
-	ones, bits := ipnet.Mask.Size()
-	if ones < 1 || bits != 32 {
-		return "", nil, fmt.Errorf("前缀长度需在 1–32: %s", cidr)
-	}
-	if ones < 32 && ipnet.IP.Equal(ip4) {
-		return "", nil, fmt.Errorf("不能配置网络地址: %s", cidr)
-	}
-	broadcast := make(net.IP, 4)
-	for i := 0; i < 4; i++ {
-		broadcast[i] = ip4[i] | ^ipnet.Mask[i]
-	}
-	if ones < 32 && ip4.Equal(broadcast) {
-		return "", nil, fmt.Errorf("不能配置广播地址: %s", cidr)
-	}
-	return ip4.String() + "/" + strconv.Itoa(ones), ip4, nil
+	return networkcfg.ValidateSingleExtraCIDR(cidr)
 }
 
 func mgmtIPOf(cidr string) string {

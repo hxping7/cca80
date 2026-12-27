@@ -123,16 +123,20 @@ func TestRenderNetplanGenericNoWiFi(t *testing.T) {
 		"\n  wifis:\n",
 		"\n    wlan0:\n",
 		"\n      dhcp4: true\n",
+		"\n      optional: true\n",
+		"\n      regulatory-domain: CN\n",
 		"\n      access-points:\n",
 		"\n        'Home WiFi':\n",
 		"\n          password: 'secret-123'\n",
-		"\n      routes:\n",
-		"\n        - to: default\n",
-		"\n          via: 192.168.1.254\n",
-		"\n      nameservers:\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("生成的 WiFi 配置缺少 %q:\n%s", want, out)
+		}
+	}
+	// 不再写死上游网关/路由/DNS（由上游 DHCP 下发）。
+	for _, unwanted := range []string{"192.168.1.254", "\n      routes:\n", "\n      nameservers:\n"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("生成的 WiFi 配置不应包含硬编码 %q:\n%s", unwanted, out)
 		}
 	}
 	if !NetplanWiFiConfigured(out) {

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h1>网络与 WiFi</h1>
-        <div class="sub">接口、路由、DNS、WiFi 连接、br0 管理 IP 与额外静态 IP</div>
+        <div class="sub">接口、路由、DNS、WiFi 连接、管理 IP、DHCP 服务器与额外静态 IP（拓扑与接口来自当前设备 profile）</div>
       </div>
       <div class="btn-row">
         <button class="btn" @click="loadAll()" :disabled="loading"><span v-if="loading" class="spinner"></span> 刷新</button>
@@ -30,16 +30,16 @@
 
     <div class="alert info">
       <div class="alert-title">受保护项</div>
-      relayd 伪桥规则仍不直接修改；管理 IP 修改采用两阶段待确认 + 超时自动回滚保护。所有网络变更均先备份、校验并支持自动回滚。
+      <template v-if="relaydMode">relayd 伪桥规则仍不直接修改；</template>管理 IP、WiFi 与额外静态 IP 变更采用两阶段待确认 + 超时自动回滚保护；所有网络变更均先备份、校验并支持自动回滚。
     </div>
 
     <div v-if="error" class="alert err"><div class="alert-title">加载失败</div>{{ error }}</div>
 
-    <!-- 管理 IP（br0 主地址） -->
+    <!-- 管理 IP（主地址） -->
     <div class="card" data-mgmt-card>
-      <div class="card-title">管理 IP（br0 主地址）</div>
+      <div class="card-title">管理 IP（{{ mgmtInterface }} 主地址）</div>
       <div class="hint" style="margin-bottom:12px">
-        当前管理地址：<b class="mono">{{ mgmtCidr || '—' }}</b>。可改为同网段或跨网段地址，例如
+        当前管理地址：<b class="mono">{{ mgmtCidr || '—' }}</b>（接口 <span class="mono">{{ mgmtInterface }}</span><template v-if="mgmtLabel">，label <span class="mono">{{ mgmtLabel }}</span></template>）。可改为同网段或跨网段地址，例如
         <span class="mono">192.168.1.252/24</span>、<span class="mono">192.168.10.253/24</span>、<span class="mono">192.168.11.253/24</span>；
         也可直接填写裸 IPv4（默认按 /24 处理，如 <span class="mono">192.168.10.253</span> → <span class="mono">192.168.10.253/24</span>）。
       </div>
@@ -57,15 +57,56 @@
       </div>
       <div class="hint" style="margin-top:10px">
         注意：修改会移除原管理地址并断开当前连接；提交后进入倒计时待确认（管理 IP 为 180 秒），请在倒计时内从<b>新地址</b>访问面板并登录、点击「确认保持」，否则自动回滚到原管理 IP。
-        新地址需当前电脑可达（同网段，或接 eth0 对应网段等）；跨网段变更若无法从新地址访问，将自动回滚。
+        新地址需当前电脑可达（同网段，或接 {{ bridgeInterface || mgmtInterface }} 对应网段等）；跨网段变更若无法从新地址访问，将自动回滚。
       </div>
     </div>
 
-    <!-- WiFi 状态 -->
-    <div class="grid-2">
+    <!-- DHCP 服务器 -->
+    <div class="card" data-dhcp-card>
+      <div class="card-title">
+        DHCP 服务器
+        <span class="badge" :class="dhcpServer.active ? 'ok' : 'muted'">
+          {{ dhcpServer.active ? '运行中' : '已停止' }}
+        </span>
+      </div>
+      <div class="hint" style="margin-bottom:12px">
+        绑定接口：<span class="mono">{{ dhcpServer.interface || managementInterface || '—' }}</span>；
+        <template v-if="dhcpServer.auto">当前为自动模式：仅初始化期间运行，向导完成后或 WiFi 配置后自动停止。保存下面的设置会切换为显式模式（由你决定是否常驻开启）。</template>
+        <template v-else>当前为显式模式：关闭后不会自动启动；开启后保持常驻，不受 WiFi 与向导状态影响。</template>
+      </div>
+      <div class="form-row">
+        <div class="form-group" style="max-width:220px">
+          <label>启用状态</label>
+          <label class="inline-check" style="margin-top:8px">
+            <input type="checkbox" v-model="dhcpForm.enabled" data-dhcp-enabled /> 启用管理面 DHCP
+          </label>
+        </div>
+        <div class="form-group">
+          <label>地址池起始</label>
+          <input v-model="dhcpForm.start" data-dhcp-start placeholder="192.168.1.200" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label>地址池结束</label>
+          <input v-model="dhcpForm.end" data-dhcp-end placeholder="192.168.1.240" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label>网关（自动）</label>
+          <input :value="dhcpServer.gateway || mgmtIp || ''" disabled />
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn btn-primary" data-dhcp-save @click="saveDHCP" :disabled="busy || dhcpSaving || !!pending">
+          {{ dhcpSaving ? '保存中…' : '保存 DHCP 设置' }}
+        </button>
+        <span class="hint">DNS：<span class="mono">{{ (dhcpServer.dns || []).join(', ') || '—' }}</span>；地址池须与管理网段 <span class="mono">{{ mgmtCidr || '—' }}</span> 同网段，且不能包含网关或管理 IP。</span>
+      </div>
+    </div>
+
+    <!-- WiFi 状态（仅 profile 启用 WiFi 时显示） -->
+    <div v-if="showWifi" class="grid-2">
       <div class="card">
         <div class="card-title">
-          WiFi 状态（wlan0）
+          WiFi 状态（{{ wifiInterface }}）
           <span class="badge" :class="wifi && wifi.connected ? 'ok' : 'muted'">
             {{ wifi && wifi.connected ? '已连接' : '未连接' }}
           </span>
@@ -157,13 +198,14 @@
         <div class="card-title">路由表</div>
         <div class="table-wrap" v-if="overview && overview.routes.length">
           <table class="table">
-            <thead><tr><th>目标</th><th>网关</th><th>设备</th><th>度量</th></tr></thead>
+            <thead><tr><th>目标</th><th>网关</th><th>设备</th><th>度量</th><th>表</th></tr></thead>
             <tbody>
               <tr v-for="(r, i) in overview.routes" :key="i">
                 <td class="mono">{{ r.dst }}</td>
                 <td class="mono">{{ r.gateway || '—' }}</td>
                 <td class="mono">{{ r.dev }}</td>
                 <td>{{ r.metric }}</td>
+                <td class="mono">{{ r.table ? r.table : 'main' }}</td>
               </tr>
             </tbody>
           </table>
@@ -172,26 +214,28 @@
       </div>
 
       <div class="card">
-        <div class="card-title">DNS 与 relayd</div>
+        <div class="card-title">{{ relaydMode ? 'DNS 与 relayd' : 'DNS' }}</div>
         <dl class="kv">
           <dt>DNS 服务器</dt>
           <dd class="mono">{{ (overview && overview.dns || []).join(', ') || '—' }}</dd>
-          <dt>relayd 运行</dt>
-          <dd><span class="badge" :class="overview && overview.relayd && overview.relayd.active ? 'ok' : 'err'">
-            {{ overview && overview.relayd && overview.relayd.active ? 'active' : 'inactive' }}
-          </span></dd>
-          <dt>规则 / 路由</dt>
-          <dd>
-            <span class="badge" :class="overview && overview.relayd && overview.relayd.rules_ok ? 'ok' : 'err'">规则 {{ overview && overview.relayd && overview.relayd.rules_ok ? '正常' : '异常' }}</span>
-            <span class="badge" :class="overview && overview.relayd && overview.relayd.route_ok ? 'ok' : 'err'" style="margin-left:6px">路由 {{ overview && overview.relayd && overview.relayd.route_ok ? '正常' : '异常' }}</span>
-          </dd>
+          <template v-if="relaydMode">
+            <dt>relayd 运行</dt>
+            <dd><span class="badge" :class="overview && overview.relayd && overview.relayd.active ? 'ok' : 'err'">
+              {{ overview && overview.relayd && overview.relayd.active ? 'active' : 'inactive' }}
+            </span></dd>
+            <dt>规则 / 路由</dt>
+            <dd>
+              <span class="badge" :class="overview && overview.relayd && overview.relayd.rules_ok ? 'ok' : 'err'">规则 {{ overview && overview.relayd && overview.relayd.rules_ok ? '正常' : '异常' }}</span>
+              <span class="badge" :class="overview && overview.relayd && overview.relayd.route_ok ? 'ok' : 'err'" style="margin-left:6px">路由 {{ overview && overview.relayd && overview.relayd.route_ok ? '正常' : '异常' }}</span>
+            </dd>
+          </template>
         </dl>
       </div>
     </div>
 
     <!-- 额外静态 IP -->
     <div class="card" data-extra-card>
-      <div class="card-title">br0 额外静态 IP（CIDR）</div>
+      <div class="card-title">{{ mgmtInterface }} 额外静态 IP（CIDR）</div>
       <div class="hint" style="margin-bottom:12px">
         每行一个，或用逗号分隔；格式如 <span class="mono">192.168.1.250/24</span>。最多 4 个；不能与当前管理 IP（<span class="mono">{{ mgmtIp || mgmtCidr || '—' }}</span>）重复，也不能重复填写同一地址。提交后同样进入两阶段待确认。
       </div>
@@ -216,6 +260,7 @@ const scanning = ref(false)
 const busy = ref(false)
 const extraSaving = ref(false)
 const mgmtSaving = ref(false)
+const dhcpSaving = ref(false)
 const error = ref('')
 const overview = ref(null)
 const wifi = ref(null)
@@ -223,6 +268,7 @@ const scanList = ref([])
 const now = ref(Date.now())
 const mgmtText = ref('')
 const extraText = ref('')
+const dhcpForm = reactive({ enabled: true, start: '', end: '' })
 const SWITCH_HINT = '网络地址切换中，若当前页面失去连接请稍后尝试原/新地址'
 
 const connectForm = reactive({ ssid: '', password: '', hidden: false, visible: false })
@@ -235,6 +281,17 @@ const mgmtCidr = computed(() => {
   const o = overview.value
   return (o && (o.management_cidr || (o.management_ip ? o.management_ip + '/24' : ''))) || ''
 })
+const mgmtInterface = computed(() => (overview.value && overview.value.management_interface) || 'br0')
+const managementInterface = computed(() => mgmtInterface.value)
+const mgmtLabel = computed(() => (overview.value && overview.value.management_label) || '')
+const bridgeInterface = computed(() => (overview.value && overview.value.bridge_interface) || mgmtInterface.value)
+const wifiInterface = computed(() => (overview.value && overview.value.wifi_interface) || '')
+const showWifi = computed(() => !!wifiInterface.value)
+const relaydMode = computed(() => !!(overview.value && overview.value.relayd_mode))
+const dhcpServer = computed(() => Object.assign(
+  { enabled: true, auto: true, active: false, interface: mgmtInterface.value, start: '', end: '', gateway: '', dns: [] },
+  (overview.value && overview.value.dhcp_server) || {}
+))
 
 const pendingLabel = computed(() => {
   const a = pending.value && pending.value.action
@@ -260,6 +317,10 @@ function syncInputsFromOverview() {
   if (!o) return
   mgmtText.value = o.management_cidr || (o.management_ip ? o.management_ip + '/24' : '')
   extraText.value = (o.extra_addresses || []).join('\n')
+  const d = dhcpServer.value
+  dhcpForm.enabled = !!d.enabled
+  dhcpForm.start = d.start || ''
+  dhcpForm.end = d.end || ''
 }
 
 async function loadAll(opts = {}) {
@@ -275,10 +336,14 @@ async function loadAll(opts = {}) {
   if (ov) {
     overview.value = ov
     syncInputsFromOverview()
-    try {
-      wifi.value = await networkApi.wifiStatus()
-    } catch (e) {
-      if (!quiet) error.value = e.message
+    if (showWifi.value) {
+      try {
+        wifi.value = await networkApi.wifiStatus()
+      } catch (e) {
+        if (!quiet) error.value = e.message
+      }
+    } else {
+      wifi.value = null
     }
   }
   loading.value = false
@@ -399,6 +464,19 @@ async function saveMgmt() {
       errToast(e)
     }
   } finally { mgmtSaving.value = false }
+}
+
+async function saveDHCP() {
+  dhcpSaving.value = true
+  try {
+    const res = await networkApi.setDHCP({
+      enabled: !!dhcpForm.enabled,
+      start: dhcpForm.start.trim(),
+      end: dhcpForm.end.trim()
+    })
+    toast((res && res.message) || 'DHCP 设置已保存', 'ok')
+    await loadAll({ quiet: true })
+  } catch (e) { errToast(e) } finally { dhcpSaving.value = false }
 }
 
 onMounted(() => {

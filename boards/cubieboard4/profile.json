@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "id": "cubieboard4",
+  "display_name": "CC-A80 (Cubieboard4)",
+  "arch": "armv7",
+  "features": {
+    "wifi": true,
+    "bluetooth": true,
+    "relayd": true,
+    "audio": true,
+    "hardware_keys": false
+  },
+  "network": {
+    "mode": "relayd-sta-repeater",
+    "netplan_file": "20-br0-cca80.yaml",
+    "uplink": {
+      "kind": "wifi",
+      "interface": "wlan0",
+      "regulatory_domain": "CN"
+    },
+    "wifi_interface": "wlan0",
+    "lan": {
+      "interfaces": ["eth0"],
+      "bridge": "br0",
+      "dummy": "ccadummy0",
+      "bridge_mac": "uplink",
+      "uplink_promisc": true
+    },
+    "management": {
+      "interface": "br0",
+      "label": "br0:1",
+      "default_cidr": "192.168.1.253/24"
+    },
+    "routing": {
+      "uplink_gateway": "from-dhcp",
+      "tables": {
+        "main": 16800,
+        "upstream": 16801,
+        "lan": 16802
+      },
+      "metrics": {
+        "default": 100,
+        "link": 150
+      }
+    },
+    "first_boot_dhcp": {
+      "enabled": true,
+      "start": "192.168.1.200",
+      "end": "192.168.1.240",
+      "gateway": "192.168.1.253",
+      "dns": ["223.5.5.5", "114.114.114.114"]
+    }
+  },
+  "bluetooth": {
+    "enabled": true,
+    "hci": "auto"
+  },
+  "ota": {
+    "transport": "initramfs",
+    "boot_artifact": "/boot/uInitrd"
+  },
+  "hardware_keys": {
+    "enabled": false,
+    "hook": ""
+  }
+}

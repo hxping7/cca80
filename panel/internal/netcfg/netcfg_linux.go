@@ -7,43 +7,22 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"cca80-panel/internal/deviceprofile"
+	"cca80-panel/internal/networkcfg"
 )
 
 const (
-	mgmtLabelPath = "/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"
-	relaydEnvPath = "/etc/default/cca80-relayd"
+	settingsPath     = "/etc/cca80-panel/network.json"
+	relaydEnvPath    = "/etc/default/cca80-relayd"
+	dhcpEnvPath      = "/etc/default/cca80-dhcp"
+	setupDhcpUnit    = "cca80-setup-dhcp.service"
 )
 
 func pendingFilePath() string { return "/run/cca80-panel-net.json" }
-
-// readConfiguredMgmtCIDR 从权威管理配置读取当前管理 CIDR：
-// 优先 10-mgmt-label.conf 的 Address=，其次 /etc/default/cca80-relayd 的 MGMT_CIDR=。
-func readConfiguredMgmtCIDR() (string, string) {
-	if raw, err := os.ReadFile(mgmtLabelPath); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "Address=") {
-				if cidr, err := ValidateMgmtCIDR(strings.TrimPrefix(line, "Address=")); err == nil {
-					return cidr, cidrIP(cidr)
-				}
-			}
-		}
-	}
-	if raw, err := os.ReadFile(relaydEnvPath); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "MGMT_CIDR=") {
-				val := strings.Trim(strings.TrimPrefix(line, "MGMT_CIDR="), "\"'")
-				if cidr, err := ValidateMgmtCIDR(val); err == nil {
-					return cidr, cidrIP(cidr)
-				}
-			}
-		}
-	}
-	return "", ""
-}
 
 func cidrIP(cidr string) string {
 	host, _, err := net.ParseCIDR(cidr)
@@ -76,19 +55,143 @@ type ipRoute struct {
 	Gateway string `json:"gateway"`
 	Dev     string `json:"dev"`
 	Metric  int    `json:"metric"`
+	Table   any    `json:"table"`
 }
 
 func runJSON(args ...string) ([]byte, error) {
 	return exec.Command("ip", args...).Output()
 }
 
-func readOverview() Overview {
-	o := Overview{Interfaces: []Interface{}, Routes: []Route{}, DNS: readResolvDNS(), ExtraAddresses: []string{}}
-	mgmtCIDR, mgmtIP := readConfiguredMgmtCIDR()
-	if mgmtCIDR != "" {
-		o.ManagementCIDR = mgmtCIDR
-		o.ManagementIP = mgmtIP
+func parseSimpleEnv(path string) map[string]string {
+	out := map[string]string{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
 	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+// readConfiguredSettings 读取权威网络设置；文件不存在时从旧镜像的分散配置迁移出视图。
+func readConfiguredSettings(p *deviceprofile.Profile) networkcfg.Settings {
+	if s, err := networkcfg.Load(settingsPath); err == nil {
+		if norm, verr := networkcfg.ValidateSettings(s, p); verr == nil {
+			return norm
+		}
+	}
+	s := networkcfg.Defaults(p)
+	if env := parseSimpleEnv(relaydEnvPath); env["MGMT_CIDR"] != "" {
+		if c, err := networkcfg.ValidateMgmtCIDR(env["MGMT_CIDR"]); err == nil && c != s.ManagementCIDR {
+			if adjusted, aerr := networkcfg.ApplyManagementCIDR(s, c, p); aerr == nil {
+				s = adjusted
+			}
+		}
+	} else if p.ManagementLabel() != "" {
+		labelFile := filepath.Join("/etc/systemd/network", "10-netplan-"+bridgeIface(p)+".network.d", "10-mgmt-label.conf")
+		if raw, err := os.ReadFile(labelFile); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "Address=") {
+					if c, cerr := networkcfg.ValidateMgmtCIDR(strings.TrimPrefix(line, "Address=")); cerr == nil && c != s.ManagementCIDR {
+						if adjusted, aerr := networkcfg.ApplyManagementCIDR(s, c, p); aerr == nil {
+							s = adjusted
+						}
+					}
+				}
+			}
+		}
+	}
+	if env := parseSimpleEnv(dhcpEnvPath); len(env) > 0 {
+		d := s.DHCPServer
+		if v, ok := env["DHCP_ENABLED"]; ok {
+			d.Enabled = v == "1" || v == "true"
+		}
+		if v, ok := env["DHCP_AUTO"]; ok {
+			d.Auto = v == "1" || v == "true"
+		}
+		if v := env["DHCP_START"]; v != "" {
+			d.Start = v
+		}
+		if v := env["DHCP_END"]; v != "" {
+			d.End = v
+		}
+		if v := env["DHCP_GATEWAY"]; v != "" {
+			d.Gateway = v
+		}
+		if v, ok := env["DHCP_DNS"]; ok {
+			d.DNS = nil
+			for _, item := range strings.Split(v, ",") {
+				if item = strings.TrimSpace(item); item != "" {
+					d.DNS = append(d.DNS, item)
+				}
+			}
+		}
+		if networkcfg.ValidateDHCPServer(d, s.ManagementCIDR) == nil {
+			s.DHCPServer = d
+		}
+	}
+	return s
+}
+
+func bridgeIface(p *deviceprofile.Profile) string {
+	if iface := p.BridgeInterfaceName(); iface != "" {
+		return iface
+	}
+	return p.ManagementInterfaceName()
+}
+
+func parseTableNumber(v any) int {
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case string:
+		switch t {
+		case "", "main":
+			return 0
+		default:
+			n, _ := strconv.Atoi(t)
+			return n
+		}
+	}
+	return 0
+}
+
+func readOverview() Overview {
+	p := deviceprofile.Resolve()
+	s := readConfiguredSettings(p)
+	o := Overview{
+		ProfileID:           p.ID,
+		ProfileName:         p.DisplayName,
+		Interfaces:          []Interface{},
+		Routes:              []Route{},
+		DNS:                 readResolvDNS(),
+		ManagementInterface: p.ManagementInterfaceName(),
+		ManagementLabel:     p.ManagementLabel(),
+		BridgeInterface:     p.BridgeInterfaceName(),
+		UplinkInterface:     p.UplinkInterfaceName(),
+		WiFiInterface:       p.WiFiInterfaceName(),
+		RelaydMode:          p.UsesRelayd(),
+		ExtraAddresses:      []string{},
+		ManagementCIDR:      s.ManagementCIDR,
+		ManagementIP:        cidrIP(s.ManagementCIDR),
+	}
+	mgmtIface := p.ManagementInterfaceName()
+	mgmtIP := o.ManagementIP
+	mgmtLabel := p.ManagementLabel()
 
 	if addrRaw, err := runJSON("-j", "addr", "show"); err == nil {
 		var addrs []ipAddr
@@ -107,13 +210,11 @@ func readOverview() Overview {
 					ifc.Addresses = append(ifc.Addresses, Address{
 						Family: "inet", Address: ad.Local, Prefix: ad.Prefix, CIDR: cidr, Label: ad.Label,
 					})
-					if a.Ifname != "br0" {
+					if a.Ifname != mgmtIface {
 						continue
 					}
-					// 权威配置缺失时，以 br0:1 标签兜底识别当前管理地址。
-					if mgmtIP == "" && ad.Label == "br0:1" {
+					if mgmtIP == "" && mgmtLabel != "" && ad.Label == mgmtLabel {
 						mgmtIP = ad.Local
-						mgmtCIDR = cidr
 						o.ManagementIP = ad.Local
 						o.ManagementCIDR = cidr
 						continue
@@ -130,6 +231,7 @@ func readOverview() Overview {
 		}
 	}
 
+	// 主路由表 + relayd 策略路由表。
 	if routeRaw, err := runJSON("-j", "route", "show"); err == nil {
 		var routes []ipRoute
 		if json.Unmarshal(routeRaw, &routes) == nil {
@@ -141,14 +243,55 @@ func readOverview() Overview {
 			}
 		}
 	}
-
-	if ruleOut, err := exec.Command("ip", "rule", "show").Output(); err == nil {
-		rules := string(ruleOut)
-		o.Relayd.RulesOK = strings.Contains(rules, "16800") && strings.Contains(rules, "16802")
+	if p.UsesRelayd() {
+		seenTable := map[int]bool{}
+		for _, table := range p.PolicyTableList() {
+			if seenTable[table] || table == 0 {
+				continue
+			}
+			seenTable[table] = true
+			raw, err := runJSON("-j", "route", "show", "table", strconv.Itoa(table))
+			if err != nil {
+				continue
+			}
+			var routes []ipRoute
+			if json.Unmarshal(raw, &routes) != nil {
+				continue
+			}
+			for _, r := range routes {
+				o.Routes = append(o.Routes, Route{Dst: r.Dst, Gateway: r.Gateway, Dev: r.Dev, Metric: r.Metric, Table: table})
+			}
+		}
 	}
 
-	if svc, err := exec.Command("systemctl", "is-active", "relayd.service").Output(); err == nil {
-		o.Relayd.Active = strings.TrimSpace(string(svc)) == "active"
+	if p.UsesRelayd() {
+		if ruleOut, err := exec.Command("ip", "rule", "show").Output(); err == nil {
+			rules := string(ruleOut)
+			o.Relayd.RulesOK = true
+			for _, table := range []int{p.Network.Routing.Tables.Main, p.Network.Routing.Tables.LAN} {
+				if table > 0 && !strings.Contains(rules, strconv.Itoa(table)) {
+					o.Relayd.RulesOK = false
+					break
+				}
+			}
+		}
+		if svc, err := exec.Command("systemctl", "is-active", "relayd.service").Output(); err == nil {
+			o.Relayd.Active = strings.TrimSpace(string(svc)) == "active"
+		}
+	}
+
+	// DHCP 服务状态。
+	o.DHCPServer = DHCPServer{
+		Enabled:   s.DHCPServer.Enabled,
+		Auto:      s.DHCPServer.Auto,
+		Interface: p.DHCPInterfaceName(),
+		Start:     s.DHCPServer.Start,
+		End:       s.DHCPServer.End,
+		Gateway:   s.DHCPServer.Gateway,
+		DNS:       append([]string{}, s.DHCPServer.DNS...),
+	}
+	if out, err := exec.Command("systemctl", "is-active", setupDhcpUnit).Output(); err == nil {
+		o.DHCPServer.Active = strings.TrimSpace(string(out)) == "active"
 	}
 	return o
 }

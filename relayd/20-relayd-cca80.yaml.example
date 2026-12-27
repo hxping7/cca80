@@ -1,9 +1,9 @@
-# CC-A80 relayd pseudo-bridge:
+# CC-A80 relayd pseudo-bridge 示例（仅供参考；首启镜像使用 20-br0-cca80.yaml，
+# WiFi 配置由初始化向导写入；路由、DNS 由 DHCP 下发，桥 MAC 在运行时对齐）：
 #   wlan0 = 3-address station (DHCP business IP)
-#   br0   = eth0 + ccadummy0 bridge (dummy keeps carrier up without eth0 link);
-#           fixed management IP 192.168.1.253/24 (label br0:1)
-# relayd -I br0 -i wlan0 -D -L 192.168.1.253 proxies ARP/DHCP and routes L2 clients' traffic
-# out wlan0 (upstream sees only wlan0 MAC, multiple client IPs).
+#   br0   = eth0 + ccadummy0 bridge (dummy keeps carrier up without eth0 link)
+# relayd proxies ARP/DHCP and routes L2 clients' traffic out wlan0
+# (upstream sees only wlan0 MAC, multiple client IPs).
 network:
   version: 2
   renderer: networkd
@@ -21,12 +21,6 @@ network:
       access-points:
         "YOUR_WIFI_SSID":
           password: "YOUR_WIFI_PASSWORD"
-      routes:
-        - to: default
-          via: 192.168.1.254
-          metric: 600
-      nameservers:
-        addresses: [223.5.5.5, 114.114.114.114]
   dummy-devices:
     ccadummy0:
       dhcp4: no
@@ -36,6 +30,5 @@ network:
       interfaces:
         - eth0
         - ccadummy0
-      macaddress: "04:e6:76:32:f7:75"
       dhcp4: no
       dhcp6: no

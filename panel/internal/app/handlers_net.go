@@ -177,6 +177,38 @@ func (a *App) handleNetExtra(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pending_id": out["pending_id"], "expires_at": out["expires_at"]})
 }
 
+type dhcpReq struct {
+	Enabled *bool  `json:"enabled"`
+	Start   string `json:"start"`
+	End     string `json:"end"`
+}
+
+// handleNetDHCP 显式开启/关闭管理面 DHCP 服务并保存地址池范围。
+func (a *App) handleNetDHCP(w http.ResponseWriter, r *http.Request) {
+	var req dhcpReq
+	if err := DecodeJSON(r, 8<<20, &req); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "请求体非法")
+		return
+	}
+	if req.Enabled == nil {
+		WriteError(w, http.StatusBadRequest, "invalid_argument", "缺少 enabled")
+		return
+	}
+	out, err := a.net.SetDHCP(r.Context(), *req.Enabled, req.Start, req.End)
+	if err != nil {
+		writeHelperError(w, err)
+		return
+	}
+	resp := map[string]any{"ok": true, "message": "DHCP 设置已保存"}
+	if v, ok := out["dhcp_server"]; ok {
+		resp["dhcp_server"] = v
+	}
+	if msg, ok := out["message"].(string); ok && msg != "" {
+		resp["message"] = msg
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
 func writeHelperError(w http.ResponseWriter, err error) {
 	var he *helperclient.HelperError
 	if errors.Is(err, helperclient.ErrUnavailable) {
@@ -184,7 +216,14 @@ func writeHelperError(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.As(err, &he) {
-		WriteError(w, http.StatusBadGateway, he.Code, he.Message)
+		switch he.Code {
+		case "invalid_argument":
+			WriteError(w, http.StatusBadRequest, he.Code, he.Message)
+		case "pending_exists", "wifi_not_configured", "wifi_unsupported":
+			WriteError(w, http.StatusConflict, he.Code, he.Message)
+		default:
+			WriteError(w, http.StatusBadGateway, he.Code, he.Message)
+		}
 		return
 	}
 	WriteError(w, http.StatusInternalServerError, "helper_error", err.Error())
