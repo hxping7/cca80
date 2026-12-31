@@ -1,6 +1,41 @@
---- sun9i-a80-cubieboard4.dts.orig-armbian	2026-12-22 08:37:02.191728572 +0800
-+++ sun9i-a80-cubieboard4.dts	2026-12-22 08:44:54.717474758 +0800
-@@ -506,3 +506,52 @@
+--- sun9i-a80-cubieboard4.dts.orig-armbian
++++ sun9i-a80-cubieboard4.dts
+@@ -74,6 +74,17 @@
+ 		};
+ 	};
+ 
++	hdmi-connector {
++		compatible = "hdmi-connector";
++		type = "a";
++
++		port {
++			hdmi_con_in: endpoint {
++				remote-endpoint = <&hdmi_out_con>;
++			};
++		};
++	};
++
+ 	vga-connector {
+ 		compatible = "vga-connector";
+ 		label = "vga";
+@@ -132,6 +143,16 @@
+ 	phy-mode = "rgmii-id";
+ 	phy-supply = <&reg_cldo1>;
+ 	status = "okay";
++};
++
++&hdmi {
++	status = "okay";
++};
++
++&hdmi_out {
++	hdmi_out_con: endpoint {
++		remote-endpoint = <&hdmi_con_in>;
++	};
+ };
+ 
+ &i2c3 {
+@@ -506,3 +527,52 @@
  	pinctrl-0 = <&uart0_ph_pins>;
  	status = "okay";
  };

@@ -51,6 +51,64 @@ func otaKernelRel(name string) (string, bool) {
 	return otaValidArchiveRel(n)
 }
 
+// otaKernelModulesRoot 确认并返回 root 下真实的 modules 目录。
+// Armbian/Debian trixie 使用 usrmerge：/lib -> usr/lib，此时 /lib/modules 实际是
+// /usr/lib/modules；只放行这一标准相对链接，且 usr 与 usr/lib 都必须是真实目录。
+func otaKernelModulesRoot(root string) (string, error) {
+	libPath := filepath.Join(root, "lib")
+	fi, err := os.Lstat(libPath)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(libPath, 0o755); err != nil {
+			return "", err
+		}
+		return filepath.Join(libPath, "modules"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		link, err := os.Readlink(libPath)
+		if err != nil {
+			return "", err
+		}
+		if filepath.Clean(link) != "usr/lib" {
+			return "", fmt.Errorf("lib 符号链接指向不允许的目标: %s", link)
+		}
+		usrPath := filepath.Join(root, "usr")
+		ufi, err := os.Lstat(usrPath)
+		if err != nil {
+			return "", err
+		}
+		if ufi.Mode()&os.ModeSymlink != 0 || !ufi.IsDir() {
+			return "", fmt.Errorf("usr 不是真实目录: %s", usrPath)
+		}
+		usrLib := filepath.Join(usrPath, "lib")
+		lfi, err := os.Lstat(usrLib)
+		if err != nil {
+			return "", err
+		}
+		if lfi.Mode()&os.ModeSymlink != 0 || !lfi.IsDir() {
+			return "", fmt.Errorf("usr/lib 不是真实目录: %s", usrLib)
+		}
+		modRoot := filepath.Join(usrLib, "modules")
+		if err := os.MkdirAll(modRoot, 0o755); err != nil {
+			return "", err
+		}
+		return modRoot, nil
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("lib 不是目录: %s", libPath)
+	}
+	if err := otaSafeParents(root, "lib/modules/x"); err != nil {
+		return "", err
+	}
+	modRoot := filepath.Join(libPath, "modules")
+	if err := os.MkdirAll(modRoot, 0o755); err != nil {
+		return "", err
+	}
+	return modRoot, nil
+}
+
 func otaKernelPathAllowed(rel, release string) bool {
 	if rel == "boot" || rel == "lib" || rel == "lib/modules" {
 		return true
@@ -81,6 +139,8 @@ func OtaKernelApply(root, in string) (res OtaRestoreResult, retErr error) {
 			if werr := writeOtaResultFile(root, res); werr != nil {
 				res.Warnings = append(res.Warnings, "写入升级结果失败: "+werr.Error())
 			}
+			// 关键：helper 返回后调用方可能立刻断电/重启，必须先把元数据刷盘。
+			otaSyncFilesystem()
 		}
 		return res, err
 	}
@@ -249,14 +309,16 @@ func OtaKernelApply(root, in string) (res OtaRestoreResult, retErr error) {
 		}
 	}
 
-	// 确保 boot / lib/modules 是真实目录（不是符号链接）。
-	for _, relDir := range []string{"boot", "lib/modules"} {
-		if err := otaSafeParents(root, relDir+"/x"); err != nil {
-			return finish(fmt.Errorf("%s 父目录不安全: %w", relDir, err))
-		}
-		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(relDir)), 0o755); err != nil {
-			return finish(fmt.Errorf("创建 %s 失败: %w", relDir, err))
-		}
+	// 确保 boot 是真实目录；并解析 lib/modules（兼容 Debian usrmerge /lib -> usr/lib）。
+	if err := otaSafeParents(root, "boot/x"); err != nil {
+		return finish(fmt.Errorf("boot 父目录不安全: %w", err))
+	}
+	if err := os.MkdirAll(filepath.Join(root, "boot"), 0o755); err != nil {
+		return finish(fmt.Errorf("创建 boot 失败: %w", err))
+	}
+	modRoot, err := otaKernelModulesRoot(root)
+	if err != nil {
+		return finish(fmt.Errorf("lib/modules 父目录不安全: %w", err))
 	}
 
 	var applied []otaKernelApplied
@@ -282,6 +344,10 @@ func OtaKernelApply(root, in string) (res OtaRestoreResult, retErr error) {
 			return err
 		}
 		dst := filepath.Join(root, filepath.FromSlash(rel))
+		if rel == "lib/modules" || strings.HasPrefix(rel, "lib/modules/") {
+			suffix := strings.TrimPrefix(strings.TrimPrefix(rel, "lib/modules"), "/")
+			dst = filepath.Join(modRoot, filepath.FromSlash(suffix))
+		}
 		backup := filepath.Join(backupDir, filepath.FromSlash(rel))
 		rec := otaKernelApplied{target: dst, backup: backup}
 		if _, err := os.Lstat(dst); err == nil {

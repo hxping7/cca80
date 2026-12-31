@@ -46,6 +46,9 @@ ARMBIAN_REPO="${ARMBIAN_REPO:-https://gitee.com/mirrors_Armbian/build}"
 ARMBIAN_PIN="75472e6eb96f46129ff47a49059832d25ea64ce1"
 WORKTREE="${WORKTREE:-}"
 PATCH_FILE="${PATCH_FILE:-$SCRIPT_DIR/sun9i-a80-cubieboard4-usb-bt.dts.patch}"
+KERNEL_PATCH="${KERNEL_PATCH:-$SCRIPT_DIR/kernel-patches/sun9i-a80-display-hdmi.patch}"
+# 必须与基线镜像 /lib/modules 目录后缀一致；否则 uname -r 会变成 6.12.123-dirty 导致模块全部无法加载。
+KERNEL_LOCALVERSION="${KERNEL_LOCALVERSION:--legacy-sunxi}"
 OUT_DIR="${OUT_DIR:-$PROJECT_DIR/armbian}"
 WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
 WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
@@ -65,6 +68,10 @@ LOOP=""
 DTB=""
 DTB_MD5=""
 DTB_SIZE=""
+KERNEL_IMAGE=""
+KERNEL_MD5=""
+KERNEL_SIZE=""
+KERNEL_RELEASE=""
 EXPECT_BLOCKS=""
 
 log()  { printf '\n[\033[1;32m%s\033[0m] %s\n' "$(date +%H:%M:%S)" "$*"; }
@@ -229,11 +236,48 @@ apply_dts_and_build_dtb() {
     DTB="$WORKTREE/$DTB_REL"
     [ -f "$dts" ] || die "找不到 DTS: $dts"
     [ -f "$PATCH_FILE" ] || die "找不到 DTS 补丁: $PATCH_FILE"
+    [ -f "$KERNEL_PATCH" ] || die "找不到内核补丁: $KERNEL_PATCH"
     [ -f "$WORKTREE/.config" ] || die "内核源码树缺少 .config（需先完成一次 Armbian 编译）: $WORKTREE"
 
+    log "[2/7] 应用 A80 显示/HDMI 内核补丁并编译 zImage"
+    local rel p base
+    if ! grep -qE 'allwinner,sun9i-a80-display-(engine|backend)' "$WORKTREE/drivers/soc/sunxi/sunxi_mbus.c" && \
+       grep -q 'allwinner,sun9i-a80-dw-hdmi' "$WORKTREE/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c" && \
+       grep -q 'hdmi@3d00000' "$WORKTREE/arch/arm/boot/dts/allwinner/sun9i-a80.dtsi"; then
+        info "内核源码已包含 A80 显示/HDMI 补丁，跳过打补丁"
+    else
+        for rel in \
+            drivers/soc/sunxi/sunxi_mbus.c \
+            drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c \
+            arch/arm/boot/dts/allwinner/sun9i-a80.dtsi; do
+            p="$WORKTREE/$rel"
+            [ -f "$p" ] || die "找不到内核源码文件: $p"
+            base="$p.orig-cca80"
+            [ -f "$base" ] || cp -a "$p" "$base"
+            cp -a "$base" "$p"
+        done
+        patch --batch --forward -p1 -d "$WORKTREE" < "$KERNEL_PATCH" || die "内核补丁应用失败: $KERNEL_PATCH"
+        if grep -qE 'allwinner,sun9i-a80-display-(engine|backend)' "$WORKTREE/drivers/soc/sunxi/sunxi_mbus.c"; then
+            die "内核补丁未移除 A80 display-engine/backend 的 MBUS 偏移"
+        fi
+        grep -q 'allwinner,sun9i-a80-dw-hdmi' "$WORKTREE/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c" \
+            || die "内核补丁未加入 sun9i-a80-dw-hdmi 驱动匹配"
+        grep -q 'hdmi@3d00000' "$WORKTREE/arch/arm/boot/dts/allwinner/sun9i-a80.dtsi" \
+            || die "内核补丁未加入 A80 HDMI 节点"
+    fi
+    make -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
+        zImage >/tmp/cca80-zimage-make.log 2>&1 || { tail -80 /tmp/cca80-zimage-make.log; die "zImage 编译失败"; }
+    KERNEL_IMAGE="$WORKTREE/arch/arm/boot/zImage"
+    [ -s "$KERNEL_IMAGE" ] || die "zImage 编译产物不存在: $KERNEL_IMAGE"
+    KERNEL_RELEASE="$(make -s -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" kernelrelease)"
+    [ -n "$KERNEL_RELEASE" ] || die "无法获取内核 release"
+    KERNEL_MD5="$(md5sum "$KERNEL_IMAGE" | awk '{print $1}')"
+    KERNEL_SIZE="$(stat -c %s "$KERNEL_IMAGE")"
+    info "zImage: $KERNEL_SIZE 字节, md5=$KERNEL_MD5, release=$KERNEL_RELEASE"
+
     log "[2/7] DTS 补丁 + 编译 sun9i-a80-cubieboard4.dtb"
-    if grep -q 'uart2_pg_pins' "$dts"; then
-        info "DTS 已包含 USB/蓝牙改动，跳过打补丁"
+    if grep -q 'uart2_pg_pins' "$dts" && grep -q 'hdmi-connector' "$dts" && grep -q 'hdmi_out_con' "$dts"; then
+        info "DTS 已包含 USB/蓝牙/HDMI 改动，跳过打补丁"
     else
         info "应用补丁: $PATCH_FILE"
         [ -f "$dts.orig-armbian" ] || cp -a "$dts" "$dts.orig-armbian"
@@ -241,7 +285,7 @@ apply_dts_and_build_dtb() {
         patch --batch --forward -p0 -d "$(dirname "$dts")" < "$PATCH_FILE" || die "DTS 补丁应用失败"
     fi
     rm -f "$DTB"
-    make -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- -j"$(nproc)" \
+    make -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
         allwinner/"$DTB_NAME" >/tmp/cca80-dtb-make.log 2>&1 || { cat /tmp/cca80-dtb-make.log; die "DTB 编译失败"; }
     [ -s "$DTB" ] || die "DTB 编译产物不存在: $DTB"
     DTB_MD5="$(md5sum "$DTB" | awk '{print $1}')"
@@ -306,6 +350,24 @@ compose_image() {
     done
     [ "$(md5sum "$dtb_dst" | awk '{print $1}')" = "$DTB_MD5" ] || die "镜像内 DTB md5 与编译产物不一致"
     info "DTB 已写入镜像并校验 md5=$DTB_MD5"
+
+    # 4.1b 替换内核 zImage（/boot/zImage 是指向 vmlinuz-<ver> 的符号链接）
+    local zimg_link="$MNT/boot/zImage" kimg_base kimg_real kmap_real
+    [ -L "$zimg_link" ] || [ -f "$zimg_link" ] || die "基线镜像内缺少 /boot/zImage"
+    kimg_base="$(basename "$(readlink -f "$zimg_link")")"
+    kimg_real="$MNT/boot/$kimg_base"
+    [ -f "$kimg_real" ] || die "基线镜像内缺少 $kimg_real"
+    kver="${kimg_base#vmlinuz-}"
+    [ "$kver" = "$KERNEL_RELEASE" ] || die "内核 release 不一致: 镜像 /boot/$kimg_base，实际编译为 $KERNEL_RELEASE（检查 LOCALVERSION）"
+    [ -d "$MNT/usr/lib/modules/$kver" ] || [ -d "$MNT/lib/modules/$kver" ] || die "镜像内缺少 /lib/modules/$kver，内核模块将无法加载"
+    cp -f "$KERNEL_IMAGE" "$kimg_real"
+    chmod 0644 "$kimg_real"
+    [ "$(md5sum "$kimg_real" | awk '{print $1}')" = "$KERNEL_MD5" ] || die "镜像内 zImage md5 与编译产物不一致"
+    if [ -f "$WORKTREE/System.map" ]; then
+        kmap_real="$MNT/boot/System.map-${kimg_base#vmlinuz-}"
+        [ -f "$kmap_real" ] && cp -f "$WORKTREE/System.map" "$kmap_real"
+    fi
+    info "内核已写入镜像 ($kimg_base) 并校验 md5=$KERNEL_MD5"
 
     # 4.2 chroot 环境: DNS（/etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf）、policy-rc.d
     mkdir -p "$MNT/run/systemd/resolve"

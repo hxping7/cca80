@@ -195,6 +195,78 @@ func TestOtaKernelApplySuccessAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestOtaKernelApplyUsrMergeLibSymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "usr", "lib", "modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/lib", filepath.Join(root, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	otaWriteTestFile(t, root, "boot/vmlinuz-6.12.100-old", "OLD-KERNEL")
+	otaWriteTestFile(t, root, "usr/lib/modules/6.12.100-old/modules.dep", "old")
+	otaWriteTestFile(t, root, "etc/netplan/20-br0.yaml", "wifi: keep-me\n")
+	for name, target := range map[string]string{
+		"zImage":  "vmlinuz-6.12.100-old",
+		"uInitrd": "uInitrd-6.12.100-old",
+		"dtb":     "dtb-6.12.100-old",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, "boot", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rel := "6.12.123-legacy-sunxi"
+	archive := otaKernelTestArchive(t, rel, nil)
+	res, err := OtaKernelApply(root, archive)
+	if err != nil {
+		t.Fatalf("OtaKernelApply usrmerge: %v (%+v)", err, res)
+	}
+	if res.Status != "ok" || res.Mode != otaKindKernel || res.KernelRelease != rel {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got, _ := os.Readlink(filepath.Join(root, "lib")); got != "usr/lib" {
+		t.Fatalf("lib symlink changed: %q", got)
+	}
+	for _, relPath := range []string{
+		"usr/lib/modules/" + rel + "/modules.dep",
+		"usr/lib/modules/" + rel + "/kernel/foo.ko",
+		"lib/modules/" + rel + "/modules.dep",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(relPath))); err != nil {
+			t.Fatalf("expected %s installed: %v", relPath, err)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(root, "etc/netplan/20-br0.yaml")); string(raw) != "wifi: keep-me\n" {
+		t.Fatalf("user config changed: %q", raw)
+	}
+}
+
+func TestOtaKernelApplyRejectsUnsafeLibSymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "usr", "lib", "modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../usr/lib", filepath.Join(root, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	otaWriteTestFile(t, root, "boot/vmlinuz-old", "OLD-KERNEL")
+	if err := os.Symlink("vmlinuz-old", filepath.Join(root, "boot", "zImage")); err != nil {
+		t.Fatal(err)
+	}
+	rel := "6.12.123-legacy-sunxi"
+	res, err := OtaKernelApply(root, otaKernelTestArchive(t, rel, nil))
+	if err == nil || res.Status != "failed" {
+		t.Fatalf("expected unsafe lib symlink rejection, got %+v err=%v", res, err)
+	}
+	if got := otaReadTestLink(t, root, "boot/zImage"); got != "vmlinuz-old" {
+		t.Fatalf("boot symlink modified on failed apply: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "usr", "lib", "modules", rel)); !os.IsNotExist(err) {
+		t.Fatalf("new modules installed on failed apply: %v", err)
+	}
+}
+
 func TestOtaKernelApplyRejectsBadArchiveWithoutTouchingRoot(t *testing.T) {
 	root := t.TempDir()
 	otaWriteTestFile(t, root, "boot/vmlinuz-old", "OLD-KERNEL")

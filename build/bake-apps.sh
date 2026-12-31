@@ -296,23 +296,12 @@ grep -Fq "BRIDGE_IF=br0" "$MNT/etc/default/cca80-relayd" || die "relayd env 缺�
 ce dnsmasq --test --conf-file=/etc/cca80/setup-dnsmasq.conf >/dev/null 2>&1 || die "镜像内 dnsmasq 配置语法校验失败"
 
 # ---------------------------------------------------------------------------
-# 6.1 规避 CC-A80 VGA 桥接模块冷插拔死锁
+# 6.1 清理旧 VGA 黑名单规避文件
 # ---------------------------------------------------------------------------
-# 现象：systemd-udevd 冷插拔处理 vga-connector / vga-dac 时会加载 display-connector
-# 与 simple-bridge，触发 sun4i-drm 绑定并切换 fbcon，板子硬死锁后约 16s 被看门狗复位，
-# 冷启动循环。模块在 /etc/modprobe.d 中黑名单后 udev 不再加载，systemd 可正常启动。
-log "安装 CC-A80 VGA 桥接模块黑名单（避免 udev 冷插拔触发 sun4i-drm/fbcon 死锁）"
-install -d -m 0755 "$MNT/etc/modprobe.d"
-cat > "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf" <<'EOF'
-# CC-A80: udev coldplug loading display-connector/simple-bridge triggers sun4i-drm
-# bind + fbcon switch, which hard-locks the board and resets via watchdog.
-blacklist display-connector
-blacklist simple-bridge
-EOF
-chmod 0644 "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf"
-grep -qx 'blacklist display-connector' "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf" \
-    && grep -qx 'blacklist simple-bridge' "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf" \
-    || die "blacklist-cca80-vga.conf 内容不完整"
+# 内核补丁已把 A80 display-engine/backend 从 sunxi_mbus 列表移除，并启用 A80 HDMI；
+# VGA bridge 模块（display-connector / simple-bridge）可正常加载，不再需要黑名单。
+rm -f "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf"
+[ ! -e "$MNT/etc/modprobe.d/blacklist-cca80-vga.conf" ] || die "旧 VGA 黑名单文件未能清理"
 
 # ---------------------------------------------------------------------------
 # 6.5 安装 OTA（initramfs 写入钩子 + local-top 刷写脚本）并重建 initramfs
