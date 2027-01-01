@@ -1177,6 +1177,7 @@ test('ota: unauthenticated endpoints return 401', async (t) => {
   if (skipIfUnavailable(t)) return;
   for (const [method, p] of [
     ['GET', '/api/ota/status'],
+    ['GET', '/api/ota/upload-progress'],
     ['POST', '/api/ota/upload'],
     ['POST', '/api/ota/flash'],
     ['POST', '/api/ota/disarm'],
@@ -1212,6 +1213,11 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
     assert.equal(st0.json.disk_bytes, 7818182656);
     assert.equal(st0.json.max_upload_bytes, 1536 * 1024 * 1024);
     assert.equal(st0.json.staged, null);
+
+    const prog0 = await h.request(p, { p: '/api/ota/upload-progress', token: tok });
+    assert.equal(prog0.status, 200, prog0.text);
+    assert.equal(prog0.json.phase, 'idle');
+    assert.equal(prog0.json.active, false);
 
     // 非 multipart
     const badCT = await h.request(p, {
@@ -1262,6 +1268,15 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
     assert.equal(up.json.staged.img_size, image.imgSize);
     assert.equal(up.json.staged.img_sha256, image.imgSha);
     assert.ok(up.json.staged.uploaded_at, 'uploaded_at present');
+
+    const progDone = await h.request(p, { p: '/api/ota/upload-progress', token: tok });
+    assert.equal(progDone.status, 200, progDone.text);
+    assert.equal(progDone.json.phase, 'done');
+    assert.equal(progDone.json.active, false);
+    assert.equal(progDone.json.percent, 100);
+    assert.equal(progDone.json.bytes, image.gz.length);
+    assert.equal(progDone.json.total, image.gz.length);
+    assert.equal(progDone.json.kind, 'full');
 
     st1 = await h.request(p, { p: '/api/ota/status', token: tok });
     assert.equal(st1.json.staged.sha256, image.gzSha);

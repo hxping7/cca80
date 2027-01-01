@@ -45,6 +45,7 @@ func (a *App) registerRoutes() {
 
 	// 固件升级（OTA）
 	m.HandleFunc("GET /api/ota/status", a.handleOtaStatus)
+	m.HandleFunc("GET /api/ota/upload-progress", a.handleOtaUploadProgress)
 	m.HandleFunc("POST /api/ota/upload", a.handleOtaUpload)
 	m.HandleFunc("POST /api/ota/flash", a.handleOtaFlash)
 	m.HandleFunc("POST /api/ota/disarm", a.handleOtaDisarm)

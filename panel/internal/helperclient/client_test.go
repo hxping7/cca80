@@ -49,6 +49,34 @@ func TestCallSurvivesParentContextCancel(t *testing.T) {
 	}
 }
 
+func TestCallWithTimeoutOverridesDefault(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "slow-child-marker")
+	t.Setenv("CCA80_FAKE_HELPER_CHILD", "1")
+	t.Setenv("CCA80_FAKE_HELPER_MARKER", marker)
+
+	// 通用超时很短，普通 Call 超时失败；ota-arm 这类耗时命令用独立长超时完整执行。
+	c := New(Config{Prefix: os.Args[0], Timeout: 50 * time.Millisecond})
+	var out map[string]any
+	if err := c.Call(context.Background(), &out, "ota-status"); err == nil {
+		t.Fatal("expected default timeout to abort slow helper")
+	}
+	_ = os.Remove(marker)
+
+	start := time.Now()
+	if err := c.CallWithTimeout(context.Background(), 5*time.Second, &out, "ota-arm"); err != nil {
+		t.Fatalf("CallWithTimeout failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+		t.Fatalf("child returned too fast (%v), likely not executed", elapsed)
+	}
+	if out["child"] != "completed" {
+		t.Fatalf("unexpected helper output: %+v", out)
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "done" {
+		t.Fatalf("child marker missing or wrong: %q err=%v", string(b), err)
+	}
+}
+
 func TestAvailable(t *testing.T) {
 	c := Config{Prefix: "node fake-helper.cjs"}
 	if !c.Available() {

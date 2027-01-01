@@ -92,8 +92,16 @@ func (c *Client) Available() bool { return c.cfg.Available() }
 
 // call 执行 helper 子命令并解析通用返回体。
 func (c *Client) call(ctx context.Context, subcmd string, args ...string) (*Result, error) {
+	return c.callTimeout(ctx, c.cfg.Timeout, subcmd, args...)
+}
+
+// callTimeout 与 call 相同，但允许为耗时子命令（如 ota-arm 重新校验大包）指定独立超时。
+func (c *Client) callTimeout(ctx context.Context, timeout time.Duration, subcmd string, args ...string) (*Result, error) {
 	if !c.cfg.Available() {
 		return nil, ErrUnavailable
+	}
+	if timeout <= 0 {
+		timeout = c.cfg.Timeout
 	}
 	name, callArgs := c.buildCommand(subcmd, args)
 	if _, err := c.cfg.lookup(name); err != nil {
@@ -104,7 +112,7 @@ func (c *Client) call(ctx context.Context, subcmd string, args ...string) (*Resu
 	// 若沿用请求 ctx，exec.CommandContext 会在客户端断开时杀掉 helper，导致配置半应用或未写 pending。
 	// 保留请求 ctx 的 value，但去掉取消/截止时间，并统一使用 helper 自身的总超时。
 	base := context.WithoutCancel(ctx)
-	runCtx, cancel := context.WithTimeout(base, c.cfg.Timeout)
+	runCtx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, name, callArgs...)
 	var stdout, stderr strings.Builder
@@ -167,7 +175,16 @@ func parseBody(body string) *Result {
 
 // Call 执行子命令并把结果 JSON 反序列化到 out（可为 nil）。
 func (c *Client) Call(ctx context.Context, out any, subcmd string, args ...string) error {
-	res, err := c.call(ctx, subcmd, args...)
+	return c.callDecode(ctx, c.cfg.Timeout, out, subcmd, args...)
+}
+
+// CallWithTimeout 与 Call 相同，但为本次耗时命令指定独立超时（如 ota-arm 校验整盘大包需数分钟）。
+func (c *Client) CallWithTimeout(ctx context.Context, timeout time.Duration, out any, subcmd string, args ...string) error {
+	return c.callDecode(ctx, timeout, out, subcmd, args...)
+}
+
+func (c *Client) callDecode(ctx context.Context, timeout time.Duration, out any, subcmd string, args ...string) error {
+	res, err := c.callTimeout(ctx, timeout, subcmd, args...)
 	if err != nil {
 		return err
 	}

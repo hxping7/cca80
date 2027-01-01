@@ -131,12 +131,14 @@
           <button v-if="uploading" class="btn" data-ota-cancel-upload @click="cancelUpload">取消上传</button>
           <span v-if="uploadPhase" class="hint" data-ota-upload-phase>{{ uploadPhase }}</span>
         </div>
-        <div v-if="uploading || uploadPct > 0" class="ota-progress-wrap" data-ota-progress>
-          <div class="ota-progress-bar"><div class="ota-progress-fill" :style="{ width: uploadPct + '%' }"></div></div>
-          <div class="hint">{{ uploadPct }}% · 压缩包上传完成后还需在板端解压校验升级包（视大小约数秒至 2 分钟）</div>
+        <div v-if="uploading" class="ota-progress-wrap" data-ota-progress>
+          <div class="ota-progress-bar" data-ota-upload-bar>
+            <div class="ota-progress-fill" :style="{ width: displayPct + '%' }"></div>
+          </div>
+          <div class="hint" data-ota-progress-text>{{ progressHint }}</div>
         </div>
         <div class="hint" style="margin-top:8px">
-          升级包由 <span class="mono">build/build-image.sh</span> 自动生成（整盘 <span class="mono">*.img.gz</span>、rootfs <span class="mono">*.rootfs.img.gz</span>、kernel <span class="mono">*.kernel.tar.gz</span>、boot <span class="mono">*.boot.img.gz</span>）；上传过程中请保持当前页面打开。
+          升级包由 <span class="mono">build/build-image.sh</span> 自动生成（整盘 <span class="mono">*.img.gz</span>、rootfs <span class="mono">*.rootfs.img.gz</span>、kernel <span class="mono">*.kernel.tar.gz</span>、boot <span class="mono">*.boot.img.gz</span>）；上传及板端解压校验期间请保持当前页面打开。
         </div>
       </section>
     </div>
@@ -216,6 +218,16 @@
             :disabled="flashing"
             @keyup.enter="doFlash"
           />
+        </div>
+        <div v-if="flashing" class="ota-flash-progress" data-ota-flash-progress>
+          <div class="ota-progress-bar ota-progress-indeterminate" data-ota-flash-bar>
+            <div class="ota-progress-fill"></div>
+          </div>
+          <div class="hint" data-ota-flash-progress-text>
+            正在板端重新校验暂存包 sha256 并写入升级标记… 已等待 {{ flashElapsed }} 秒
+            <template v-if="isLargeStaged">（整盘/rootfs 大包在 A80 上约需 1–3 分钟，请勿关闭页面或断电）</template>
+            <template v-else>（请勿关闭页面或断电）</template>
+          </div>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn" data-ota-confirm-cancel @click="closeFlash" :disabled="flashing">取消</button>
@@ -330,21 +342,58 @@ const expectedSha = ref('')
 const uploading = ref(false)
 const uploadPct = ref(0)
 const uploadPhase = ref('')
+const uploadStage = ref('upload') // upload | validate
+const validatePct = ref(0)
+const validateBytes = ref(0)
+const validateTotal = ref(0)
+const validateElapsedMs = ref(0)
 
 const busy = ref(false)
 const modalOpen = ref(false)
 const confirmText = ref('')
 const flashing = ref(false)
+const flashElapsed = ref(0)
 const rebooting = ref(false)
 const reconnected = ref(false)
 const rebootingKindLabel = ref('升级')
 
 let currentXhr = null
 let pollTimer = null
+let progressTimer = null
+let progressPolling = false
+let flashTimer = null
 
 const canUpload = computed(() => !!status.value && status.value.supported && !status.value.pending_armed)
 const stagedKind = computed(() => metaFor(status.value && status.value.staged && status.value.staged.kind))
+const isLargeStaged = computed(() => {
+  const k = status.value && status.value.staged && status.value.staged.kind
+  return k === 'full' || k === 'rootfs'
+})
 const selectedKindLabel = computed(() => selectedFile.value ? metaFor(kindFromName(selectedFile.value.name)).short : '—')
+const displayPct = computed(() => uploadStage.value === 'validate' ? validatePct.value : uploadPct.value)
+const validateEtaText = computed(() => {
+  if (uploadStage.value !== 'validate') return ''
+  if (!validateElapsedMs.value || validateBytes.value <= 0 || validateTotal.value <= validateBytes.value) return ''
+  const rate = validateBytes.value / (validateElapsedMs.value / 1000)
+  if (!isFinite(rate) || rate <= 0) return ''
+  const sec = Math.ceil((validateTotal.value - validateBytes.value) / rate)
+  if (sec <= 1) return '不到 1 秒'
+  if (sec < 60) return sec + ' 秒'
+  return Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
+})
+const progressHint = computed(() => {
+  if (uploadStage.value === 'validate') {
+    let s = '板端解压校验 ' + validatePct.value + '%'
+    if (validateTotal.value > 0) {
+      s += ' · 已读取 ' + formatBytes(validateBytes.value) + ' / ' + formatBytes(validateTotal.value)
+    }
+    if (validateEtaText.value) s += ' · 预计还需 ' + validateEtaText.value
+    else s += ' · 整盘/rootfs 大包在 A80 上约需 5–10 分钟，请保持页面打开'
+    return s
+  }
+  if (uploadPct.value >= 99) return '压缩包上传完成，等待板端开始解压校验…'
+  return uploadPct.value + '% · 正在上传压缩包（上传完成后将在板端解压校验整包）'
+})
 
 function formatBytes(n) {
   if (n == null || n < 0 || !isFinite(Number(n))) return '—'
@@ -448,6 +497,59 @@ function onSelectFile(ev) {
   selectedFile.value = f
 }
 
+function resetUploadProgress() {
+  uploadPct.value = 0
+  uploadStage.value = 'upload'
+  validatePct.value = 0
+  validateBytes.value = 0
+  validateTotal.value = 0
+  validateElapsedMs.value = 0
+}
+
+let progressSeq = 0
+
+function stopUploadProgressPoll() {
+  progressSeq++
+  if (progressTimer) {
+    clearInterval(progressTimer)
+    progressTimer = null
+  }
+  progressPolling = false
+}
+
+async function pollUploadProgress(seq) {
+  if (progressPolling) return
+  progressPolling = true
+  try {
+    const p = await otaApi.uploadProgress()
+    if (seq !== progressSeq || !p) return
+    if (p.phase === 'validating' || p.phase === 'finishing' || (p.phase === 'done' && uploadStage.value === 'validate')) {
+      if (uploadStage.value !== 'validate') {
+        uploadStage.value = 'validate'
+        uploadPhase.value = '上传完成，正在板端解压校验升级包…'
+      }
+      validateBytes.value = Number(p.bytes) || 0
+      validateTotal.value = Number(p.total) || 0
+      validateElapsedMs.value = Number(p.elapsed_ms) || 0
+      validatePct.value = p.phase === 'done' ? 100 : Math.max(0, Math.min(100, Number(p.percent) || 0))
+    } else if (p.phase === 'error' && uploadStage.value === 'validate') {
+      uploadPhase.value = '升级包校验失败：' + (p.error || p.message || '未知错误')
+    }
+  } catch (_) {
+    // 轮询失败不打断上传；XHR 请求会返回真实错误
+  } finally {
+    progressPolling = false
+  }
+}
+
+function startUploadProgressPoll(seq) {
+  if (progressTimer) return
+  progressTimer = setInterval(() => {
+    if (seq === progressSeq) pollUploadProgress(seq)
+  }, 1000)
+  pollUploadProgress(seq)
+}
+
 async function startUpload() {
   if (!selectedFile.value) {
     toast('请先选择升级包文件', 'warn')
@@ -460,7 +562,9 @@ async function startUpload() {
   }
   const kind = kindFromName(selectedFile.value.name)
   uploading.value = true
-  uploadPct.value = 0
+  stopUploadProgressPoll()
+  const seq = ++progressSeq
+  resetUploadProgress()
   uploadPhase.value = '正在上传升级包…'
   try {
     await otaApi.upload(
@@ -469,24 +573,31 @@ async function startUpload() {
       (p) => {
         uploadPct.value = p
         if (p >= 99) {
-          uploadPhase.value = kind === 'kernel'
-            ? '上传完成，正在校验内核升级包（约数秒）…'
-            : (kind === 'boot' ? '上传完成，正在校验 bootloader 载荷…' : '上传完成，正在解压校验升级包（约 1–2 分钟）…')
+          startUploadProgressPoll(seq)
+          if (uploadStage.value !== 'validate') {
+            uploadPhase.value = kind === 'kernel'
+              ? '上传完成，正在校验内核升级包…'
+              : (kind === 'boot' ? '上传完成，正在校验 bootloader 载荷…' : '上传完成，正在板端解压校验升级包…')
+          }
         }
       },
       (xhr) => { currentXhr = xhr }
     )
+    stopUploadProgressPoll()
     toast('升级包上传并校验通过，可继续执行升级', 'ok', 4500)
     selectedFile.value = null
     expectedSha.value = ''
     if (fileInput.value) fileInput.value.value = ''
     uploadPhase.value = ''
+    resetUploadProgress()
     await loadStatus({ quiet: true })
   } catch (e) {
     if (e && e.code === 'aborted') toast('已取消上传', 'warn')
     else errToast(e)
     uploadPhase.value = ''
+    resetUploadProgress()
   } finally {
+    stopUploadProgressPoll()
     uploading.value = false
     currentXhr = null
   }
@@ -509,6 +620,13 @@ function closeFlash() {
   modalOpen.value = false
 }
 
+function stopFlashTimer() {
+  if (flashTimer) {
+    clearInterval(flashTimer)
+    flashTimer = null
+  }
+}
+
 async function doFlash() {
   if (!status.value || !status.value.staged) return
   if (confirmText.value.trim() !== 'UPGRADE') {
@@ -517,8 +635,12 @@ async function doFlash() {
   }
   const meta = metaFor(status.value.staged.kind)
   flashing.value = true
+  flashElapsed.value = 0
+  stopFlashTimer()
+  flashTimer = setInterval(() => { flashElapsed.value++ }, 1000)
   try {
     await otaApi.flash(status.value.staged.sha256, status.value.staged.img_sha256)
+    stopFlashTimer()
     modalOpen.value = false
     rebootingKindLabel.value = meta.label
     rebooting.value = true
@@ -526,6 +648,7 @@ async function doFlash() {
     toast('升级标记已写入，系统即将重启并执行「' + meta.short + '」，请勿断电', 'ok', 5000)
     startPoll()
   } catch (e) {
+    stopFlashTimer()
     errToast(e)
     flashing.value = false
   }
@@ -574,7 +697,7 @@ function stopPoll() {
 }
 
 function beforeUnloadHandler(e) {
-  if (uploading.value) {
+  if (uploading.value || flashing.value) {
     e.preventDefault()
     e.returnValue = ''
   }
@@ -587,6 +710,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopPoll()
+  stopUploadProgressPoll()
+  stopFlashTimer()
   if (currentXhr) {
     try { currentXhr.abort() } catch (_) {}
   }
@@ -632,6 +757,22 @@ onBeforeUnmount(() => {
   height: 100%;
   background: var(--accent-2);
   transition: width .2s ease;
+}
+.ota-flash-progress {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ota-progress-indeterminate .ota-progress-fill {
+  width: 38%;
+  transition: none;
+  animation: ota-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes ota-indeterminate {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
 }
 .ota-sha {
   font-size: 12px;

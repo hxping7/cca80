@@ -49,6 +49,12 @@ func (a *App) handleOtaStatus(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, st)
 }
 
+// handleOtaUploadProgress 返回当前上传/板端解压校验进度；轻量只读内存状态，不调用 helper。
+func (a *App) handleOtaUploadProgress(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, a.ota.Progress())
+}
+
 func (a *App) handleOtaUpload(w http.ResponseWriter, r *http.Request) {
 	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {

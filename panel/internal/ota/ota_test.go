@@ -499,3 +499,67 @@ func TestStageUploadSwitchesKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateImageFileWithProgress(t *testing.T) {
+	raw := buildTestImage(t, testImageSize, nil)
+	gz := gzipBytes(t, raw)
+	p := writeTemp(t, gz)
+	var reports []int64
+	var lastTotal int64
+	info, err := ValidateImageFileWithProgress(p, testMinBytes, MaxImageBytes, func(done, total int64) {
+		reports = append(reports, done)
+		lastTotal = total
+	})
+	if err != nil {
+		t.Fatalf("ValidateImageFileWithProgress: %v", err)
+	}
+	if info.Size != int64(len(raw)) {
+		t.Fatalf("size=%d want %d", info.Size, len(raw))
+	}
+	if len(reports) == 0 {
+		t.Fatal("expected at least one progress callback")
+	}
+	var prev int64 = -1
+	for _, n := range reports {
+		if n < prev {
+			t.Fatalf("progress went backwards: %v", reports)
+		}
+		prev = n
+	}
+	if lastTotal != int64(len(gz)) {
+		t.Fatalf("progress total=%d want %d", lastTotal, len(gz))
+	}
+	if reports[len(reports)-1] <= 0 || reports[len(reports)-1] > int64(len(gz)) {
+		t.Fatalf("last progress=%d out of range (compressed size=%d)", reports[len(reports)-1], len(gz))
+	}
+}
+
+func TestStageUploadProgressStates(t *testing.T) {
+	svc := NewWithOptions(nil, t.TempDir(), testMinBytes, MaxImageBytes)
+	if p := svc.Progress(); p.Phase != "idle" || p.Active {
+		t.Fatalf("initial progress = %+v", p)
+	}
+	ctx := context.Background()
+	raw := buildTestImage(t, testImageSize, nil)
+	gz := gzipBytes(t, raw)
+	if _, err := svc.StageUpload(ctx, bytes.NewReader(gz), "progress-test.img.gz", shaHex(gz), int64(len(gz)), MaxUploadBytes); err != nil {
+		t.Fatalf("StageUpload: %v", err)
+	}
+	p := svc.Progress()
+	if p.Phase != "done" || p.Active || p.Percent != 100 || p.Bytes != int64(len(gz)) || p.Total != int64(len(gz)) ||
+		p.Kind != KindFull || p.Filename != "progress-test.img.gz" || p.Error != "" {
+		t.Fatalf("done progress = %+v", p)
+	}
+	// 损坏包：进度应转入 error 并记录失败原因，同时不破坏已暂存文件。
+	bad := gzipBytes(t, raw)[:20]
+	if _, err := svc.StageUpload(ctx, bytes.NewReader(bad), "bad-progress.img.gz", "", int64(len(bad)), MaxUploadBytes); err == nil {
+		t.Fatal("expected error for truncated gzip")
+	}
+	p = svc.Progress()
+	if p.Phase != "error" || p.Active || p.Error == "" {
+		t.Fatalf("error progress = %+v", p)
+	}
+	if got := svc.ReadStaged(); got == nil || got.SHA256 != shaHex(gz) {
+		t.Fatalf("existing staged firmware should remain intact, got %+v", got)
+	}
+}
