@@ -4,6 +4,7 @@
       <img class="brand-logo" src="/icons/firerouter-mark.svg" alt="firerouter logo" width="56" height="56" />
       <h1 class="brand-wordmark"><span class="fire">fire</span><span class="router">router</span></h1>
       <p class="sub">Armbian 设备管理控制台</p>
+      <div v-if="notice" class="alert info login-notice" data-login-notice>{{ notice }}</div>
       <form @submit.prevent="submit">
         <div class="form-group">
           <label>用户名</label>
@@ -24,7 +25,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login } from '../state/auth.js'
 import { setupApi } from '../api.js'
@@ -37,6 +38,17 @@ const username = ref('admin')
 const password = ref('')
 const busy = ref(false)
 const error = ref('')
+const notice = ref('')
+
+onMounted(() => {
+  try {
+    const msg = sessionStorage.getItem('firerouter_login_notice') || ''
+    if (msg) {
+      notice.value = msg
+      sessionStorage.removeItem('firerouter_login_notice')
+    }
+  } catch (_) {}
+})
 
 // 只接受站内相对路径，拒绝外站、协议相对地址（//evil）、反斜杠与控制字符，避免开放重定向。
 function safeRedirect(raw) {
@@ -109,6 +121,7 @@ async function submit() {
 }
 .brand-wordmark .router { color: #eef4ff; }
 .login-card .sub { color: var(--text-dim); font-size: 13px; margin-bottom: 22px; }
+.login-notice { margin-bottom: 14px; text-align: left; }
 .login-card form { text-align: left; }
 .login-card label { display: block; text-align: left; }
 /* 用户名与密码框统一走同一套盒模型，避免浏览器默认 input 样式造成宽度/高度错位 */

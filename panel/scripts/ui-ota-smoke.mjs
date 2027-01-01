@@ -134,28 +134,29 @@ try {
     })()`);
     await waitFor(`location.pathname === '/' && !document.querySelector('.login-btn')`);
     await send('Page.navigate', { url: base + '/ota' });
-    const loaded = await waitFor(`!!document.querySelector('[data-ota-page]') && !!document.querySelector('[data-ota-supported]')`);
+    const loaded = await waitFor(`!!document.querySelector('[data-ota-page]') && !!document.querySelector('[data-ota-file]') && !document.querySelector('[data-ota-file]').disabled`);
     check('OTA page loads at /ota', loaded, 'url=' + await evalJs('location.pathname'));
 
     const initial = await evalJs(`(() => {
       const txt = document.body ? document.body.innerText : '';
       const nav = Array.from(document.querySelectorAll('.sidebar a')).find((a) => a.getAttribute('href') === '/ota');
+      const btn = document.querySelector('[data-ota-upgrade]');
       return {
         title: document.title,
-        supported: (document.querySelector('[data-ota-supported]')?.innerText || '').trim(),
-        free: (document.querySelector('[data-ota-free]')?.innerText || '').trim(),
-        risk: txt.includes('单分区') && txt.includes('FEL'),
-        empty: !!document.querySelector('.ota-empty'),
+        oneClick: txt.includes('无需其他操作') && txt.includes('登录页') && txt.includes('保留用户配置和用户数据'),
+        noConfirmUi: !document.querySelector('[data-ota-confirm-input]') && !document.querySelector('[data-ota-modal]'),
+        btnText: (btn?.innerText || '').trim(),
+        btnDisabled: btn?.disabled,
         nav: !!nav && (nav.innerText || '').includes('固件升级') && nav.classList.contains('active'),
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
         vw: window.innerWidth, sw: document.documentElement.scrollWidth
       };
     })()`);
-    check('OTA status: supported badge + free space + risk warning + nav active',
-      initial.title === 'firerouter · 固件升级' && initial.supported === '支持 OTA' && initial.free === '5.00 GiB' && initial.risk && initial.empty && initial.nav && !initial.overflow,
+    check('OTA page is one-click: select file + 升级, no confirm modal, lossless wording',
+      initial.title === 'firerouter · 固件升级' && initial.oneClick && initial.noConfirmUi && initial.btnText === '升级' && initial.btnDisabled === true && initial.nav && !initial.overflow,
       JSON.stringify(initial));
 
-    // 1) invalid gzip upload via real XHR → error toast, no staged card
+    // 0) invalid gzip upload via one-click button → error toast, no arm/reboot
     const invalidRes = await evalJs(`(async () => {
       const input = document.querySelector('[data-ota-file]');
       const dt = new DataTransfer();
@@ -163,16 +164,16 @@ try {
       input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 100));
-      const btn = document.querySelector('[data-ota-upload]');
+      const btn = document.querySelector('[data-ota-upgrade]');
       const enabled = btn && !btn.disabled;
       btn.click();
       return { enabled };
     })()`);
-    const badToast = await waitFor(`(() => { const t = Array.from(document.querySelectorAll('.toast.err')).map((e) => e.textContent).join(' | '); return t.includes('gzip') ? t : ''; })()`, 10000);
-    const afterBad = await evalJs(`({ staged: !!document.querySelector('[data-ota-staged]'), uploading: (document.querySelector('[data-ota-upload]')?.innerText || '').includes('上传并校验') })`);
-    check('invalid .img.gz upload shows error toast and keeps no staged firmware', invalidRes.enabled && !!badToast && !afterBad.staged && afterBad.uploading, JSON.stringify({ badToast, afterBad }));
+    const badToast = await waitFor(`(() => { const t = Array.from(document.querySelectorAll('.toast.err')).map((e) => e.textContent).join(' | '); return t.includes('gzip') || t.includes('校验') ? t : ''; })()`, 10000);
+    const afterBad = await evalJs(`({ progress: !!document.querySelector('[data-ota-progress]'), err: (document.querySelector('[data-ota-error]')?.innerText || '').trim() })`);
+    check('invalid .img.gz shows upgrade failure and does not enter progress', invalidRes.enabled && !!badToast && !afterBad.progress && !!afterBad.err, JSON.stringify({ badToast, afterBad }));
 
-    // 2) valid synthetic .img.gz upload via real XHR → staged card + sha
+    // 1) valid synthetic .img.gz: clicking 升级 auto uploads, validates, arms and reboots (no second step)
     const image = makeOtaImage();
     const b64 = image.gz.toString('base64');
     await evalJs(`(async () => {
@@ -185,70 +186,42 @@ try {
       input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 100));
-      const btn = document.querySelector('[data-ota-upload]');
-      btn.click();
+      document.querySelector('[data-ota-upgrade]')?.click();
     })()`);
-    const stagedOk = await waitFor(`!!document.querySelector('[data-ota-staged]')`, 15000);
-    const staged = await evalJs(`(() => {
-      const txt = document.body ? document.body.innerText : '';
-      const flash = document.querySelector('[data-ota-flash]');
-      return {
-        sha: (document.querySelector('[data-ota-staged-sha]')?.innerText || '').trim(),
-        name: txt.includes('FIREROUTER_ui_test.img.gz'),
-        img8m: txt.includes('8.0 MiB'),
-        flashEnabled: !!flash && !flash.disabled,
-        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-        vw: window.innerWidth, sw: document.documentElement.scrollWidth
-      };
-    })()`);
-    check('valid upload stages firmware and enables flash button',
-      stagedOk && staged.sha === image.gzSha && staged.name && staged.img8m && staged.flashEnabled && !staged.overflow,
-      JSON.stringify({ stagedOk, shaMatch: staged.sha === image.gzSha, ...staged }));
+    let arm = null;
+    for (let i = 0; i < 60 && !arm; i++) {
+      await sleep(250);
+      arm = panel.helperRecords().find((r) => r.argv[0] === 'ota-arm' && String(r.argv.join(' ')).includes(image.gzSha));
+    }
+    let reboot = null;
+    for (let i = 0; i < 60 && !reboot; i++) {
+      await sleep(250);
+      reboot = panel.helperRecords().find((r) => r.argv[0] === 'ota-reboot');
+    }
+    const progress = await waitFor(`(() => {
+      const card = document.querySelector('[data-ota-progress]');
+      const stage = (document.querySelector('[data-ota-stage-badge]')?.innerText || '').trim();
+      const text = (document.querySelector('[data-ota-stage-text]')?.innerText || '').trim();
+      return card ? { stage, text, noModal: !document.querySelector('[data-ota-modal]') && !document.querySelector('[data-ota-confirm-input]'), overflow: document.documentElement.scrollWidth > window.innerWidth + 1 } : null;
+    })()`, 10000);
+    check('one click automatically uploads, arms and triggers reboot with progress card (no confirm UI)',
+      !!arm && !!reboot && !!progress && progress.noModal && !progress.overflow,
+      JSON.stringify({ arm: !!arm, reboot: !!reboot, progress }));
     await shot('ui-ota.png');
 
-    // 3) confirm modal: warning text, UPGRADE gate, cancel; never actually flashes
-    await evalJs(`document.querySelector('[data-ota-flash]')?.click()`);
-    const modalOpen = await waitFor(`!!document.querySelector('[data-ota-modal]')`);
-    const modal = await evalJs(`(() => {
-      const m = document.querySelector('[data-ota-modal]');
-      const ok = document.querySelector('[data-ota-confirm-ok]');
-      return {
-        open: !!m,
-        warn: (m?.innerText || '').includes('严禁断电') && (m?.innerText || '').includes('无 A/B') && (m?.innerText || '').includes('FEL'),
-        sha: (m?.innerText || '').includes(${JSON.stringify(image.gzSha)}),
-        disabledBefore: ok ? ok.disabled : null
-      };
-    })()`);
-    check('flash confirm modal warns A/B-less risk and requires UPGRADE', modalOpen && modal.open && modal.warn && modal.sha && modal.disabledBefore === true, JSON.stringify(modal));
-
-    // mobile 390px: modal + page no horizontal overflow
+    // 2) mobile 390px: progress card has no horizontal overflow
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await sleep(350);
     const mobile = await evalJs(`({
       overflow: document.documentElement.scrollWidth > innerWidth + 1,
       vw: innerWidth, sw: document.documentElement.scrollWidth,
-      modal: !!document.querySelector('[data-ota-modal]')
+      progress: !!document.querySelector('[data-ota-progress]')
     })`);
-    check('390px OTA page + confirm modal has no page overflow', mobile.modal && !mobile.overflow, JSON.stringify(mobile));
+    check('390px OTA progress page has no page overflow', mobile.progress && !mobile.overflow, JSON.stringify(mobile));
     await shot('ui-ota-mobile.png');
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(200);
 
-    const confirmGate = await evalJs(`(async () => {
-      const input = document.querySelector('[data-ota-confirm-input]');
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      set.call(input, 'UPGRADE');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 80));
-      const ok = document.querySelector('[data-ota-confirm-ok]');
-      const enabled = ok && !ok.disabled;
-      document.querySelector('[data-ota-confirm-cancel]')?.click();
-      await new Promise((r) => setTimeout(r, 120));
-      return { enabled, closed: !document.querySelector('[data-ota-modal]') };
-    })()`);
-    check('typing UPGRADE enables confirm but cancel closes modal without flashing', confirmGate.enabled && confirmGate.closed, JSON.stringify(confirmGate));
-    const noArm = panel.helperRecords().filter((r) => r.argv[0] === 'ota-arm').length;
-    check('UI test did not arm or reboot (no ota-arm/ota-reboot calls)', noArm === 0 && panel.helperRecords().filter((r) => r.argv[0] === 'ota-reboot').length === 0, `ota-arm=${noArm}`);
     const unexpectedErrors = consoleErrors.filter((e) =>
       !/\/iot\/api\/healthz/.test(e) && !/\/api\/ota\/upload/.test(e));
     check('no unexpected console errors (ignore IoT 503 + expected invalid-upload 400)', unexpectedErrors.length === 0, JSON.stringify(unexpectedErrors));
@@ -303,13 +276,13 @@ try {
     })()`);
     for (let i = 0; i < 40; i++) { await sleep(250); if (await eval2(`location.pathname === '/' && !document.querySelector('.login-btn')`)) break; }
     await send2('Page.navigate', { url: panel2.baseUrl + '/ota' });
-    for (let i = 0; i < 40; i++) { await sleep(250); if (await eval2(`!!document.querySelector('[data-ota-page]') && !!document.querySelector('[data-ota-supported]')`)) break; }
+    for (let i = 0; i < 40; i++) { await sleep(250); if (await eval2(`!!document.querySelector('[data-ota-unsupported]')`)) break; }
     const un = await eval2(`({
       unsupported: !!document.querySelector('[data-ota-unsupported]'),
-      badge: (document.querySelector('[data-ota-supported]')?.innerText || '').trim(),
-      uploadDisabled: !!document.querySelector('[data-ota-upload]')?.disabled
+      fileDisabled: !!document.querySelector('[data-ota-file]')?.disabled,
+      upgradeDisabled: !!document.querySelector('[data-ota-upgrade]')?.disabled
     })`);
-    check('unsupported OTA status shows warning and disables upload', un.unsupported && un.badge === '未启用 OTA' && un.uploadDisabled, JSON.stringify(un));
+    check('unsupported OTA state shows warning and disables file/upgrade controls', un.unsupported && un.fileDisabled && un.upgradeDisabled, JSON.stringify(un));
     try { ws2.close(); } catch {}
   } finally {
     try { chrome2.kill(); } catch {}

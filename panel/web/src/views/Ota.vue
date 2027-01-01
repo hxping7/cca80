@@ -3,317 +3,123 @@
     <div class="page-head">
       <div>
         <h1>固件升级（OTA）</h1>
-        <div class="sub">按部件/分区升级：整盘镜像、仅 rootfs、仅 kernel、仅 bootloader（均支持网页上传与校验，无需拆机或串口）。</div>
+        <div class="sub">选择升级包并点击「升级」，系统会自动完成上传、校验、重启写入和恢复，升级完成后自动重启，等待重新登录即可。</div>
       </div>
       <div class="btn-row">
-        <button class="btn" data-ota-refresh @click="loadStatus()" :disabled="loading || uploading || flashing || rebooting">
+        <button class="btn" data-ota-refresh @click="loadStatus()" :disabled="loading || running">
           <span v-if="loading" class="spinner"></span> 刷新状态
         </button>
       </div>
     </div>
 
     <div v-if="error" class="alert err" data-ota-error>
-      <div class="alert-title">加载失败</div>{{ error }}
+      <div class="alert-title">{{ errorTitle }}</div>{{ error }}
     </div>
 
-    <div v-if="rebooting" class="alert warn" data-ota-rebooting>
-      <div class="alert-title">⏳ 正在重启并执行升级…</div>
+    <div v-if="status && status.pending_armed && !running" class="alert warn" data-ota-armed>
+      <div class="alert-title">⏳ 升级已排队，设备正在等待重启执行</div>
       <div>
-        升级标记已写入。系统重启后会由 initramfs 校验并执行「{{ rebootingKindLabel }}」，升级期间<b>严禁断电或拔卡</b>。
-        完成后会自动重启进入系统，面板会暂时失联；页面正在等待设备重新上线…
+        升级标记已写入；设备重启后会自动完成写入并再次重启，随后进入登录页。
+        如果设备长时间没有自动重启，请断电重新上电一次。
       </div>
     </div>
-    <div v-if="reconnected" class="alert info" data-ota-reconnected>
-      <div class="alert-title">面板已重新连接</div>
-      设备已完成重启并重新上线。请确认系统状态正常；若长时间无法启动，需通过 FEL/串口重新烧录固件。
-    </div>
-    <div v-if="status && status.last_restore" class="alert" :class="status.last_restore.status === 'ok' ? 'info' : 'warn'" data-ota-restore-result>
+
+    <div v-if="status && status.last_restore && !running" class="alert" :class="status.last_restore.status === 'ok' ? 'info' : 'warn'" data-ota-restore-result>
       <div class="alert-title">{{ restoreTitle(status.last_restore) }}</div>
       <div>{{ restoreDetail(status.last_restore) }}</div>
     </div>
 
-    <div v-if="status && status.pending_armed" class="alert warn" data-ota-armed>
-      <div class="alert-title">⚠ 已写入待执行标记：下次重启将执行「{{ stagedKind.label }}」</div>
-      <div>
-        重启后系统不会挂载当前根文件系统，而是由 initramfs 按升级类型执行写入并再次重启。
-        <template v-if="stagedKind.overwritesRootfs">当前模式会替换 rootfs 并自动快照/恢复用户配置；共享文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区，升级后原路径自动恢复，用户数据无损保留。</template>
-        <template v-else>当前模式不会覆盖 rootfs 与用户配置，配置与数据文件保持不变。</template>
-        如不想升级，请在重启前点击「解除写入标记」。
-      </div>
-      <div class="btn-row" style="margin-top:10px">
-        <button class="btn btn-danger" data-ota-disarm @click="doDisarm" :disabled="busy || flashing">
-          {{ busy ? '处理中…' : '解除写入标记' }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="status && !status.supported" class="alert warn" data-ota-unsupported>
-      <div class="alert-title">当前系统未启用 OTA 写入支持</div>
-      <div>
-        缺少 initramfs OTA 钩子（/etc/firerouter/ota/initrd-ready 或 /boot/uInitrd 不存在）。请先通过烧录方式升级到支持 OTA 的新镜像，之后即可在网页内升级。
-      </div>
-    </div>
-
-    <div class="grid-2 ota-top">
-      <!-- 系统与支持状态 -->
-      <section class="card">
-        <div class="card-title">
-          设备状态
-          <span v-if="status" class="badge" :class="status.supported ? 'ok' : 'warn'" data-ota-supported>
-            {{ status.supported ? '支持 OTA' : '未启用 OTA' }}
-          </span>
-        </div>
-        <dl class="kv">
-          <dt>系统版本</dt><dd>{{ (sys && sys.os) || '—' }}</dd>
-          <dt>内核</dt><dd class="mono">{{ (sys && sys.kernel) || '—' }}</dd>
-          <dt>面板版本</dt><dd class="mono">{{ (sys && sys.panel && sys.panel.version) || '—' }}</dd>
-          <dt>eMMC 容量</dt><dd>{{ formatBytes(status && status.disk_bytes) }}</dd>
-          <dt>暂存区可用空间</dt><dd data-ota-free>{{ formatBytes(status && status.free_bytes) }}</dd>
-          <dt>待写入标记</dt>
-          <dd>
-            <span class="badge" :class="status && status.pending_armed ? 'warn' : 'muted'">
-              {{ status && status.pending_armed ? '已写入（待重启执行）' : '未写入' }}
-            </span>
-          </dd>
-        </dl>
-        <div class="hint" style="margin-top:12px">
-          上传的升级包暂存在板载 eMMC 的 <span class="mono">/var/lib/firerouter/ota/</span>，上传完成后立即校验，重启后才真正执行。
-        </div>
-      </section>
-
-      <!-- 上传固件 -->
-      <section class="card">
-        <div class="card-title">第一步：上传升级包</div>
-        <div class="alert warn ota-risk">
-          <b>单分区升级（无 A/B 回滚）：</b>支持多种升级方式：整盘镜像 / 仅 rootfs / 仅 kernel / 仅 bootloader。整盘与仅 rootfs 会替换 rootfs（U-Boot/SPL：整盘模式会更新，仅 rootfs 模式保留）并自动快照/恢复用户配置；仅 kernel 与仅 bootloader 不覆盖 rootfs 与用户配置。升级期间断电或镜像异常可能导致无法启动，需要 FEL/串口重新烧录。整盘/rootfs 模式会把<b>共享目录文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区（p2）并无损保留</b>：首次从旧单分区布局升级会离线缩小旧 rootfs 并把数据迁入 p2，后续升级直接复用，新系统启动时自动挂回原路径；该流程依赖板端已部署新版 OTA initramfs 与 helper（旧版首次升级前需先更新一次）。请确认固件来源可靠并保持供电稳定。
-        </div>
-        <div class="ota-modes">
-          <div class="ota-mode-item"><b>整盘</b><span class="mono">.img.gz</span>：整个 eMMC（U-Boot/SPL + MBR + rootfs），自动保留配置</div>
-          <div class="ota-mode-item"><b>仅 rootfs</b><span class="mono">.rootfs.img.gz</span>：只写 p1 分区，保留 U-Boot/SPL 与 MBR 分区表，自动保留配置</div>
-          <div class="ota-mode-item"><b>仅 kernel</b><span class="mono">.kernel.tar.gz</span>：只替换内核/DTB/initrd/模块与启动链接，rootfs 配置不动</div>
-          <div class="ota-mode-item"><b>仅 bootloader</b><span class="mono">.boot.img.gz</span>：只写 raw bootloader（sector 16..8191），MBR 与 rootfs 不动</div>
-        </div>
-        <div class="form-group">
-          <label>升级包文件（支持 <span class="mono">.img.gz</span> / <span class="mono">.rootfs.img.gz</span> / <span class="mono">.kernel.tar.gz</span> / <span class="mono">.boot.img.gz</span>，最大 {{ status ? Math.floor(status.max_upload_bytes / 1073741824) : 1.5 }} GiB）</label>
-          <input
-            ref="fileInput"
-            type="file"
-            accept=".gz,.img.gz,.rootfs.img.gz,.kernel.tar.gz,.boot.img.gz,application/gzip"
-            data-ota-file
-            :disabled="uploading || flashing || rebooting || !canUpload"
-            @change="onSelectFile"
-          />
-        </div>
-        <div v-if="selectedFile" class="ota-selected" data-ota-selected>
-          <div><b>已选择：</b>{{ selectedFile.name }}</div>
-          <div class="hint">大小：{{ formatBytes(selectedFile.size) }} · 类型：{{ selectedKindLabel }}</div>
-        </div>
-        <div class="form-group">
-          <label>期望的 sha256（可选；填了会与上传文件比对）</label>
-          <input
-            v-model.trim="expectedSha"
-            data-ota-expected-sha
-            class="mono"
-            maxlength="64"
-            placeholder="64 位十六进制，用于校验上传完整性"
-            :disabled="uploading || flashing || rebooting || !canUpload"
-          />
-        </div>
-        <div class="btn-row">
-          <button
-            class="btn btn-primary"
-            data-ota-upload
-            :disabled="!selectedFile || uploading || flashing || rebooting || !canUpload"
-            @click="startUpload"
-          >
-            {{ uploading ? '正在上传并校验…' : '上传并校验升级包' }}
-          </button>
-          <button v-if="uploading" class="btn" data-ota-cancel-upload @click="cancelUpload">取消上传</button>
-          <span v-if="uploadPhase" class="hint" data-ota-upload-phase>{{ uploadPhase }}</span>
-        </div>
-        <div v-if="uploading" class="ota-progress-wrap" data-ota-progress>
-          <div class="ota-progress-bar" data-ota-upload-bar>
-            <div class="ota-progress-fill" :style="{ width: displayPct + '%' }"></div>
-          </div>
-          <div class="hint" data-ota-progress-text>{{ progressHint }}</div>
-        </div>
-        <div class="hint" style="margin-top:8px">
-          升级包由 <span class="mono">build/build-image.sh</span> 自动生成（整盘 <span class="mono">*.img.gz</span>、rootfs <span class="mono">*.rootfs.img.gz</span>、kernel <span class="mono">*.kernel.tar.gz</span>、boot <span class="mono">*.boot.img.gz</span>）；上传及板端解压校验期间请保持当前页面打开。
-        </div>
-      </section>
-    </div>
-
-    <!-- 已上传固件 + 写入 -->
-    <section v-if="status && status.staged" class="card ota-staged" data-ota-staged>
+    <!-- 升级进度：上传 / 校验 / 重启 / 写入，全程无需用户操作 -->
+    <section v-if="running" class="card ota-progress-card" data-ota-progress>
       <div class="card-title">
-        第二步：已上传升级包（校验通过）
-        <span class="badge ok">就绪</span>
-        <span class="badge muted" data-ota-staged-kind>{{ stagedKind.label }}</span>
+        升级进度
+        <span class="badge ok" data-ota-stage-badge>{{ stageLabel }}</span>
       </div>
-      <dl class="kv">
-        <dt>升级类型</dt><dd>{{ stagedKind.label }}</dd>
-        <dt>文件名</dt><dd>{{ status.staged.filename }}</dd>
-        <template v-if="status.staged.kernel_release">
-          <dt>内核版本</dt><dd class="mono">{{ status.staged.kernel_release }}</dd>
-        </template>
-        <dt>压缩包大小</dt><dd>{{ formatBytes(status.staged.size) }}</dd>
-        <dt>压缩包 sha256</dt><dd class="mono ota-sha" data-ota-staged-sha>{{ status.staged.sha256 }}</dd>
-        <dt>解压后载荷大小</dt><dd>{{ formatBytes(status.staged.img_size) }}</dd>
-        <dt>载荷 sha256</dt><dd class="mono ota-sha">{{ status.staged.img_sha256 }}</dd>
-        <dt>上传时间</dt><dd>{{ formatTime(status.staged.uploaded_at) }}</dd>
-      </dl>
-      <div class="alert info" style="margin-top:12px" data-ota-flow-text>
-        {{ stagedKind.flowText }}
+      <div class="ota-progress-bar" :class="{ 'ota-progress-indeterminate': indeterminate }" data-ota-progress-bar>
+        <div class="ota-progress-fill" :style="indeterminate ? {} : { width: progressPct + '%' }"></div>
+      </div>
+      <div class="ota-stage-text" data-ota-stage-text>{{ stageText }}</div>
+      <div v-if="stageHint" class="hint" data-ota-stage-hint>{{ stageHint }}</div>
+      <div class="hint" style="margin-top:8px">
+        升级期间无需任何操作，请保持设备供电并保持当前页面打开；升级完成后会自动重启并跳转到登录页。
+      </div>
+    </section>
+
+    <!-- 一键升级入口 -->
+    <section v-if="!running && stage !== 'done'" class="card ota-upload-card">
+      <div class="card-title">选择升级包</div>
+      <div v-if="status && !status.supported" class="alert warn" data-ota-unsupported>
+        <div class="alert-title">当前系统未启用 OTA 写入支持</div>
+        <div>
+          缺少 initramfs OTA 钩子（/etc/firerouter/ota/initrd-ready 或 /boot/uInitrd 不存在）。请先通过烧录方式升级到支持 OTA 的新镜像，之后即可在网页内升级。
+        </div>
+      </div>
+      <div class="form-group">
+        <label>
+          固件包（支持整盘 <span class="mono">.img.gz</span> / 仅 rootfs <span class="mono">.rootfs.img.gz</span> /
+          仅 kernel <span class="mono">.kernel.tar.gz</span> / 仅 bootloader <span class="mono">.boot.img.gz</span>，
+          最大 {{ maxUploadLabel }}）
+        </label>
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".gz,.img.gz,.rootfs.img.gz,.kernel.tar.gz,.boot.img.gz,application/gzip"
+          data-ota-file
+          :disabled="!canUpgrade || running"
+          @change="onSelectFile"
+        />
+      </div>
+      <div v-if="selectedFile" class="ota-selected" data-ota-selected>
+        <div><b>已选择：</b>{{ selectedFile.name }}</div>
+        <div class="hint">大小：{{ formatBytes(selectedFile.size) }} · 类型：{{ selectedKindLabel }}</div>
       </div>
       <div class="btn-row">
         <button
-          class="btn btn-danger"
-          data-ota-flash
-          :disabled="busy || flashing || rebooting || uploading || !status.supported || status.pending_armed"
-          @click="openFlash"
+          class="btn btn-primary ota-start-btn"
+          data-ota-upgrade
+          :disabled="!selectedFile || !canUpgrade || running"
+          @click="startUpgrade"
         >
-          {{ stagedKind.flashBtn }}
-        </button>
-        <button
-          class="btn"
-          data-ota-delete
-          :disabled="busy || flashing || rebooting || uploading || status.pending_armed"
-          @click="doDelete"
-        >
-          删除已上传升级包
+          {{ stage === 'error' ? '重新升级' : '升级' }}
         </button>
       </div>
-    </section>
-    <section v-else class="card ota-empty">
-      <div class="card-title">第二步：执行升级</div>
-      <div class="empty">尚未上传升级包。上传并通过校验后，可在这里确认并执行升级。</div>
-    </section>
-
-    <!-- 二次确认弹窗 -->
-    <div v-if="modalOpen" class="modal-mask" @click.self="closeFlash" data-ota-modal>
-      <div class="modal ota-modal">
-        <h3>{{ stagedKind.modalTitle }}</h3>
-        <div class="alert warn">
-          <div class="alert-title">{{ stagedKind.modalHead }}</div>
-          <ul class="ota-warn-list">
-            <li v-for="(line, idx) in stagedKind.modalBullets" :key="idx">{{ line }}</li>
-          </ul>
-        </div>
-        <dl class="kv">
-          <dt>升级类型</dt><dd>{{ stagedKind.label }}</dd>
-          <dt>升级包</dt><dd>{{ status && status.staged && status.staged.filename }}</dd>
-          <template v-if="status && status.staged && status.staged.kernel_release">
-            <dt>内核版本</dt><dd class="mono">{{ status.staged.kernel_release }}</dd>
-          </template>
-          <dt>压缩包 sha256</dt><dd class="mono ota-sha">{{ status && status.staged && status.staged.sha256 }}</dd>
-        </dl>
-        <div class="form-group" style="margin-top:12px">
-          <label>请输入 <b class="mono">UPGRADE</b> 以确认写入</label>
-          <input
-            v-model="confirmText"
-            data-ota-confirm-input
-            class="mono"
-            placeholder="UPGRADE"
-            autocomplete="off"
-            :disabled="flashing"
-            @keyup.enter="doFlash"
-          />
-        </div>
-        <div v-if="flashing" class="ota-flash-progress" data-ota-flash-progress>
-          <div class="ota-progress-bar ota-progress-indeterminate" data-ota-flash-bar>
-            <div class="ota-progress-fill"></div>
-          </div>
-          <div class="hint" data-ota-flash-progress-text>
-            正在重新校验暂存升级包并写入升级标记…大包约需数秒至数十秒，请勿断电或关闭页面。
-          </div>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" data-ota-confirm-cancel @click="closeFlash" :disabled="flashing">取消</button>
-          <button
-            type="button"
-            class="btn btn-danger"
-            data-ota-confirm-ok
-            :disabled="flashing || confirmText.trim() !== 'UPGRADE'"
-            @click="doFlash"
-          >
-            {{ flashing ? '正在写入升级标记…' : '确认写入并重启' }}
-          </button>
-        </div>
+      <div class="hint ota-note">
+        点击「升级」后无需其他操作：系统会自动上传并校验固件包、写入升级标记并重启，在升级模式中完成系统写入与配置/数据恢复，随后自动重启进入新系统；完成后页面会自动跳转到登录页。
+        整盘/rootfs 升级会保留用户配置和用户数据（独立数据分区）；整个过程约 2–5 分钟，期间请保持供电，切勿断电或关闭页面。
       </div>
-    </div>
+    </section>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { otaApi, systemApi } from '../api.js'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
+import { otaApi } from '../api.js'
+import { logout } from '../state/auth.js'
 import { toast, errToast } from '../utils/toast.js'
+
+const router = useRouter()
 
 const KIND_META = {
   full: {
     label: '完整镜像（U-Boot/SPL + MBR + rootfs）',
     short: '整盘镜像升级',
     overwritesRootfs: true,
-    flashBtn: '写入 eMMC 并重启…',
-    modalTitle: '确认写入 eMMC 并重启？',
-    modalHead: '⚠ 此操作将覆盖整个 eMMC，不可撤销',
-    flowText: '点击「写入 eMMC 并重启…」后：系统会先把当前用户配置快照到内存，写入升级标记并在约 1–2 秒后重启；initramfs 把固件流式写入整个 eMMC 后，再挂载新系统并把配置恢复进去，最后自动重启。全程约 2–5 分钟，期间严禁断电。',
-    modalBullets: [
-      '系统将重启进入 initramfs，把解压后的镜像写入整个 eMMC（单分区，无 A/B 回滚分区）。',
-      '写入前会自动把当前用户配置快照到内存，写入后恢复到新系统：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留。共享文件、站点附件、音乐音频、备份与代理运行数据会保存在独立数据分区（p2）并无损保留：首次升级会离线缩小旧 rootfs 并把数据迁入 p2，之后升级直接复用，新系统启动时自动挂回原路径。该无损流程依赖板端新版 OTA initramfs/helper。',
-      '配置保留依赖板端已安装新版 OTA initramfs（含配置快照/恢复）；从旧版本首次升级前请先部署一次新版 initramfs，否则会恢复默认配置。',
-      '写入过程约 2–4 分钟，严禁断电、断电重启或拔掉电源；写入完成后会自动重启。',
-      '重启期间面板/SSH 会断开，WiFi 不会广播；属于正常现象，请等待设备重新上线。',
-      '若写入中断或镜像异常，设备可能无法启动，需要 FEL/串口重新烧录。',
-    ],
   },
   rootfs: {
     label: '仅 rootfs 分区（p1，保留 U-Boot/SPL 与 MBR）',
     short: '仅 rootfs 升级',
     overwritesRootfs: true,
-    flashBtn: '写入 rootfs 分区并重启…',
-    modalTitle: '确认仅写入 rootfs 分区并重启？',
-    modalHead: '⚠ 此操作仅覆盖 rootfs 分区（p1），不可撤销',
-    flowText: '点击「写入 rootfs 分区并重启…」后：系统先把当前用户配置快照到内存，写入升级标记并在约 1–2 秒后重启；initramfs 仅把镜像写入 p1 rootfs 分区，不触碰 raw bootloader（U-Boot/SPL）与 MBR 分区表，再挂载新 rootfs 并把配置恢复进去，最后自动重启。全程约 2–5 分钟，期间严禁断电。',
-    modalBullets: [
-      '系统将重启进入 initramfs，只把 .rootfs.img.gz 解压写入 p1 rootfs 分区；raw bootloader（U-Boot/SPL）与 MBR 分区表保持不变（单分区布局，无 A/B 回滚分区）。',
-      '写入前会自动把当前用户配置快照到内存，写入后恢复到新 rootfs：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留。共享文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区（p2）并无损保留：首次升级会离线缩小旧 rootfs 并把数据迁入 p2，之后升级直接复用，新系统启动时自动挂回原路径。该无损流程依赖板端新版 OTA initramfs/helper。',
-      '配置保留依赖板端已安装新版 OTA initramfs（含配置快照/恢复）；从旧版本首次升级前请先部署一次新版 initramfs，否则会恢复默认配置。',
-      '写入过程约 2–4 分钟，严禁断电、断电重启或拔掉电源；写入完成后会自动重启。',
-      '重启期间面板/SSH 会断开，WiFi 不会广播；属于正常现象，请等待设备重新上线。',
-      '若写入中断或镜像异常，设备可能无法启动，需要 FEL/串口重新烧录。',
-    ],
   },
   kernel: {
     label: '仅 kernel（内核 + DTB + initrd + 模块）',
     short: '仅 kernel 升级',
     overwritesRootfs: false,
-    flashBtn: '升级 kernel 并重启…',
-    modalTitle: '确认仅升级 kernel 并重启？',
-    modalHead: '⚠ 此操作仅替换内核组件，不可撤销',
-    flowText: '点击「升级 kernel 并重启…」后：系统写入升级标记并在约 1–2 秒后重启；initramfs 把 kernel 升级包解压到 p1 临时目录并逐项替换 /boot 内核/DTB/initrd 与 /lib/modules/<kver>，原子切换 zImage/uInitrd/dtb 符号链接后自动重启。rootfs 其余文件与用户配置完全不动。全程约 1–2 分钟，期间严禁断电。',
-    modalBullets: [
-      '系统将重启进入 initramfs，仅把内核/DTB/initrd 与 /lib/modules/<kver> 替换到 p1 分区，并切换 boot/zImage、boot/uInitrd、boot/dtb 符号链接；rootfs 其余文件保持不变（单分区，无 A/B 回滚分区）。',
-      '不会覆盖用户配置、共享数据、站点或音乐文件：WiFi/管理 IP/面板账号/SSH/共享/IoT/代理/蓝牙等配置完全保留。',
-      '升级前会校验内核包结构与 sha256，替换失败会自动回滚旧内核；若新内核无法启动，需要串口/FEL 恢复（无 A/B 启动回退）。',
-      '升级过程约 1–2 分钟，严禁断电、断电重启或拔掉电源；完成后会自动重启。',
-      '若写入中断或镜像异常，设备可能无法启动，需要 FEL/串口重新烧录。',
-    ],
   },
   boot: {
     label: '仅 bootloader（U-Boot/SPL raw 区）',
     short: '仅 bootloader 升级',
     overwritesRootfs: false,
-    flashBtn: '升级 bootloader 并重启…',
-    modalTitle: '确认仅升级 bootloader 并重启？',
-    modalHead: '⚠ 此操作仅更新 raw bootloader 区域，不可撤销',
-    flowText: '点击「升级 bootloader 并重启…」后：系统写入升级标记并在约 1–2 秒后重启；initramfs 校验 sha256 后仅写入 raw bootloader 区域（sector 16..8191），不改动 MBR 分区表与 rootfs，完成后自动重启。全程约 10–30 秒，期间严禁断电。',
-    modalBullets: [
-      '系统将重启进入 initramfs，仅更新 raw bootloader 区域（sector 16..8191，约 4 MiB）；MBR 分区表（sector 0）与 p1 rootfs 保持不变。',
-      '不会改动 rootfs 与用户配置/数据文件：WiFi、管理 IP、面板账号、SSH、共享、IoT、代理、蓝牙等全部保留。',
-      '升级前会校验载荷结构与 sha256，写入失败会尝试恢复旧 bootloader；若 bootloader 损坏或无法启动，需要 FEL/串口重新烧录（单分区无 A/B 回滚）。',
-      '过程约 10–30 秒，严禁断电、断电重启或拔掉电源；完成后会自动重启。',
-    ],
   },
 }
 
@@ -330,41 +136,65 @@ function metaFor(kind) {
 }
 
 const status = ref(null)
-const sys = ref(null)
 const loading = ref(false)
 const error = ref('')
+const errorTitle = ref('加载失败')
 
 const fileInput = ref(null)
 const selectedFile = ref(null)
-const expectedSha = ref('')
-const uploading = ref(false)
+
+// 阶段：idle / uploading / validating / arming / rebooting / writing / done / error
+const stage = ref('idle')
 const uploadPct = ref(0)
-const uploadPhase = ref('')
-const uploadStage = ref('upload') // upload | validate
 const validatePct = ref(0)
 const validateBytes = ref(0)
 const validateTotal = ref(0)
 const validateElapsedMs = ref(0)
-
-const busy = ref(false)
-const modalOpen = ref(false)
-const confirmText = ref('')
-const flashing = ref(false)
-const rebooting = ref(false)
-const reconnected = ref(false)
-const rebootingKindLabel = ref('升级')
+const upgradingKind = ref('full')
+const beforeRestoreKey = ref('')
 
 let currentXhr = null
-let pollTimer = null
 let progressTimer = null
+let progressSeq = 0
 let progressPolling = false
+let pollTimer = null
+let monitorBusy = false
+let sawOffline = false
+let monitorStartedAt = 0
 
-const canUpload = computed(() => !!status.value && status.value.supported && !status.value.pending_armed)
-const stagedKind = computed(() => metaFor(status.value && status.value.staged && status.value.staged.kind))
+const running = computed(() => ['uploading', 'validating', 'arming', 'rebooting', 'writing'].includes(stage.value))
+const canUpgrade = computed(() => !!status.value && status.value.supported && !status.value.pending_armed)
 const selectedKindLabel = computed(() => selectedFile.value ? metaFor(kindFromName(selectedFile.value.name)).short : '—')
-const displayPct = computed(() => uploadStage.value === 'validate' ? validatePct.value : uploadPct.value)
+const maxUploadLabel = computed(() => formatBytes(status.value ? status.value.max_upload_bytes : 1536 * 1024 * 1024))
+const indeterminate = computed(() => ['arming', 'rebooting', 'writing'].includes(stage.value))
+const progressPct = computed(() => {
+  if (stage.value === 'uploading') return uploadPct.value
+  if (stage.value === 'validating') return validatePct.value
+  return 100
+})
+const stageLabel = computed(() => {
+  switch (stage.value) {
+    case 'uploading': return '上传中 ' + uploadPct.value + '%'
+    case 'validating': return '校验中 ' + validatePct.value + '%'
+    case 'arming': return '准备升级'
+    case 'rebooting': return '重启中'
+    case 'writing': return '写入中'
+    case 'done': return '已完成'
+    default: return ''
+  }
+})
+const stageText = computed(() => {
+  switch (stage.value) {
+    case 'uploading': return '正在上传升级包 ' + uploadPct.value + '%'
+    case 'validating': return '正在校验升级包 ' + validatePct.value + '%'
+    case 'arming': return '校验通过，正在准备升级并写入升级标记…'
+    case 'rebooting': return '升级准备完成，系统正在重启进入升级模式…'
+    case 'writing': return '设备正在写入新系统并恢复配置与数据，请保持供电…'
+    default: return ''
+  }
+})
 const validateEtaText = computed(() => {
-  if (uploadStage.value !== 'validate') return ''
+  if (stage.value !== 'validating') return ''
   if (!validateElapsedMs.value || validateBytes.value <= 0 || validateTotal.value <= validateBytes.value) return ''
   const rate = validateBytes.value / (validateElapsedMs.value / 1000)
   if (!isFinite(rate) || rate <= 0) return ''
@@ -373,18 +203,30 @@ const validateEtaText = computed(() => {
   if (sec < 60) return sec + ' 秒'
   return Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
 })
-const progressHint = computed(() => {
-  if (uploadStage.value === 'validate') {
-    let s = '板端解压校验 ' + validatePct.value + '%'
-    if (validateTotal.value > 0) {
-      s += ' · 已读取 ' + formatBytes(validateBytes.value) + ' / ' + formatBytes(validateTotal.value)
+const stageHint = computed(() => {
+  const kindMeta = metaFor(upgradingKind.value)
+  switch (stage.value) {
+    case 'uploading':
+      if (uploadPct.value >= 99) return '压缩包上传完成，等待板端开始解压校验…'
+      return '上传完成后会自动校验并继续升级，无需其他操作。'
+    case 'validating': {
+      let s = ''
+      if (validateTotal.value > 0) {
+        s += '已读取 ' + formatBytes(validateBytes.value) + ' / ' + formatBytes(validateTotal.value)
+      }
+      if (validateEtaText.value) s += (s ? ' · ' : '') + '预计还需 ' + validateEtaText.value
+      else if (!s) s = '整盘/rootfs 大包在 A80 上约需 5–10 分钟'
+      return s + ' · 校验完成后将自动重启升级，请保持页面打开。'
     }
-    if (validateEtaText.value) s += ' · 预计还需 ' + validateEtaText.value
-    else s += ' · 整盘/rootfs 大包在 A80 上约需 5–10 分钟，请保持页面打开'
-    return s
+    case 'arming':
+      return '正在板端重新校验暂存包并写入升级标记（约 1–2 分钟），随后会自动重启。'
+    case 'rebooting':
+      return '设备即将离线并进入升级模式，请耐心等待。'
+    case 'writing':
+      return '设备已离线进入升级流程（' + kindMeta.short + '），预计 2–5 分钟；完成后会自动重启并跳转到登录页。'
+    default:
+      return ''
   }
-  if (uploadPct.value >= 99) return '压缩包上传完成，等待板端开始解压校验…'
-  return uploadPct.value + '% · 正在上传压缩包（上传完成后将在板端解压校验整包）'
 })
 
 function formatBytes(n) {
@@ -400,6 +242,11 @@ function formatTime(s) {
   if (!s) return '—'
   const d = new Date(s)
   return isNaN(d.getTime()) ? s : d.toLocaleString()
+}
+
+function restoreKey(r) {
+  if (!r) return ''
+  return [r.time || '', r.status || '', r.mode || '', r.kernel_release || '', String(r.restored_files || 0), r.data_preserved ? '1' : '0'].join('|')
 }
 
 function restoreTitle(r) {
@@ -441,34 +288,19 @@ async function loadStatus(opts = {}) {
   const quiet = !!(opts && opts.quiet)
   if (!quiet) {
     loading.value = true
-    error.value = ''
+    if (!error.value) errorTitle.value = '加载失败'
   }
-  let st = null
-  let sysErr = null
   try {
-    st = await otaApi.status()
+    const st = await otaApi.status()
     status.value = st
-    if (rebooting.value) {
-      // 设备重新上线：退出等待状态并停止轮询。
-      rebooting.value = false
-      flashing.value = false
-      reconnected.value = true
-      stopPoll()
-      toast('设备已重新上线，请确认升级结果', 'ok', 4500)
-    }
   } catch (e) {
-    if (!quiet) error.value = e.message
-    if (rebooting.value) return // 重启期间连接失败属于预期，继续轮询
-  }
-  if (!quiet) {
-    try {
-      sys.value = await systemApi.status()
-    } catch (e) {
-      sysErr = e
+    if (!quiet && !running.value) {
+      errorTitle.value = '加载失败'
+      error.value = e.message
     }
-    if (sysErr && !error.value && !status.value) error.value = sysErr.message
+  } finally {
+    if (!quiet) loading.value = false
   }
-  if (!quiet) loading.value = false
 }
 
 function onSelectFile(ev) {
@@ -489,19 +321,17 @@ function onSelectFile(ev) {
     if (fileInput.value) fileInput.value.value = ''
     return
   }
+  error.value = ''
   selectedFile.value = f
 }
 
 function resetUploadProgress() {
   uploadPct.value = 0
-  uploadStage.value = 'upload'
   validatePct.value = 0
   validateBytes.value = 0
   validateTotal.value = 0
   validateElapsedMs.value = 0
 }
-
-let progressSeq = 0
 
 function stopUploadProgressPoll() {
   progressSeq++
@@ -519,16 +349,11 @@ async function pollUploadProgress(seq) {
     const p = await otaApi.uploadProgress()
     if (seq !== progressSeq || !p) return
     if (p.phase === 'validating' || p.phase === 'finishing' || p.phase === 'done') {
-      if (uploadStage.value !== 'validate') {
-        uploadStage.value = 'validate'
-        uploadPhase.value = '上传完成，正在板端解压校验升级包…'
-      }
+      if (stage.value === 'uploading' || stage.value === 'validating') stage.value = 'validating'
       validateBytes.value = Number(p.bytes) || 0
       validateTotal.value = Number(p.total) || 0
       validateElapsedMs.value = Number(p.elapsed_ms) || 0
       validatePct.value = p.phase === 'done' ? 100 : Math.max(0, Math.min(100, Number(p.percent) || 0))
-    } else if (p.phase === 'error' && uploadStage.value === 'validate') {
-      uploadPhase.value = '升级包校验失败：' + (p.error || p.message || '未知错误')
     }
   } catch (_) {
     // 轮询失败不打断上传；XHR 请求会返回真实错误
@@ -545,146 +370,165 @@ function startUploadProgressPoll(seq) {
   pollUploadProgress(seq)
 }
 
-async function startUpload() {
-  if (!selectedFile.value) {
+async function startUpgrade() {
+  if (!selectedFile.value || running.value) {
     toast('请先选择升级包文件', 'warn')
     return
   }
-  const expected = expectedSha.value.trim().toLowerCase()
-  if (expected && !/^[0-9a-f]{64}$/.test(expected)) {
-    toast('期望的 sha256 需为 64 位十六进制字符串', 'err')
+  if (!status.value || !status.value.supported) {
+    toast('当前系统未启用 OTA 写入支持', 'err')
+    return
+  }
+  if (status.value.pending_armed) {
+    toast('已有待执行的升级标记，请等待设备重启执行', 'warn')
     return
   }
   const kind = kindFromName(selectedFile.value.name)
-  uploading.value = true
+  if (!kind) {
+    toast('仅支持 .img.gz / .rootfs.img.gz / .kernel.tar.gz / .boot.img.gz 升级包', 'err')
+    return
+  }
+  const before = status.value.last_restore
+  beforeRestoreKey.value = restoreKey(before)
+  upgradingKind.value = kind
+  error.value = ''
+  errorTitle.value = '升级失败'
   stopUploadProgressPoll()
-  const seq = ++progressSeq
   resetUploadProgress()
-  uploadPhase.value = '正在上传升级包…'
+  const seq = ++progressSeq
+  stage.value = 'uploading'
+
+  let staged = null
   try {
-    await otaApi.upload(
+    const res = await otaApi.upload(
       selectedFile.value,
-      expected,
+      '',
       (p) => {
         uploadPct.value = p
-        if (p >= 99) {
-          startUploadProgressPoll(seq)
-          if (uploadStage.value !== 'validate') {
-            uploadPhase.value = kind === 'kernel'
-              ? '上传完成，正在校验内核升级包…'
-              : (kind === 'boot' ? '上传完成，正在校验 bootloader 载荷…' : '上传完成，正在板端解压校验升级包…')
-          }
-        }
+        if (p >= 99) startUploadProgressPoll(seq)
       },
       (xhr) => { currentXhr = xhr }
     )
     stopUploadProgressPoll()
-    toast('升级包上传并校验通过，可继续执行升级', 'ok', 4500)
+    staged = res && res.staged
+    if (!staged || !staged.sha256 || !staged.img_sha256) {
+      throw new Error('上传响应缺少暂存固件信息，请重试')
+    }
+    upgradingKind.value = staged.kind || kind
+    // 上传与校验已通过：自动写入升级标记并触发重启，无需用户再次确认。
+    stage.value = 'arming'
+    await otaApi.flash(staged.sha256, staged.img_sha256)
     selectedFile.value = null
-    expectedSha.value = ''
     if (fileInput.value) fileInput.value.value = ''
-    uploadPhase.value = ''
-    resetUploadProgress()
-    await loadStatus({ quiet: true })
+    stage.value = 'rebooting'
+    startMonitor()
   } catch (e) {
+    stopUploadProgressPoll()
     if (e && e.code === 'aborted') toast('已取消上传', 'warn')
     else errToast(e)
-    uploadPhase.value = ''
-    resetUploadProgress()
+    errorTitle.value = '升级失败'
+    error.value = (e && e.message) || '升级失败，请重试'
+    stage.value = 'error'
   } finally {
-    stopUploadProgressPoll()
-    uploading.value = false
     currentXhr = null
   }
 }
 
-function cancelUpload() {
-  if (currentXhr) {
-    try { currentXhr.abort() } catch (_) {}
-  }
-}
-
-function openFlash() {
-  if (!status.value || !status.value.staged) return
-  confirmText.value = ''
-  modalOpen.value = true
-}
-
-function closeFlash() {
-  if (flashing.value) return
-  modalOpen.value = false
-}
-
-async function doFlash() {
-  if (!status.value || !status.value.staged) return
-  if (confirmText.value.trim() !== 'UPGRADE') {
-    toast('请输入 UPGRADE 确认写入', 'warn')
-    return
-  }
-  const meta = metaFor(status.value.staged.kind)
-  flashing.value = true
-  try {
-    await otaApi.flash(status.value.staged.sha256, status.value.staged.img_sha256)
-    modalOpen.value = false
-    rebootingKindLabel.value = meta.label
-    rebooting.value = true
-    reconnected.value = false
-    toast('升级标记已写入，系统即将重启并执行「' + meta.short + '」，请勿断电', 'ok', 5000)
-    startPoll()
-  } catch (e) {
-    errToast(e)
-    flashing.value = false
-  }
-  // 成功后保持 flashing=true 直到重启/刷新，避免重复提交
-}
-
-async function doDisarm() {
-  busy.value = true
-  try {
-    await otaApi.disarm()
-    toast('已解除升级标记', 'ok')
-    await loadStatus({ quiet: true })
-  } catch (e) {
-    errToast(e)
-  } finally {
-    busy.value = false
-  }
-}
-
-async function doDelete() {
-  if (!window.confirm('确定删除已上传的升级包？删除后需要重新上传。')) return
-  busy.value = true
-  try {
-    await otaApi.deleteFirmware()
-    toast('已删除已上传升级包', 'ok')
-    await loadStatus({ quiet: true })
-  } catch (e) {
-    errToast(e)
-  } finally {
-    busy.value = false
-  }
-}
-
-function startPoll() {
-  stopPoll()
-  pollTimer = setInterval(() => {
-    if (rebooting.value) loadStatus({ quiet: true })
-  }, 5000)
-}
-
-function stopPoll() {
+function stopMonitor() {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  monitorBusy = false
+}
+
+function startMonitor() {
+  stopMonitor()
+  sawOffline = false
+  monitorStartedAt = Date.now()
+  pollTimer = setInterval(monitorTick, 2000)
+  monitorTick()
+}
+
+function setLoginNotice() {
+  try {
+    sessionStorage.setItem('firerouter_login_notice', '固件升级完成，设备已重新上线，请重新登录。')
+  } catch (_) {}
+}
+
+async function finishSuccess() {
+  stopMonitor()
+  stage.value = 'done'
+  setLoginNotice()
+  await logout()
+  router.replace('/login')
+}
+
+async function monitorTick() {
+  if (monitorBusy || !running.value) return
+  if (stage.value !== 'rebooting' && stage.value !== 'writing') return
+  monitorBusy = true
+  try {
+    let st
+    try {
+      st = await otaApi.status()
+    } catch (e) {
+      if (e && e.status === 401) {
+        // 新系统会话失效：页面会由全局 401 处理跳转登录，这里补上完成提示。
+        setLoginNotice()
+        stopMonitor()
+        stage.value = 'done'
+        return
+      }
+      // 重启/写入期间连接失败属于预期，标记已进入离线写入阶段并继续等待。
+      sawOffline = true
+      if (stage.value === 'rebooting' || stage.value === 'writing') stage.value = 'writing'
+      return
+    }
+    if (!sawOffline) {
+      // 仍是重启前旧系统：等待它真正离线。
+      if (Date.now() - monitorStartedAt > 45000) {
+        if (restoreKey(st && st.last_restore) !== beforeRestoreKey.value && st && !st.pending_armed) {
+          await finishSuccess()
+          return
+        }
+        errorTitle.value = '升级失败'
+        error.value = '设备未按预期进入升级重启，请检查设备状态后重试。'
+        stage.value = 'error'
+        stopMonitor()
+      }
+      return
+    }
+    // 设备重新上线：核对是否产生了新的升级结果。
+    const newResult = st && st.last_restore && restoreKey(st.last_restore) !== beforeRestoreKey.value
+    if (newResult && !st.pending_armed) {
+      await finishSuccess()
+      return
+    }
+    errorTitle.value = '升级失败'
+    error.value = '设备已重新上线，但未检测到本次升级完成结果；请查看设备状态后重新升级。'
+    stage.value = 'error'
+    stopMonitor()
+    status.value = st
+  } finally {
+    monitorBusy = false
+  }
 }
 
 function beforeUnloadHandler(e) {
-  if (uploading.value || flashing.value) {
+  if (running.value) {
     e.preventDefault()
     e.returnValue = ''
   }
 }
+
+onBeforeRouteLeave(() => {
+  if (running.value) {
+    toast('固件升级进行中，请等待完成后再离开此页面', 'warn')
+    return false
+  }
+  return true
+})
 
 onMounted(() => {
   loadStatus()
@@ -692,7 +536,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  stopPoll()
+  stopMonitor()
   stopUploadProgressPoll()
   if (currentXhr) {
     try { currentXhr.abort() } catch (_) {}
@@ -702,50 +546,19 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ota-top { align-items: start; }
-.ota-top .card { margin-top: 0; height: 100%; box-sizing: border-box; }
-.ota-risk { margin-bottom: 14px; }
-.ota-modes {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  margin-bottom: 12px;
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-  line-height: 1.55;
-}
-.ota-mode-item { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
-.ota-mode-item b { flex: 0 0 auto; }
-.ota-mode-item span { word-break: break-all; }
-.ota-selected {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  margin-bottom: 12px;
-  word-break: break-all;
-}
-.ota-progress-wrap { margin-top: 12px; }
+.ota-progress-card { margin-top: 16px; }
 .ota-progress-bar {
-  height: 8px;
+  height: 10px;
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
+  margin-top: 6px;
 }
 .ota-progress-fill {
   height: 100%;
   background: var(--accent-2);
   transition: width .2s ease;
-}
-.ota-flash-progress {
-  margin-top: 12px;
-  padding: 10px 12px;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
 }
 .ota-progress-indeterminate .ota-progress-fill {
   width: 38%;
@@ -756,17 +569,27 @@ onBeforeUnmount(() => {
   0% { transform: translateX(-120%); }
   100% { transform: translateX(320%); }
 }
-.ota-sha {
-  font-size: 12px;
-  word-break: break-all;
-  line-height: 1.5;
+.ota-stage-text {
+  margin-top: 12px;
+  font-weight: 600;
+  line-height: 1.6;
 }
-.ota-staged .kv dd { word-break: break-word; }
-.ota-empty { margin-top: 16px; }
-.ota-modal { max-width: 620px; width: 92vw; }
-.ota-warn-list { margin: 8px 0 0 18px; padding: 0; line-height: 1.75; }
+.ota-upload-card { margin-top: 16px; }
+.ota-selected {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  word-break: break-all;
+}
+.ota-start-btn {
+  min-width: 132px;
+  min-height: 40px;
+  font-weight: 600;
+}
+.ota-note { margin-top: 12px; line-height: 1.7; }
 @media (max-width: 760px) {
-  .ota-top .card { height: auto; }
-  .ota-sha { font-size: 11px; }
+  .ota-start-btn { width: 100%; }
 }
 </style>

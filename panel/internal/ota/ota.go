@@ -1017,7 +1017,8 @@ func (s *Service) Arm(ctx context.Context, sha, imgSHA string) error {
 		args = append(args, "--kernel-release", st.KernelRelease)
 	}
 	var out map[string]any
-	if err := s.hc.Call(ctx, &out, "ota-arm", args...); err != nil {
+	// ota-arm 会在板端重新读取并计算数 GB 暂存包的 sha256，A80 上可超过 helper 默认 45s 超时。
+	if err := s.hc.CallWithTimeout(ctx, 6*time.Minute, &out, "ota-arm", args...); err != nil {
 		return err
 	}
 	return nil

@@ -91,8 +91,14 @@ func New(cfg Config) *Client {
 // Available 透传配置可用性。
 func (c *Client) Available() bool { return c.cfg.Available() }
 
-// call 执行 helper 子命令并解析通用返回体。
+// call 执行 helper 子命令并解析通用返回体（使用客户端默认超时）。
 func (c *Client) call(ctx context.Context, subcmd string, args ...string) (*Result, error) {
+	return c.callWithTimeout(ctx, 0, subcmd, args...)
+}
+
+// callWithTimeout 与 call 相同，但允许调用方覆盖总超时（timeout<=0 用默认值）。
+// 大文件 ota-arm 需要在板端重新计算数 GB 升级包的 sha256，45s 默认超时不够。
+func (c *Client) callWithTimeout(ctx context.Context, timeout time.Duration, subcmd string, args ...string) (*Result, error) {
 	if !c.cfg.Available() {
 		return nil, ErrUnavailable
 	}
@@ -105,7 +111,10 @@ func (c *Client) call(ctx context.Context, subcmd string, args ...string) (*Resu
 	// 若沿用请求 ctx，exec.CommandContext 会在客户端断开时杀掉 helper，导致配置半应用或未写 pending。
 	// 保留请求 ctx 的 value，但去掉取消/截止时间，并统一使用 helper 自身的总超时。
 	base := context.WithoutCancel(ctx)
-	runCtx, cancel := context.WithTimeout(base, c.cfg.Timeout)
+	if timeout <= 0 {
+		timeout = c.cfg.Timeout
+	}
+	runCtx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, name, callArgs...)
 	var stdout, stderr strings.Builder
@@ -168,7 +177,12 @@ func parseBody(body string) *Result {
 
 // Call 执行子命令并把结果 JSON 反序列化到 out（可为 nil）。
 func (c *Client) Call(ctx context.Context, out any, subcmd string, args ...string) error {
-	res, err := c.call(ctx, subcmd, args...)
+	return c.CallWithTimeout(ctx, 0, out, subcmd, args...)
+}
+
+// CallWithTimeout 执行子命令并覆盖 helper 总超时；timeout<=0 时使用客户端默认超时。
+func (c *Client) CallWithTimeout(ctx context.Context, timeout time.Duration, out any, subcmd string, args ...string) error {
+	res, err := c.callWithTimeout(ctx, timeout, subcmd, args...)
 	if err != nil {
 		return err
 	}
