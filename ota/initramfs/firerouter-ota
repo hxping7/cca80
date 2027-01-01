@@ -324,6 +324,23 @@ prepare_data_partition() {
     fi
 
     if [ "$SHRINK_NEEDED" = "true" ]; then
+        # 首次迁移要把旧 p1 从整盘缩到数据分区起点之前（3 GiB）。旧 rootfs 里
+        # 刚上传的暂存包约 0.75 GiB，已完整拷入 RAM 且 sha256 校验通过，不再需要；
+        # 若不先释放它，ext4 最小可缩尺寸会大于 3 GiB 目标，resize2fs 直接拒绝
+        # （实测 "New size smaller than minimum (946140)" vs 目标 785408 块）。
+        # 这里直接截断旧 rootfs 上的暂存包文件（initramfs 无 rm，用 shell 重定向），
+        # 只动暂存文件，不触碰系统与用户数据；失败则中止升级，旧系统仍可启动。
+        if ! mount_rw; then
+            ota_fail "firerouter OTA: cannot mount old rootfs rw to release staged package before shrink"
+            return 1
+        fi
+        : > "$SRC_DIR$IMG_SRC_REL" 2>/dev/null
+        sync
+        if ! umount_retry "$SRC_DIR"; then
+            ota_fail "firerouter OTA: cannot unmount old rootfs after releasing staged package"
+            return 1
+        fi
+        ota_diag "staged package on p1 truncated to free space for offline shrink"
         log_begin_msg "firerouter OTA: shrinking old rootfs $PART offline to $D_RESIZE_BLOCKS blocks"
         ota_diag "e2fsck -f -y $PART"
         "$E2FSCK" -f -y "$PART" >> "$DIAG_FILE" 2>&1
