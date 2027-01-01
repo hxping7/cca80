@@ -415,12 +415,26 @@ fi
 # 验证已生成的 uInitrd（64 字节 uImage 头 + gzip cpio）中确实带上了 OTA 脚本和所需工具。
 if [[ "$OTA_BOOT_ARTIFACT" == *uInitrd ]]; then
 python3 - "$BOOT_ART_HOST" <<'PY'
-import gzip, sys
+import gzip, struct, sys, zlib
 raw_file = open(sys.argv[1], 'rb').read()
-idx = raw_file.find(b'\x1f\x8b')
-if idx < 0:
-    sys.exit('uInitrd: gzip magic not found')
-raw = gzip.decompress(raw_file[idx:])
+if len(raw_file) < 64:
+    sys.exit('uInitrd: file too short')
+magic, hcrc = struct.unpack('>II', raw_file[:8])
+if magic != 0x27051956:
+    sys.exit('uInitrd: bad legacy uImage magic %08x' % magic)
+size = struct.unpack('>I', raw_file[12:16])[0]
+dcrc = struct.unpack('>I', raw_file[24:28])[0]
+if len(raw_file) != 64 + size:
+    sys.exit('uInitrd: file size %d != 64 + header Data Size %d' % (len(raw_file), 64 + size))
+hdr = bytearray(raw_file[:64])
+hdr[4:8] = b'\0\0\0\0'
+if (zlib.crc32(hdr) & 0xffffffff) != hcrc:
+    sys.exit('uInitrd: header CRC mismatch (stored %08x calc %08x)' % (hcrc, zlib.crc32(hdr) & 0xffffffff))
+data = raw_file[64:]
+calc_dcrc = zlib.crc32(data) & 0xffffffff
+if calc_dcrc != dcrc:
+    sys.exit('uInitrd: data CRC mismatch (stored %08x calc %08x)' % (dcrc, calc_dcrc))
+raw = gzip.decompress(data)
 off = 0
 names = set()
 while off + 110 <= len(raw):
@@ -452,7 +466,7 @@ for tool in ('gzip', 'sha256sum', 'umount', 'dd', 'firerouter-panel-helper', 'e2
         missing.append(tool)
 if missing:
     sys.exit('uInitrd missing OTA components: ' + ','.join(sorted(missing)))
-print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd+firerouter-panel-helper+e2fsck+resize2fs+mke2fs+tune2fs (entries=%d)' % len(names))
+print('initramfs OTA 组件校验通过: uInitrd hcrc/dcrc/size OK; script+gzip+sha256sum+umount+dd+firerouter-panel-helper+e2fsck+resize2fs+mke2fs+tune2fs (entries=%d)' % len(names))
 PY
 fi
 # 确保脚本可执行（hook 由 initramfs-tools 执行；local-top 由 init 脚本执行）。

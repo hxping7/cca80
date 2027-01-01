@@ -18,6 +18,67 @@ SUDOERS_SRC="$STAGE/deploy/firerouter-panel.sudoers"
 log() { echo "[install] $*"; }
 fail() { echo "[install][ERROR] $*" >&2; exit 1; }
 
+# 校验 /boot/uInitrd（uImage legacy 头 + gzip cpio）完整性，并确认内嵌 OTA 脚本存在。
+# 必须在 sync + drop_caches 后从存储重新读取再校验一次，防止页缓存中“看似成功”但断电后 U-Boot 读到残缺文件。
+verify_uinitrd_artifact() {
+  local path="$1" real
+  real="$(readlink -f "$path" 2>/dev/null || echo "$path")"
+  [ -f "$real" ] || { echo "verify_uinitrd: missing $path -> $real" >&2; return 1; }
+  python3 - "$real" <<'PY'
+import gzip, struct, sys, zlib
+p = sys.argv[1]
+b = open(p, 'rb').read()
+if len(b) < 64:
+    sys.exit('uInitrd too short: %s' % p)
+magic, hcrc = struct.unpack('>II', b[:8])
+if magic != 0x27051956:
+    sys.exit('uInitrd bad legacy magic: %08x' % magic)
+size = struct.unpack('>I', b[12:16])[0]
+dcrc = struct.unpack('>I', b[24:28])[0]
+if len(b) != 64 + size:
+    sys.exit('uInitrd size mismatch: file=%d header=%d' % (len(b), 64 + size))
+hdr = bytearray(b[:64])
+hdr[4:8] = b'\0\0\0\0'
+hc = zlib.crc32(hdr) & 0xffffffff
+if hc != hcrc:
+    sys.exit('uInitrd header CRC mismatch: stored=%08x calc=%08x' % (hcrc, hc))
+dc = zlib.crc32(b[64:]) & 0xffffffff
+if dc != dcrc:
+    sys.exit('uInitrd data CRC mismatch: stored=%08x calc=%08x' % (dcrc, dc))
+try:
+    raw = gzip.decompress(b[64:])
+except Exception as e:
+    sys.exit('uInitrd gzip decompress failed: %s' % e)
+off = 0
+found = False
+count = 0
+while off + 110 <= len(raw):
+    h = raw[off:off + 110]
+    if not h.startswith(b'070701'):
+        break
+    try:
+        filesize = int(h[54:62], 16)
+        namesize = int(h[94:102], 16)
+    except ValueError:
+        sys.exit('uInitrd malformed cpio header')
+    off += 110
+    name = raw[off:off + namesize - 1].decode('utf-8', 'replace').lstrip('./')
+    off = (off + namesize + 3) & ~3
+    body = raw[off:off + filesize]
+    off = (off + filesize + 3) & ~3
+    count += 1
+    if name == 'scripts/local-top/firerouter-ota':
+        found = True
+        if b'ota-data-partition' not in body or b'ota-restore' not in body:
+            sys.exit('uInitrd OTA script missing required hooks')
+    if name == 'TRAILER!!!':
+        break
+if not found:
+    sys.exit('uInitrd OTA script missing')
+print('uInitrd OK: %s size=%d dcrc=%08x entries=%d' % (p, len(b), dcrc, count))
+PY
+}
+
 [ "$(id -u)" -eq 0 ] || fail "must run as root"
 for f in "$PANEL_BIN" "$HELPER_BIN" "$WEBDAV_BIN" "$UNIT_SRC" "$WEBDAV_UNIT_SRC" "$ENV_SRC" "$SUDOERS_SRC"; do
   [ -f "$f" ] || fail "missing staging file: $f"
@@ -198,6 +259,23 @@ if [ -f "$OTA_HOOK_SRC" ] && [ -f "$OTA_SCRIPT_SRC" ]; then
   install -d -m 0755 -o root -g root /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/local-top /etc/firerouter/ota
   [ -f /etc/initramfs-tools/scripts/local-top/firerouter-ota ] && cp -a /etc/initramfs-tools/scripts/local-top/firerouter-ota "$BACKUP_DIR/ota-firerouter-ota" || true
   [ -f /etc/initramfs-tools/hooks/firerouter-ota ] && cp -a /etc/initramfs-tools/hooks/firerouter-ota "$BACKUP_DIR/ota-hook" || true
+  # 重建 initramfs 前先备份当前可启动的 uInitrd/initrd.img；校验失败可原样恢复，避免断电后无法启动。
+  BOOT_BACKUP_DIR="$BACKUP_DIR/boot-initrd"
+  mkdir -p "$BOOT_BACKUP_DIR"
+  UINITRD_REAL="$(readlink -f /boot/uInitrd 2>/dev/null || true)"
+  INITRD_IMG_REAL="$(readlink -f "/boot/initrd.img-$(uname -r)" 2>/dev/null || true)"
+  if [ -n "$UINITRD_REAL" ] && [ -f "$UINITRD_REAL" ]; then cp -a "$UINITRD_REAL" "$BOOT_BACKUP_DIR/uInitrd.backup"; fi
+  if [ -n "$INITRD_IMG_REAL" ] && [ -f "$INITRD_IMG_REAL" ]; then cp -a "$INITRD_IMG_REAL" "$BOOT_BACKUP_DIR/initrd.backup"; fi
+  restore_boot_artifacts() {
+    if [ -f "$BOOT_BACKUP_DIR/uInitrd.backup" ] && [ -n "$UINITRD_REAL" ]; then
+      cp -a "$BOOT_BACKUP_DIR/uInitrd.backup" "$UINITRD_REAL"
+      log "restored previous boot initrd: $UINITRD_REAL"
+    fi
+    if [ -f "$BOOT_BACKUP_DIR/initrd.backup" ] && [ -n "$INITRD_IMG_REAL" ]; then
+      cp -a "$BOOT_BACKUP_DIR/initrd.backup" "$INITRD_IMG_REAL"
+    fi
+    sync
+  }
   install -m 0755 -o root -g root "$OTA_HOOK_SRC" /etc/initramfs-tools/hooks/firerouter-ota
   install -m 0755 -o root -g root "$OTA_SCRIPT_SRC" /etc/initramfs-tools/scripts/local-top/firerouter-ota
   # 移除旧 CC-A80 命名时代的 OTA initramfs 钩子/脚本，避免旧脚本残留进 initrd。
@@ -208,14 +286,31 @@ if [ -f "$OTA_HOOK_SRC" ] && [ -f "$OTA_SCRIPT_SRC" ]; then
     fi
   done
   if ! update-initramfs -u -k all; then
+    restore_boot_artifacts
     fail "update-initramfs failed while installing config-preserving OTA hook/script"
   fi
-  [ -e /boot/uInitrd ] || fail "update-initramfs did not produce /boot/uInitrd"
+  if [ ! -e /boot/uInitrd ]; then
+    restore_boot_artifacts
+    fail "update-initramfs did not produce /boot/uInitrd"
+  fi
+  if ! verify_uinitrd_artifact /boot/uInitrd; then
+    restore_boot_artifacts
+    fail "uInitrd verification failed after update-initramfs; previous initrd restored"
+  fi
+  # 强制落盘并丢弃页缓存后，再从存储读回完整校验一次；失败同样回滚旧 initrd。
+  sync
+  ( echo 3 > /proc/sys/vm/drop_caches ) 2>/dev/null || true
+  sync
+  if ! verify_uinitrd_artifact /boot/uInitrd; then
+    restore_boot_artifacts
+    fail "uInitrd readback verification failed after sync; previous initrd restored"
+  fi
   date -u +%Y-%m-%dT%H:%M:%SZ > /etc/firerouter/ota/initrd-ready
   chmod 0644 /etc/firerouter/ota/initrd-ready
+  sync
   ota_status_out="$(/usr/local/libexec/firerouter-panel-helper ota-status 2>/dev/null || true)"
   printf '%s\n' "$ota_status_out" | grep -q '"supported":true' || fail "helper ota-status not supported after initramfs rebuild: $ota_status_out"
-  log "OTA initramfs updated (config-preserving OTA enabled)"
+  log "OTA initramfs updated and verified (config-preserving OTA enabled)"
 else
   log "WARN: OTA initramfs source not staged; skipping OTA initramfs update"
 fi
