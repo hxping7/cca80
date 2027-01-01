@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/store"
 )
 
 var audioExts = map[string]bool{

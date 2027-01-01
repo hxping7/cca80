@@ -4,6 +4,8 @@ package config
 
 import (
 	"encoding/json"
+	"firerouter-iot/internal/boardprofile"
+	"firerouter-iot/internal/envcompat"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,7 +31,7 @@ type Config struct {
 	// SSOKeyFile is the shared secret (64 hex chars) used by the FireRouter
 	// panel reverse proxy (port 80) to sign X-FireRouter-Auth headers for
 	// loopback SSO requests. Default /etc/firerouter/sso.key; env
-	// CCA80_IOT_SSO_KEY_FILE overrides (tests / dev).
+	// FIREROUTER_IOT_SSO_KEY_FILE overrides (tests / dev).
 	SSOKeyFile string `json:"sso_key_file,omitempty"`
 
 	// Path to the config file itself (not serialized).
@@ -39,7 +41,7 @@ type Config struct {
 type BLEConfig struct {
 	Enabled            bool   `json:"enabled"`
 	HCI                string `json:"hci"`               // default hci0
-	HelperPath         string `json:"helper_path"`       // /usr/local/libexec/cca80-iot-helper
+	HelperPath         string `json:"helper_path"`       // /usr/local/libexec/firerouter-iot-helper
 	SudoPath           string `json:"sudo_path"`         // default "sudo"
 	ScanDurationSec    int    `json:"scan_duration_sec"` // default 8
 	PeriodicScan       bool   `json:"periodic_scan"`
@@ -54,20 +56,21 @@ type BLEConfig struct {
 // The HTTP console/API listens on loopback only (127.0.0.1:8090): the public
 // entry is the management panel on port 80, which reverse-proxies /iot/* to
 // 127.0.0.1:8090. MQTT stays on all interfaces (0.0.0.0:1883) for devices.
-// Set http_bind (or CCA80_IOT_HTTP_BIND) to override for local development.
+// Set http_bind (or FIREROUTER_IOT_HTTP_BIND) to override for local development.
 func Default() *Config {
+	bleEnabled, bleHCI := boardprofile.BLEDefaults()
 	return &Config{
 		HTTPBind:   "127.0.0.1",
 		HTTPPort:   8090,
-		DataDir:    "/var/lib/cca80-iot",
+		DataDir:    "/var/lib/firerouter/iot",
 		LogLevel:   "info",
 		MQTTBind:   "0.0.0.0",
 		MQTTPort:   1883,
 		SSOKeyFile: "/etc/firerouter/sso.key",
 		BLE: BLEConfig{
-			Enabled:            true,
-			HCI:                "hci0",
-			HelperPath:         "/usr/local/libexec/cca80-iot-helper",
+			Enabled:            bleEnabled,
+			HCI:                bleHCI,
+			HelperPath:         "/usr/local/libexec/firerouter-iot-helper",
 			SudoPath:           "sudo",
 			ScanDurationSec:    8,
 			PeriodicScan:       true,
@@ -79,10 +82,10 @@ func Default() *Config {
 }
 
 // Load reads config from path (if non-empty and exists), then applies env
-// overrides: CCA80_IOT_HTTP_BIND, CCA80_IOT_HTTP_PORT, CCA80_IOT_DATA_DIR,
-// CCA80_IOT_DB_PATH, CCA80_IOT_MQTT_BIND, CCA80_IOT_MQTT_PORT,
-// CCA80_IOT_BLE_ENABLED, CCA80_IOT_BLE_FAKE, CCA80_IOT_BLE_HELPER,
-// CCA80_IOT_BLE_HCI, CCA80_IOT_LOG_LEVEL, CCA80_IOT_SSO_KEY_FILE.
+// overrides: FIREROUTER_IOT_HTTP_BIND, FIREROUTER_IOT_HTTP_PORT, FIREROUTER_IOT_DATA_DIR,
+// FIREROUTER_IOT_DB_PATH, FIREROUTER_IOT_MQTT_BIND, FIREROUTER_IOT_MQTT_PORT,
+// FIREROUTER_IOT_BLE_ENABLED, FIREROUTER_IOT_BLE_FAKE, FIREROUTER_IOT_BLE_HELPER,
+// FIREROUTER_IOT_BLE_HCI, FIREROUTER_IOT_LOG_LEVEL, FIREROUTER_IOT_SSO_KEY_FILE.
 func Load(path string) (*Config, error) {
 	c := Default()
 	c.Path = path
@@ -104,7 +107,7 @@ func Load(path string) (*Config, error) {
 		c.HTTPBind = "127.0.0.1"
 	}
 	if c.DataDir == "" {
-		c.DataDir = "/var/lib/cca80-iot"
+		c.DataDir = "/var/lib/firerouter/iot"
 	}
 	if c.DBPath == "" {
 		c.DBPath = filepath.Join(c.DataDir, "iot.db")
@@ -125,7 +128,7 @@ func Load(path string) (*Config, error) {
 		c.BLE.HCI = "hci0"
 	}
 	if c.BLE.HelperPath == "" {
-		c.BLE.HelperPath = "/usr/local/libexec/cca80-iot-helper"
+		c.BLE.HelperPath = "/usr/local/libexec/firerouter-iot-helper"
 	}
 	if c.BLE.SudoPath == "" {
 		c.BLE.SudoPath = "sudo"
@@ -146,45 +149,45 @@ func Load(path string) (*Config, error) {
 }
 
 func applyEnv(c *Config) {
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_HTTP_BIND")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_HTTP_BIND")); v != "" {
 		c.HTTPBind = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_HTTP_PORT")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_HTTP_PORT")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.HTTPPort = n
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_DATA_DIR")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_DATA_DIR")); v != "" {
 		c.DataDir = v
 		c.DBPath = filepath.Join(v, "iot.db")
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_DB_PATH")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_DB_PATH")); v != "" {
 		c.DBPath = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_MQTT_BIND")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_MQTT_BIND")); v != "" {
 		c.MQTTBind = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_MQTT_PORT")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_MQTT_PORT")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MQTTPort = n
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_BLE_ENABLED")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_BLE_ENABLED")); v != "" {
 		c.BLE.Enabled = v == "1" || strings.EqualFold(v, "true")
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_BLE_FAKE")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_BLE_FAKE")); v != "" {
 		c.BLE.Fake = v == "1" || strings.EqualFold(v, "true")
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_BLE_HELPER")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_BLE_HELPER")); v != "" {
 		c.BLE.HelperPath = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_BLE_HCI")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_BLE_HCI")); v != "" {
 		c.BLE.HCI = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_LOG_LEVEL")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_LOG_LEVEL")); v != "" {
 		c.LogLevel = v
 	}
-	if v := strings.TrimSpace(os.Getenv("CCA80_IOT_SSO_KEY_FILE")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_IOT_SSO_KEY_FILE")); v != "" {
 		c.SSOKeyFile = v
 	}
 }

@@ -3,8 +3,8 @@ package app
 import (
 	"net/http"
 
-	"cca80-panel/internal/auth"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/auth"
+	"firerouter-panel/internal/store"
 )
 
 type loginReq struct {

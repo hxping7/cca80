@@ -20,7 +20,7 @@ func TestNormalizeUsername(t *testing.T) {
 			t.Fatalf("NormalizeUsername(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	bad := []string{"", "a", "1abc", "-abc", "_svc", "root", "admin", "cca80", "cca80-iot", "systemd-x", "中文名", "bad name", "UPPER!"}
+	bad := []string{"", "a", "1abc", "-abc", "_svc", "root", "admin", "cca80", "firerouter-iot", "systemd-x", "中文名", "bad name", "UPPER!"}
 	for _, in := range bad {
 		if _, err := NormalizeUsername(in); err == nil {
 			t.Fatalf("NormalizeUsername(%q) accepted, want error", in)
@@ -76,8 +76,8 @@ func TestNormalizeSharePath(t *testing.T) {
 	}
 	bad := []string{
 		"", "relative/path", "./srv", "/", "/etc", "/etc/samba", "/usr/local", "/boot", "/proc",
-		"/sys", "/dev", "/run", "/root", "/var/lib/cca80-panel", "/var/lib/cca80-panel/x",
-		"/var/log", "/opt/cca80-panel", "/srv/../etc", "/srv/a/b/../c", "/srv/bad\npath", "/srv/bad\x00x",
+		"/sys", "/dev", "/run", "/root", "/var/lib/firerouter/panel", "/var/lib/firerouter/panel/x",
+		"/var/log", "/opt/firerouter/panel", "/srv/../etc", "/srv/a/b/../c", "/srv/bad\npath", "/srv/bad\x00x",
 	}
 	for _, in := range bad {
 		if got, err := NormalizeSharePath(in); err == nil {

@@ -1,0 +1,175 @@
+#!/bin/sh
+# firerouter-iot-helper — restricted root helper for BLE recovery only.
+#
+# Whitelisted subcommands:
+#   ble-status [hci]       read-only controller status
+#   ble-recover [hci]      software-only BLE recovery steps
+#
+# Anything else is rejected with exit code 2.
+#
+# Safety contract: this script must NEVER reboot/poweroff, touch any network
+# interface (wlan0/eth0/br0/netplan/networkd/relayd/panel/wpa), or rmmod
+# brcmfmac/cfg80211. It only touches the UART Bluetooth controller (hci_uart).
+
+set -u
+
+LOG_FILE=/var/log/firerouter-iot-helper.log
+DEFAULT_HCI=hci0
+
+log() {
+	echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+emit() {
+	# emit <name> <OK|FAIL> <detail>
+	name="$1"
+	ok="$2"
+	detail="$3"
+	echo "STEP|$name|$ok|$detail"
+	log "STEP|$name|$ok|$detail"
+}
+
+have() {
+	command -v "$1" >/dev/null 2>&1
+}
+
+# controller_visible reports whether BlueZ exposes the adapter on D-Bus.
+controller_visible() {
+	hci="$1"
+	if have busctl && busctl --system tree org.bluez 2>/dev/null | grep -q "/org/bluez/$hci"; then
+		return 0
+	fi
+	if have bluetoothctl && timeout 5 bluetoothctl list 2>/dev/null | grep -q .; then
+		return 0
+	fi
+	return 1
+}
+
+hci_is_up() {
+	hciconfig "$1" 2>/dev/null | grep -q 'UP RUNNING'
+}
+
+hciconfig_up() {
+	if ! have hciconfig; then
+		return 1
+	fi
+	hciconfig "$1" up >/dev/null 2>&1
+	sleep 1
+	hci_is_up "$1"
+}
+
+cmd=${1:-}
+case "$cmd" in
+	ble-status)
+		shift || true
+		hci=${1:-$DEFAULT_HCI}
+		echo "STATUS|$hci"
+		have hciconfig && hciconfig -a 2>/dev/null
+		have bluetoothctl && bluetoothctl list 2>/dev/null
+		exit 0
+		;;
+	ble-recover)
+		shift || true
+		hci=${1:-$DEFAULT_HCI}
+		;;
+	*)
+		echo "ERROR|unknown subcommand: ${cmd:-<empty>}" >&2
+		log "rejected subcommand: ${cmd:-<empty>}"
+		exit 2
+		;;
+esac
+
+# ---- ble-recover -------------------------------------------------------------
+
+if [ "$(id -u 2>/dev/null)" != "0" ]; then
+	emit "privilege" "FAIL" "helper must run as root"
+	exit 1
+fi
+
+# Step 1: clear soft block on the bluetooth rfkill node (matched by type;
+# the wlan rfkill node must not be touched). No rfkill binary required.
+rf_found=0
+rf_failed=0
+for r in /sys/class/rfkill/rfkill*/; do
+	[ -d "$r" ] || continue
+	rtype=$(cat "$r/type" 2>/dev/null | tr '\0' ' ')
+	if [ "$rtype" = "bluetooth" ]; then
+		rf_found=1
+		if echo 0 > "$r/soft" 2>/dev/null; then
+			:
+		else
+			rf_failed=1
+		fi
+	fi
+done
+if [ "$rf_found" -eq 0 ]; then
+	emit "rfkill_unblock" "OK" "no bluetooth rfkill node present"
+elif [ "$rf_failed" -eq 0 ]; then
+	emit "rfkill_unblock" "OK" "bluetooth soft block cleared"
+else
+	emit "rfkill_unblock" "FAIL" "cannot clear bluetooth soft block"
+fi
+
+# Step 2: bring the controller up and check whether BlueZ exposes it.
+# hciconfig UP alone is not sufficient: bluetoothd may not register a
+# controller that revived outside of its lifecycle.
+visible=0
+if hciconfig_up "$hci"; then
+	if controller_visible "$hci"; then
+		emit "hciconfig_up" "OK" "$hci is UP and visible to BlueZ"
+		visible=1
+	else
+		emit "hciconfig_up" "OK" "$hci UP; BlueZ has not registered it yet"
+	fi
+else
+	emit "hciconfig_up" "FAIL" "$hci still DOWN after hciconfig up"
+fi
+
+if [ "$visible" -eq 0 ]; then
+	# Step 3: restart the bluetooth service and retry.
+	if have systemctl; then
+		systemctl restart bluetooth >/dev/null 2>&1
+		sleep 2
+		if hciconfig_up "$hci" && controller_visible "$hci"; then
+			emit "restart_bluetooth" "OK" "$hci visible after bluetooth restart"
+			visible=1
+		else
+			emit "restart_bluetooth" "FAIL" "$hci not visible after restart"
+
+			# Step 4: rebind the UART HCI driver, then restart bluetooth.
+			systemctl stop bluetooth >/dev/null 2>&1
+			drv=/sys/bus/serial/drivers/hci_uart_bcm
+			if [ -d "$drv" ]; then
+				echo serial0-0 > "$drv/unbind" 2>/dev/null || true
+				sleep 1
+				echo serial0-0 > "$drv/bind" 2>/dev/null || true
+				emit "uart_rebind" "OK" "unbind/bind serial0-0 hci_uart_bcm"
+			elif have modprobe; then
+				modprobe -r hci_uart 2>/dev/null || true
+				modprobe hci_uart 2>/dev/null || true
+				emit "uart_rebind" "OK" "reloaded hci_uart module"
+			else
+				emit "uart_rebind" "FAIL" "no driver bind node and modprobe unavailable"
+			fi
+			systemctl start bluetooth >/dev/null 2>&1
+			sleep 2
+			if hciconfig_up "$hci" && controller_visible "$hci"; then
+				emit "hciconfig_up_rebind" "OK" "$hci UP and visible after UART rebind"
+			else
+				emit "hciconfig_up_rebind" "FAIL" "$hci still not visible after UART rebind"
+			fi
+		fi
+	else
+		emit "restart_bluetooth" "FAIL" "systemctl unavailable"
+	fi
+fi
+
+# Step 5: final controller summary.
+if have hciconfig; then
+	summary=$(hciconfig -a 2>/dev/null | tr '\n' ';')
+	emit "final_summary" "OK" "$summary"
+else
+	emit "final_summary" "OK" "hciconfig unavailable"
+fi
+
+exit 0

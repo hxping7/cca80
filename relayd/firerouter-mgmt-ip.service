@@ -1,0 +1,13 @@
+[Unit]
+Description=Ensure firerouter management address on management interface (fallback for networkd drop-in)
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+Before=firerouter-setup-dhcp.service relayd.service firerouter-ap.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/firerouter-mgmt-ip.sh
+
+[Install]
+WantedBy=multi-user.target

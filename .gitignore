@@ -18,4 +18,6 @@ panel/tests/_run-final.log
 # 含有真实 WiFi 凭据的本机配置；仓库只提交 *.example 模板
 /br0/20-br0-cca80.yaml
 /relayd/20-relayd-cca80.yaml
+/relayd/20-relayd.yaml
+/relayd/20-relayd.yaml.bak*
 /build/overlay/etc/wpa_supplicant.conf

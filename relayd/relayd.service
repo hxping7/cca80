@@ -6,13 +6,13 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# 拓扑、管理地址、策略表号与网关策略均来自 /etc/default/cca80-relayd
+# 拓扑、管理地址、策略表号与网关策略均来自 /etc/firerouter/relayd.env
 # （由 panel helper 按设备 profile + 网络设置生成）。
-EnvironmentFile=/etc/default/cca80-relayd
+EnvironmentFile=/etc/firerouter/relayd.env
 # 未配置 WiFi 凭据时 access-points 为空 -> 条件退出 1，systemd 跳过本单元
 # （不标失败、不重启循环）；初始化向导配置 WiFi 后由 helper 重启本服务即可启动。
-ExecCondition=/usr/local/sbin/cca80-wifi-configured
-ExecStartPre=/usr/local/sbin/cca80-relayd-pre.sh
+ExecCondition=/usr/local/sbin/firerouter-wifi-configured
+ExecStartPre=/usr/local/sbin/firerouter-relayd-pre.sh
 ExecStart=/usr/local/sbin/relayd -I ${BRIDGE_IF} -i ${UPLINK_IF} -D -L ${MGMT_IP}
 Restart=always
 RestartSec=3

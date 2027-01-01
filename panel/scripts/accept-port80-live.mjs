@@ -2,10 +2,10 @@
 // 用法：
 //   node scripts/accept-port80-live.mjs
 // 可选环境变量：
-//   CCA80_BASE=http://192.168.1.253  CCA80_PASSWORD=cca80-admin
-//   CCA80_MQTT_PORT=1883
-//   CCA80_CLOSED_PORT=8080  OUT_DIR=docs
-// 流程：80 首页/健康检查/静态资源 → 面板登录（捕获 cca80_session Cookie）与核心 API（含代理集合数组断言）
+//   FIREROUTER_BASE=http://192.168.1.253  FIREROUTER_PASSWORD=firerouter-admin
+//   FIREROUTER_MQTT_PORT=1883
+//   FIREROUTER_CLOSED_PORT=8080  OUT_DIR=docs
+// 流程：80 首页/健康检查/静态资源 → 面板登录（捕获 firerouter_session Cookie）与核心 API（含代理集合数组断言）
 //       → firerouterIoT 整合进面板 SPA（未登录 /iot、/iot/、/iot/devices 302 面板登录 redirect=%2Fiot%2Fdevices；
 //         未登录 /iot/api/* 401 sso_required；已登录 /iot、/iot/ 302 /iot/devices，/iot/devices 返回面板 SPA；
 //         旧独立 IoT 静态路径（/iot/manifest.webmanifest、/iot/sw.js、/iot/styles.css、/iot/favicon.svg、/iot/js/*）
@@ -18,13 +18,13 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 
-const base = (process.env.CCA80_BASE || 'http://192.168.1.253').replace(/\/+$/, '');
-const password = process.env.CCA80_PASSWORD || 'cca80-admin';
+const base = (process.env.FIREROUTER_BASE || 'http://192.168.1.253').replace(/\/+$/, '');
+const password = process.env.FIREROUTER_PASSWORD || 'firerouter-admin';
 const outDir = process.env.OUT_DIR || resolve(process.cwd(), 'docs');
 const baseUrl = new URL(base);
-const mqttPort = Number(process.env.CCA80_MQTT_PORT || 1883);
+const mqttPort = Number(process.env.FIREROUTER_MQTT_PORT || 1883);
 const iotLoopbackPort = 8090;
-const closedPort = Number(process.env.CCA80_CLOSED_PORT || 8080);
+const closedPort = Number(process.env.FIREROUTER_CLOSED_PORT || 8080);
 const pending = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,9 +138,9 @@ let panelCookie = '';
   const j = await r.json().catch(() => ({}));
   token = j.token || '';
   const setCookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
-  panelCookie = setCookies.map((c) => c.split(';')[0]).find((c) => c.startsWith('cca80_session=')) || '';
+  panelCookie = setCookies.map((c) => c.split(';')[0]).find((c) => c.startsWith('firerouter_session=')) || '';
   check('80 登录成功（沿用现有密码，未重置）', r.status === 200 && !!token && j.user?.username === 'admin', `status=${r.status}`);
-  check('80 登录下发 cca80_session Cookie', panelCookie.length > 'cca80_session='.length, `cookie=${panelCookie ? 'present' : 'missing'}`);
+  check('80 登录下发 firerouter_session Cookie', panelCookie.length > 'firerouter_session='.length, `cookie=${panelCookie ? 'present' : 'missing'}`);
 }
 if (token) {
   const H = { Authorization: 'Bearer ' + token };
@@ -312,8 +312,8 @@ const iotApiCounts = {};
     // 面板 Cookie-only 同源裸 POST 注销（模拟前端退出：无 Content-Type/X-CSRF/body）。
     const lo = await fetchWithTimeout(base + '/api/auth/logout', { method: 'POST', headers: CH });
     const loCookies = typeof lo.headers.getSetCookie === 'function' ? lo.headers.getSetCookie() : [];
-    const clearOk = loCookies.some((c) => c.startsWith('cca80_session=') && /Max-Age=0/i.test(c));
-    check('80 面板 Cookie-only POST /api/auth/logout 200 且清除 cca80_session（无 CSRF/Content-Type 要求）',
+    const clearOk = loCookies.some((c) => c.startsWith('firerouter_session=') && /Max-Age=0/i.test(c));
+    check('80 面板 Cookie-only POST /api/auth/logout 200 且清除 firerouter_session（无 CSRF/Content-Type 要求）',
       lo.status === 200 && clearOk, `status=${lo.status} set_cookie_clear=${clearOk}`);
 
     const afterPage = await fetchWithTimeout(base + '/iot/', { redirect: 'manual', headers: CH });
@@ -331,7 +331,7 @@ const iotApiCounts = {};
     check('80 面板退出后旧 Cookie 访问 /iot/api/healthz 立即 401 sso_required',
       afterApi.status === 401 && afterJson?.error?.code === 'sso_required', `status=${afterApi.status} code=${afterJson?.error?.code || ''}`);
   } else {
-    check('80 面板登录 Cookie 可用于 /iot 鉴权', false, 'missing cca80_session cookie');
+    check('80 面板登录 Cookie 可用于 /iot 鉴权', false, 'missing firerouter_session cookie');
   }
 }
 

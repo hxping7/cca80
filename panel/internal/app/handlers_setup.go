@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/helperclient"
 )
 
 const setupDoneFile = "setup-done"

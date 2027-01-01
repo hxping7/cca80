@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"firerouter-panel/internal/envcompat"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -13,19 +14,19 @@ import (
 	"os"
 	"strings"
 
-	"cca80-panel/internal/auth"
+	"firerouter-panel/internal/auth"
 )
 
 const (
 	defaultIoTUpstream   = "http://127.0.0.1:8090"
 	defaultIoTSSOKeyFile = "/etc/firerouter/sso.key"
-	iotSSOKeyFileEnv     = "CCA80_IOT_SSO_KEY_FILE"
+	iotSSOKeyFileEnv     = "FIREROUTER_IOT_SSO_KEY_FILE"
 
 	iotSSOUserHeader = "X-FireRouter-User"
 	iotSSOAuthHeader = "X-FireRouter-Auth"
 
 	// IoT 旧版会话 Cookie：单登录后不再需要，也不能透传给 IoT。
-	iotLegacySessionCookie = "cca80iot_session"
+	iotLegacySessionCookie = "firerouteriot_session"
 )
 
 type iotCtxKey string
@@ -36,9 +37,9 @@ const (
 )
 
 // iotProxy 是面板 80 端口上的 /iot 反向代理：
-//   - 先校验面板会话（cca80_session Cookie 或面板 Authorization: Bearer）；
+//   - 先校验面板会话（firerouter_session Cookie 或面板 Authorization: Bearer）；
 //   - 未登录 API 返回 401 sso_required，未登录页面 GET 302 到面板登录页；
-//   - 已登录后剥离客户端伪造的 SSO 头、Authorization 与旧 cca80iot_session Cookie，
+//   - 已登录后剥离客户端伪造的 SSO 头、Authorization 与旧 firerouteriot_session Cookie，
 //     注入 X-FireRouter-User / X-FireRouter-Auth（HMAC-SHA256）后原样转发到 IoT 回环上游。
 type iotProxy struct {
 	reverse  *httputil.ReverseProxy
@@ -46,12 +47,12 @@ type iotProxy struct {
 	keyFile  string
 }
 
-// resolveIoTSSOKeyFile 选择 SSO 共享密钥路径：显式配置 > CCA80_IOT_SSO_KEY_FILE > 默认路径。
+// resolveIoTSSOKeyFile 选择 SSO 共享密钥路径：显式配置 > FIREROUTER_IOT_SSO_KEY_FILE > 默认路径。
 func resolveIoTSSOKeyFile(explicit string) string {
 	if p := strings.TrimSpace(explicit); p != "" {
 		return p
 	}
-	if p := strings.TrimSpace(os.Getenv(iotSSOKeyFileEnv)); p != "" {
+	if p := strings.TrimSpace(envcompat.Get(iotSSOKeyFileEnv)); p != "" {
 		return p
 	}
 	return defaultIoTSSOKeyFile
@@ -173,7 +174,7 @@ func validatePanelSession(r *http.Request, sessions *auth.Manager) (string, bool
 
 // newIoTProxy 创建受面板会话保护的 /iot 反向代理。
 // 已登录请求原样保留路径/查询串/请求体（不 StripPrefix），支持 SSE（立即 flush）、
-// 大请求体；仅剥除面板 Authorization、旧 cca80iot_session Cookie 与客户端伪造 SSO 头，
+// 大请求体；仅剥除面板 Authorization、旧 firerouteriot_session Cookie 与客户端伪造 SSO 头，
 // 注入由共享密钥签名的单登录头后转发到 IoT 回环上游。
 func newIoTProxy(rawUpstream, ssoKeyFile string, sessions *auth.Manager) http.Handler {
 	rawUpstream = strings.TrimSpace(rawUpstream)

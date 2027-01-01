@@ -6,11 +6,18 @@
 package deviceprofile
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 )
+
+// BuildProfileB64 由构建脚本通过 -ldflags -X 注入，内容为 boards/<id>/profile.json
+// 的 Base64 编码。它是“编译期 board profile 宏”：不同板子在各自构建时注入对应
+// profile，同一份平台代码无需改源码。运行时仍优先读取 /etc/firerouter/device.json，
+// 缺失或损坏时回退到编译期内置 profile，再回退到 cubieboard4 兼容默认值。
+var BuildProfileB64 string
 
 const (
 	// DefaultPath 是镜像内安装的设备 profile 路径。
@@ -155,7 +162,7 @@ func BuiltinCubieboard4() Profile {
 		},
 		Network: Network{
 			Mode:        ModeRelaydSTARepeater,
-			NetplanFile: "20-br0-cca80.yaml",
+			NetplanFile: "20-firerouter.yaml",
 			Uplink: Uplink{
 				Kind: "wifi", Interface: "wlan0", RegulatoryDomain: "CN",
 			},
@@ -194,6 +201,22 @@ func BuiltinCubieboard4() Profile {
 	}
 }
 
+// Builtin 返回编译期内置的 board profile（若构建时已注入）；否则回退 cubieboard4。
+func Builtin() Profile {
+	if raw := strings.TrimSpace(BuildProfileB64); raw != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil {
+			var p Profile
+			if err := json.Unmarshal(decoded, &p); err == nil {
+				p.Normalize()
+				if err := p.Validate(); err == nil {
+					return p
+				}
+			}
+		}
+	}
+	return BuiltinCubieboard4()
+}
+
 // Path 返回当前进程应读取的 profile 路径。
 func Path() string {
 	for _, key := range []string{EnvProfilePath, LegacyEnvProfilePath} {
@@ -221,13 +244,13 @@ func LoadFile(path string) (*Profile, error) {
 	return &p, nil
 }
 
-// Resolve 读取当前设备 profile；缺失或非法时回退内置 cubieboard4。
+// Resolve 读取当前设备 profile；缺失或非法时回退编译期内置 profile。
 // 返回值总是非空、已规范化。
 func Resolve() *Profile {
 	if p, err := LoadFile(Path()); err == nil {
 		return p
 	}
-	p := BuiltinCubieboard4()
+	p := Builtin()
 	p.Normalize()
 	return &p
 }

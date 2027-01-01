@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/registry"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/registry"
+	"firerouter-iot/internal/store"
 )
 
 // mapServiceError maps registry/store errors to HTTP errors.

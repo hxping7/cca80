@@ -1,4 +1,4 @@
-module cca80-panel
+module firerouter-panel
 
 go 1.27
 

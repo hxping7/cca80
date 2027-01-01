@@ -1,4 +1,4 @@
-module cca80-iot
+module firerouter-iot
 
 go 1.27.1
 

@@ -21,7 +21,7 @@ func (s *Service) ProxyRadio(ctx context.Context, w http.ResponseWriter, radio *
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "cca80-panel/1.0")
+	req.Header.Set("User-Agent", "firerouter-panel/1.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

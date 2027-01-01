@@ -158,7 +158,7 @@ func OtaKernelApply(root, in string) (res OtaRestoreResult, retErr error) {
 		return finish(fmt.Errorf("创建临时目录失败: %w", err))
 	}
 	tmpBase = filepath.Join(root, "var", "tmp")
-	stageDir, err := os.MkdirTemp(tmpBase, "cca80-ota-kernel-*")
+	stageDir, err := os.MkdirTemp(tmpBase, "firerouter-ota-kernel-*")
 	if err != nil {
 		return finish(fmt.Errorf("创建内核临时目录失败: %w", err))
 	}

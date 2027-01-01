@@ -1,5 +1,5 @@
 // iot-simdevice simulates one MQTT device for gateway acceptance testing.
-// It supports the three device styles understood by the cca80-iot gateway:
+// It supports the three device styles understood by the firerouter-iot gateway:
 // cca80 (self-developed ESP32), tasmota and esphome.
 //
 // Usage:

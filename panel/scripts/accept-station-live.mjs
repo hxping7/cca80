@@ -2,8 +2,8 @@
 // 用法：
 //   node scripts/accept-station-live.mjs
 // 可选环境变量：
-//   CCA80_BASE=http://192.168.1.253  CCA80_PASSWORD=cca80-admin
-//   CCA80_LAMEJS=<path to @breezystack/lamejs/dist/lamejs.js>
+//   FIREROUTER_BASE=http://192.168.1.253  FIREROUTER_PASSWORD=firerouter-admin
+//   FIREROUTER_LAMEJS=<path to @breezystack/lamejs/dist/lamejs.js>
 //   OUT_DIR=docs
 // 流程：生成 3 首真实 MP3 测试曲（正弦音 + ID3 标题）→ 上传 → 建播放列表 → 建电台并开播
 //       → 两路 HTTP 流客户端并发 + 状态/历史/听众数一致 → 自动下一首并循环 → 公开 .m3u/播放页/ICY 头
@@ -15,15 +15,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const base = process.env.CCA80_BASE || 'http://192.168.1.253';
-const password = process.env.CCA80_PASSWORD || 'cca80-admin';
+const base = process.env.FIREROUTER_BASE || 'http://192.168.1.253';
+const password = process.env.FIREROUTER_PASSWORD || 'firerouter-admin';
 const chrome = process.env.CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const outDir = process.env.OUT_DIR || resolve(process.cwd(), 'docs');
-const lamePath = process.env.CCA80_LAMEJS || join(tmpdir(), 'cca80-lame', 'node_modules', '@breezystack', 'lamejs', 'dist', 'lamejs.js');
+const lamePath = process.env.FIREROUTER_LAMEJS || join(tmpdir(), 'cca80-lame', 'node_modules', '@breezystack', 'lamejs', 'dist', 'lamejs.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (!existsSync(lamePath)) {
-  console.error('缺少 lamejs：请先安装 @breezystack/lamejs 并设置 CCA80_LAMEJS，例如：');
+  console.error('缺少 lamejs：请先安装 @breezystack/lamejs 并设置 FIREROUTER_LAMEJS，例如：');
   console.error('  npm install --prefix %TEMP%\\cca80-lame @breezystack/lamejs');
   process.exit(2);
 }
@@ -255,7 +255,7 @@ try {
   check('断开听众后计数归零', !!stZero, `listeners=${stZero?.listeners}`);
 
   // ---------- 6. 无头 Chrome：/music 站内播放 + 自动下一首 + 循环 ----------
-  const port = Number(process.env.CCA80_CDP_PORT || (9300 + Math.floor(Math.random() * 500)));
+  const port = Number(process.env.FIREROUTER_CDP_PORT || (9300 + Math.floor(Math.random() * 500)));
   const profile = mkdtempSync(join(tmpdir(), 'cca80-station-chrome-'));
   const proc = spawn(chrome, [
     '--headless=new', '--disable-gpu', '--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--mute-audio',
@@ -295,7 +295,7 @@ try {
     await send('Network.enable');
     await send('Page.enable');
     await send('Runtime.enable');
-    await send('Network.setCookie', { name: 'cca80_session', value: token, url: base, httpOnly: true, sameSite: 'Strict' });
+    await send('Network.setCookie', { name: 'firerouter_session', value: token, url: base, httpOnly: true, sameSite: 'Strict' });
     await send('Page.navigate', { url: base + '/music' });
     await sleep(2600);
 

@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"cca80-panel/internal/music"
+	"firerouter-panel/internal/music"
 )
 
 type musicUploadResult struct {

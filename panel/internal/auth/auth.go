@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	CookieName    = "cca80_session"
+	CookieName    = "firerouter_session"
 	SessionTTL    = 12 * time.Hour
 	CookieMaxAge  = 43200
 	maxFailsPerMin = 8

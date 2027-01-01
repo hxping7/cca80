@@ -1,21 +1,21 @@
 #!/bin/sh
-# Run on CC-A80 as root. Stage dir defaults to /root/cca80-relayd.
+# Run on CC-A80 as root. Stage dir defaults to /root/firerouter-relayd.
 set -u
-SRC=${1:-/root/cca80-relayd}
-BACKUP=/root/cca80-relayd-backup
-LOG=/root/cca80-relayd-deploy.log
+SRC=${1:-/root/firerouter-relayd}
+BACKUP=/root/firerouter-relayd-backup
+LOG=/root/firerouter-relayd-deploy.log
 exec >>"$LOG" 2>&1
 echo "=== $(date) deploy relayd from $SRC ==="
 
 mkdir -p "$BACKUP"
 mkdir -p "$BACKUP/pre-mgmt-dynamic"
-for f in /etc/systemd/system/relayd.service /usr/local/sbin/cca80-relayd-pre.sh \
-         /usr/local/sbin/cca80-relayd-guard.sh /etc/default/cca80-relayd; do
+for f in /etc/systemd/system/relayd.service /usr/local/sbin/firerouter-relayd-pre.sh \
+         /usr/local/sbin/firerouter-relayd-guard.sh /etc/firerouter/relayd.env; do
     [ -f "$f" ] && [ ! -f "$BACKUP/pre-mgmt-dynamic/$(basename "$f")" ] && \
         cp -a "$f" "$BACKUP/pre-mgmt-dynamic/"
 done
-if [ ! -f "$BACKUP/20-br0-cca80.yaml" ]; then
-    cp -a /etc/netplan/20-br0-cca80.yaml "$BACKUP/"
+if [ ! -f "$BACKUP/20-firerouter.yaml" ]; then
+    cp -a /etc/netplan/20-firerouter.yaml "$BACKUP/"
 fi
 if [ ! -f "$BACKUP/10-mgmt-label.conf" ]; then
     cp -a /etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf "$BACKUP/"
@@ -28,19 +28,19 @@ if [ ! -f "$BACKUP/ip_forward" ]; then
 fi
 
 install -m 0755 "$SRC/relayd" /usr/local/sbin/relayd
-install -m 0755 "$SRC/cca80-relayd-pre.sh" /usr/local/sbin/cca80-relayd-pre.sh
+install -m 0755 "$SRC/firerouter-relayd-pre.sh" /usr/local/sbin/firerouter-relayd-pre.sh
 install -m 0644 "$SRC/relayd.service" /etc/systemd/system/relayd.service
-install -m 0644 "$SRC/99-cca80-relayd.conf" /etc/sysctl.d/99-cca80-relayd.conf
-install -m 0755 "$SRC/rollback-relayd.sh" /usr/local/sbin/cca80-relayd-rollback.sh
-install -m 0755 "$SRC/cca80-relayd-guard.sh" /usr/local/sbin/cca80-relayd-guard.sh
-install -m 0644 "$SRC/cca80-relayd-guard.service" /etc/systemd/system/cca80-relayd-guard.service
-install -m 0644 "$SRC/cca80-relayd-guard.timer" /etc/systemd/system/cca80-relayd-guard.timer
-install -m 0600 "$SRC/20-relayd-cca80.yaml" /etc/netplan/20-br0-cca80.yaml
+install -m 0644 "$SRC/99-firerouter-relayd.conf" /etc/sysctl.d/99-firerouter-relayd.conf
+install -m 0755 "$SRC/rollback-relayd.sh" /usr/local/sbin/firerouter-relayd-rollback.sh
+install -m 0755 "$SRC/firerouter-relayd-guard.sh" /usr/local/sbin/firerouter-relayd-guard.sh
+install -m 0644 "$SRC/firerouter-relayd-guard.service" /etc/systemd/system/firerouter-relayd-guard.service
+install -m 0644 "$SRC/firerouter-relayd-guard.timer" /etc/systemd/system/firerouter-relayd-guard.timer
+install -m 0600 "$SRC/20-relayd.yaml" /etc/netplan/20-firerouter.yaml
 
 # 当前管理 IP（10-mgmt-label.conf）与 relayd env 可能在面板中被用户修改：
 # 重新部署时绝不使用旧备份覆盖已存在文件，只在文件不存在时初始化。
 MGMT_LABEL=/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf
-ENV_FILE=/etc/default/cca80-relayd
+ENV_FILE=/etc/firerouter/relayd.env
 mkdir -p /etc/systemd/network/10-netplan-br0.network.d /etc/default
 if [ ! -f "$MGMT_LABEL" ]; then
     if [ -f "$BACKUP/10-mgmt-label.conf" ]; then
@@ -66,14 +66,14 @@ fi
 mkdir -p /etc/systemd/network/10-netplan-wlan0.network.d
 install -m 0644 "$SRC/10-wlan0-promisc.conf" /etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf
 
-sysctl -q -p /etc/sysctl.d/99-cca80-relayd.conf || true
+sysctl -q -p /etc/sysctl.d/99-firerouter-relayd.conf || true
 rm -f /etc/modules-load.d/allow_wifi_bridge.conf
 systemctl daemon-reload
 netplan generate
 
-rm -f /run/cca80-relayd-commit
-systemd-run --unit=cca80-relayd-rollback --on-active=300s --collect \
-    /bin/sh /usr/local/sbin/cca80-relayd-rollback.sh || true
+rm -f /run/firerouter-relayd-commit
+systemd-run --unit=firerouter-relayd-rollback --on-active=300s --collect \
+    /bin/sh /usr/local/sbin/firerouter-relayd-rollback.sh || true
 
 # Apply network configuration. This may briefly drop SSH as wlan0 leaves br0.
 netplan apply
@@ -92,7 +92,7 @@ echo "=== current management: $MGMT_CIDR ($MGMT_IP) ==="
 
 rmmod allow_wifi_bridge 2>/dev/null || true
 systemctl enable relayd.service
-systemctl enable --now cca80-relayd-guard.timer
+systemctl enable --now firerouter-relayd-guard.timer
 systemctl restart relayd.service
 sleep 3
 echo "=== relayd status ==="

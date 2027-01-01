@@ -6,9 +6,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const base = process.env.CCA80_BASE || 'http://192.168.1.253';
+const base = process.env.FIREROUTER_BASE || 'http://192.168.1.253';
 const chrome = process.env.CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const port = Number(process.env.CCA80_CDP_PORT || (9300 + Math.floor(Math.random() * 500)));
+const port = Number(process.env.FIREROUTER_CDP_PORT || (9300 + Math.floor(Math.random() * 500)));
 const outDir = process.env.OUT_DIR || join(process.cwd(), 'dist');
 const OLD_BRAND = 'CC-A80 IoT';
 const NEW_BRAND = 'firerouterIoT';
@@ -18,12 +18,12 @@ mkdirSync(outDir, { recursive: true });
 
 const loginResp = await fetch(base + '/api/auth/login', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ username: 'admin', password: 'cca80-admin' }),
+  body: JSON.stringify({ username: 'admin', password: 'firerouter-admin' }),
 });
 const login = await loginResp.json();
 if (!login.token) throw new Error('login failed: ' + JSON.stringify(login));
 const loginSetCookies = typeof loginResp.headers.getSetCookie === 'function' ? loginResp.headers.getSetCookie() : [];
-const panelCookie = loginSetCookies.map((c) => c.split(';')[0]).find((c) => c.startsWith('cca80_session=')) || ('cca80_session=' + login.token);
+const panelCookie = loginSetCookies.map((c) => c.split(';')[0]).find((c) => c.startsWith('firerouter_session=')) || ('firerouter_session=' + login.token);
 
 // 探测 IoT 后端 SSO：面板 Cookie 经 /iot/api 代理鉴权并注入 HMAC 头后应返回 admin。
 let iotSSOReady = false;
@@ -131,17 +131,17 @@ await send('Network.enable');
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Log.enable');
-await send('Network.setCookie', { name: 'cca80_session', value: login.token, url: base, httpOnly: true, sameSite: 'Strict' });
+await send('Network.setCookie', { name: 'firerouter_session', value: login.token, url: base, httpOnly: true, sameSite: 'Strict' });
 
 const results = [];
-// 先在无 SW 的同源页预置旧版面板缓存，验证新 SW 激活后会删除 cca80-panel-v1（不触碰 IoT 缓存）。
+// 先在无 SW 的同源页预置旧版面板缓存，验证新 SW 激活后会删除 firerouter-panel-v1（不触碰 IoT 缓存）。
 await send('Page.navigate', { url: base + '/healthz' });
 await sleep(500);
 const legacySeeded = await evalJs(`(async () => {
   try {
-    const c = await caches.open('cca80-panel-v1')
+    const c = await caches.open('firerouter-panel-v1')
     await c.put('/legacy-probe', new Response('legacy'))
-    return (await caches.keys()).includes('cca80-panel-v1')
+    return (await caches.keys()).includes('firerouter-panel-v1')
   } catch (e) { return String(e) }
 })()`);
 
@@ -186,7 +186,7 @@ let combinedBuiltText = '';
     const swText = await swRes.text();
     if (!/const CACHE = 'firerouter-v1'/.test(swText)) missing.push('sw cache name');
     if (!swText.includes("p === '/iot'") || !swText.includes("p.startsWith('/iot/')")) missing.push('sw iot exclusion');
-    if (!swText.includes("LEGACY_PANEL_CACHES = ['cca80-panel-']")) missing.push('sw legacy cache cleanup');
+    if (!swText.includes("LEGACY_PANEL_CACHES = ['firerouter-panel-']")) missing.push('sw legacy cache cleanup');
   }
   const htmlRes = await fetchOk('/login');
   if (htmlRes) {
@@ -299,7 +299,7 @@ for (const [path, expect, pageTitle] of [
         return {
           hasStep1: !!document.querySelector('[data-setup-step="password"]'),
           skipBtn: !!btn && btn.innerText.includes('跳过'),
-          defaultHint: txt.includes('cca80-admin'),
+          defaultHint: txt.includes('firerouter-admin'),
           guide: txt.includes('首次使用只需三步'),
           overflow: document.documentElement.scrollWidth > window.innerWidth + 1
         };
@@ -585,7 +585,7 @@ for (const [path, expect, pageTitle] of [
   });
 }
 
-// 2) 面板 Service Worker：新缓存 firerouter-v1 接管、旧 cca80-panel-v1 被清理、静态资源入缓存、/iot 直通且不被缓存。
+// 2) 面板 Service Worker：新缓存 firerouter-v1 接管、旧 firerouter-panel-v1 被清理、静态资源入缓存、/iot 直通且不被缓存。
 {
   let ready = false;
   for (let i = 0; i < 30 && !ready; i++) {
@@ -628,7 +628,7 @@ for (const [path, expect, pageTitle] of [
     await sleep(300);
   }
   const ok = !!sw && sw.controller && sw.script.endsWith('/sw.js')
-    && sw.keys.includes('firerouter-v1') && !sw.keys.includes('cca80-panel-v1')
+    && sw.keys.includes('firerouter-v1') && !sw.keys.includes('firerouter-panel-v1')
     && sw.hasRoot && sw.assets > 0 && sw.iotCached.length === 0
     && sw.iotStatus === 200 && sw.iotUrl === '/iot/devices' && sw.iotApiStatus === 200;
   results.push({
@@ -1183,7 +1183,7 @@ for (const [label, url] of [['/iot/（已登录 → /iot/devices）', base + '/i
     if (!u || !p || !b) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(u, 'admin'); u.dispatchEvent(new Event('input', { bubbles: true }));
-    setter.call(p, 'cca80-admin'); p.dispatchEvent(new Event('input', { bubbles: true }));
+    setter.call(p, 'firerouter-admin'); p.dispatchEvent(new Event('input', { bubbles: true }));
     b.click();
     return true;
   })()`) : false;

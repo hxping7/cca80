@@ -1,0 +1,13 @@
+[Unit]
+Description=FireRouter migrate legacy CC-A80 configuration namespace
+ConditionPathExists=/usr/local/libexec/firerouter-panel-helper
+After=local-fs.target
+Before=network-pre.target firerouter-panel.service firerouter-iot.service firerouter-webdav.service relayd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/firerouter-panel-helper migrate-legacy
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

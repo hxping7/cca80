@@ -157,7 +157,7 @@
             <span class="hint">保存后执行 <span class="mono">sshd -t</span>，失败会自动恢复原配置。</span>
           </div>
           <div class="hint" style="margin-top:8px">
-            面板托管配置写入 <span class="mono">{{ (status && status.config_file) || '/etc/ssh/sshd_config.d/10-cca80-panel.conf' }}</span>，不直接改写系统主配置。
+            面板托管配置写入 <span class="mono">{{ (status && status.config_file) || '/etc/ssh/sshd_config.d/10-firerouter-panel.conf' }}</span>，不直接改写系统主配置。
           </div>
         </form>
       </section>

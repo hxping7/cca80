@@ -23,7 +23,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 // Store wraps the SQLite database.

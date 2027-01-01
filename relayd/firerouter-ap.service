@@ -1,0 +1,17 @@
+[Unit]
+Description=firerouter WiFi AP (hostapd bridged to management bridge)
+After=systemd-networkd.service firerouter-mgmt-ip.service
+Wants=systemd-networkd.service firerouter-mgmt-ip.service
+ConditionPathExists=/etc/firerouter/hostapd.conf
+ConditionPathExists=/usr/sbin/hostapd
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/firerouter-ap-pre.sh
+ExecStart=/usr/sbin/hostapd /etc/firerouter/hostapd.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

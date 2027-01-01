@@ -1,3 +1,0 @@
-# Restricted root helper for the CC-A80 management panel.
-# The panel service runs as user cca80; only this exact binary may run as root.
-cca80 ALL=(root) NOPASSWD: /usr/local/libexec/cca80-panel-helper

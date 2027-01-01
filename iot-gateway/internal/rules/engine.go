@@ -1,4 +1,4 @@
-// Package rules implements the automation/scene rule engine of cca80-iot.
+// Package rules implements the automation/scene rule engine of firerouter-iot.
 //
 // The engine loads rules from Storage, subscribes to the bus, evaluates
 // incoming events against threshold / state / event triggers, and schedules
@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
 )
 
 // Storage persists rules and rule logs. Implemented by the gateway store.

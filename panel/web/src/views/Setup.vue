@@ -67,12 +67,12 @@
     <section v-if="step === 1" class="card" data-setup-step="password">
       <div class="card-title">设置管理员密码</div>
       <div class="alert info">
-        当前账号为 <b>admin</b>，默认密码为 <b class="mono">cca80-admin</b>。可以直接跳过保持默认密码，也可以在这里立即修改。
+        当前账号为 <b>admin</b>，默认密码为 <b class="mono">firerouter-admin</b>。可以直接跳过保持默认密码，也可以在这里立即修改。
       </div>
       <form @submit.prevent="savePassword" style="max-width:560px">
         <div class="form-group">
           <label>当前密码</label>
-          <input v-model="pwd.old" data-setup-pwd-old type="password" autocomplete="current-password" placeholder="默认 cca80-admin" required />
+          <input v-model="pwd.old" data-setup-pwd-old type="password" autocomplete="current-password" placeholder="默认 firerouter-admin" required />
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -375,7 +375,7 @@
                 <form @submit.prevent="applyAPMode" data-setup-ap-form>
                   <div class="form-group">
                     <label>AP 名称（SSID，1–32 字节）</label>
-                    <input v-model="apForm.ssid" data-setup-ap-ssid maxlength="32" placeholder="例如 CCA80-AP" autocomplete="off" required />
+                    <input v-model="apForm.ssid" data-setup-ap-ssid maxlength="32" placeholder="例如 FireRouter-AP" autocomplete="off" required />
                   </div>
                   <div class="form-row">
                     <div class="form-group">

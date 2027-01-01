@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"firerouter-panel/internal/envcompat"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,17 +45,17 @@ type Config struct {
 
 // FromEnv 从环境变量读取配置。
 func FromEnv() Config {
-	bin := os.Getenv("CCA80_HELPER_BIN")
+	bin := envcompat.Get("FIREROUTER_HELPER_BIN")
 	if bin == "" {
-		bin = "/usr/local/libexec/cca80-panel-helper"
+		bin = "/usr/local/libexec/firerouter-panel-helper"
 	}
-	dataDir := os.Getenv("CCA80_DATA_DIR")
+	dataDir := envcompat.Get("FIREROUTER_DATA_DIR")
 	if dataDir == "" {
-		dataDir = "/var/lib/cca80-panel"
+		dataDir = "/var/lib/firerouter/panel"
 	}
 	return Config{
 		Bin:     bin,
-		Prefix:  os.Getenv("CCA80_HELPER_PREFIX"),
+		Prefix:  envcompat.Get("FIREROUTER_HELPER_PREFIX"),
 		DataDir: dataDir,
 		Timeout: 45 * time.Second,
 		lookup:  exec.LookPath,

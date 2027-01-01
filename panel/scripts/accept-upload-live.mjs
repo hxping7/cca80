@@ -1,11 +1,11 @@
 // Live acceptance for music upload on the deployed CC-A80 panel (Node >= 22).
-// Usage: CCA80_PASS=cca80-admin node scripts/accept-upload-live.mjs
+// Usage: FIREROUTER_PASS=firerouter-admin node scripts/accept-upload-live.mjs
 // Does NOT reset the admin password. Creates temporary tracks; caller cleans them up.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const base = process.env.CCA80_BASE || 'http://192.168.1.253';
-const pass = process.env.CCA80_PASS || 'cca80-admin';
+const base = process.env.FIREROUTER_BASE || 'http://192.168.1.253';
+const pass = process.env.FIREROUTER_PASS || 'firerouter-admin';
 const outDir = process.env.OUT_DIR || join(process.cwd(), 'dist');
 let failed = 0;
 function check(name, cond, detail = '') {
@@ -39,7 +39,7 @@ const loginResp = await fetch(base + '/api/auth/login', {
 const login = await loginResp.json().catch(() => ({}));
 if (!loginResp.ok || !login.token) {
   console.error(`LOGIN_FAILED status=${loginResp.status} body=${JSON.stringify(login)}`);
-  console.error('Admin password may have changed; NOT resetting it. Set CCA80_PASS to the current password and rerun.');
+  console.error('Admin password may have changed; NOT resetting it. Set FIREROUTER_PASS to the current password and rerun.');
   process.exit(2);
 }
 const token = login.token;

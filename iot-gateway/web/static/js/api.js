@@ -14,7 +14,7 @@
 //    面板登录页 /login?redirect=<encodeURIComponent('/iot/')>，不显示 IoT 登录页。
 //  - 401 unauthorized（板端回环 fallback / 旧环境无面板 SSO）保留原有 IoT 登录页。
 
-const TOKEN_KEY = 'cca80iot_token';
+const TOKEN_KEY = 'firerouteriot_token';
 const MOUNT_PREFIX = '/iot';
 
 // 面板侧表示"面板会话缺失/过期、请去面板登录"的 401 error.code。

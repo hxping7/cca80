@@ -15,7 +15,7 @@ import (
 // Linux 下的文件读写与服务操作在 ssh_linux.go。
 
 const (
-	SSHManagedConfigPath  = "/etc/ssh/sshd_config.d/10-cca80-panel.conf"
+	SSHManagedConfigPath  = "/etc/ssh/sshd_config.d/10-firerouter-panel.conf"
 	SSHAuthorizedKeysPath = "/root/.ssh/authorized_keys"
 	SSHMaxKeyInputBytes   = 64 << 10
 	SSHMaxKeysPerAdd      = 32

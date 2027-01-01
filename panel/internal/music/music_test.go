@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 func newTestMusic(t *testing.T) *Service {

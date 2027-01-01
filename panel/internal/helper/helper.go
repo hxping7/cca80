@@ -28,7 +28,7 @@ func Run(argv []string) int {
 		"ssh-status", "ssh-config-set", "ssh-authorized-add", "ssh-authorized-remove",
 		"ssh-service", "ssh-root-password",
 		"share-init", "share-status", "share-settings-set", "share-user-set", "share-user-delete",
-		"share-set", "share-delete":
+		"share-set", "share-delete", "migrate-legacy":
 		return runLinux(cmd, args)
 	}
 	writeErr("unknown_command", "未知子命令: "+cmd)

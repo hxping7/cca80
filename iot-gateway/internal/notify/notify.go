@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 const defaultTimeout = 8 * time.Second
@@ -134,7 +134,7 @@ func (n *Notifier) sendWebhook(ctx context.Context, client *http.Client, setting
 	payload := map[string]any{
 		"title":   msg.Title,
 		"message": msg.Message,
-		"source":  "cca80-iot",
+		"source":  "firerouter-iot",
 		"rule_id": msg.RuleID,
 		"ts":      msg.TS,
 	}

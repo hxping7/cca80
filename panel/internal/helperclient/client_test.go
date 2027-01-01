@@ -12,9 +12,9 @@ import (
 // TestMain 让测试二进制在子进程模式下充当 fake helper：
 // 睡眠后写标记文件并输出 helper JSON，用于验证父 ctx 取消不会杀死子命令。
 func TestMain(m *testing.M) {
-	if os.Getenv("CCA80_FAKE_HELPER_CHILD") == "1" {
+	if os.Getenv("FIREROUTER_FAKE_HELPER_CHILD") == "1" {
 		time.Sleep(300 * time.Millisecond)
-		if marker := os.Getenv("CCA80_FAKE_HELPER_MARKER"); marker != "" {
+		if marker := os.Getenv("FIREROUTER_FAKE_HELPER_MARKER"); marker != "" {
 			_ = os.WriteFile(marker, []byte("done"), 0o644)
 		}
 		fmt.Println(`{"ok":true,"child":"completed"}`)
@@ -25,8 +25,8 @@ func TestMain(m *testing.M) {
 
 func TestCallSurvivesParentContextCancel(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "child-marker")
-	t.Setenv("CCA80_FAKE_HELPER_CHILD", "1")
-	t.Setenv("CCA80_FAKE_HELPER_MARKER", marker)
+	t.Setenv("FIREROUTER_FAKE_HELPER_CHILD", "1")
+	t.Setenv("FIREROUTER_FAKE_HELPER_MARKER", marker)
 
 	// 模拟管理 IP 切换：请求 ctx 已被取消，helper 仍必须完整执行到写标记/返回结果。
 	ctx, cancel := context.WithCancel(context.Background())

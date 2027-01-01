@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 // EndpointStatus 单个端点探测结果。

@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/deviceprofile"
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/deviceprofile"
+	"firerouter-panel/internal/networkcfg"
 )
 
 const (
-	apConfPath       = "/etc/cca80/hostapd.conf"
-	apUnit           = "cca80-ap.service"
+	apConfPath       = "/etc/firerouter/hostapd.conf"
+	apUnit           = "firerouter-ap.service"
 	modeRollbackSecs = 180
 	relaydUnit       = "relayd.service"
 )

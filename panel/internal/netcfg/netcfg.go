@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/helperclient"
 )
 
 // Address 接口地址。

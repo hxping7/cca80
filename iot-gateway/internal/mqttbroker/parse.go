@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
 )
 
 // maxInboundPayloadBytes bounds JSON payloads accepted from MQTT devices.

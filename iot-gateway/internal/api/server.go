@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/config"
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/registry"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/config"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/registry"
+	"firerouter-iot/internal/store"
 )
 
 // ServiceError is an error with an HTTP status and machine-readable code.
@@ -110,7 +110,7 @@ type Deps struct {
 	Logger        *slog.Logger
 
 	// SSOKeyFile overrides the panel-proxy SSO shared secret path (tests/dev).
-	// Empty -> CCA80_IOT_SSO_KEY_FILE env -> DefaultSSOKeyFile (/etc/firerouter/sso.key).
+	// Empty -> FIREROUTER_IOT_SSO_KEY_FILE env -> DefaultSSOKeyFile (/etc/firerouter/sso.key).
 	SSOKeyFile string
 }
 
@@ -134,7 +134,7 @@ type loginAttempt struct {
 }
 
 const (
-	sessionCookie = "cca80iot_session"
+	sessionCookie = "firerouteriot_session"
 	sessionTTL    = 12 * time.Hour
 	maxBodyBytes  = 1 << 20
 )

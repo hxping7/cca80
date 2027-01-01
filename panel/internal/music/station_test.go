@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 // ---------- 测试夹具：构造可被 probeMP3 解析的最小 MP3（MPEG1 Layer III / 128kbps / 44.1kHz） ----------

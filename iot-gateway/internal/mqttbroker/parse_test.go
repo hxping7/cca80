@@ -3,8 +3,8 @@ package mqttbroker
 import (
 	"testing"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
 )
 
 func cmd(name string, params map[string]any) adapter.Command {

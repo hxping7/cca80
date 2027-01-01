@@ -1,11 +1,11 @@
 #!/bin/bash
-# setup-sso-key.sh — idempotent provisioning of the FireRouter panel <-> cca80-iot
+# setup-sso-key.sh — idempotent provisioning of the FireRouter panel <-> firerouter-iot
 # single-sign-on (SSO) shared secret. Runs as root ON THE BOARD.
 #
 # Contract (docs/CONTRACT.md "SSO 单登录契约"):
 #   /etc/firerouter/            root:root            0755
 #   /etc/firerouter/sso.key     root:firerouter-sso  0640   64 lowercase hex chars (32 random bytes + "\n")
-#   group firerouter-sso        system group, members: cca80 (panel), cca80-iot (gateway)
+#   group firerouter-sso        system group, members: firerouter (panel), firerouter-iot (gateway)
 #
 # Idempotent:
 #   - group / dir / membership are created only when missing (existing dir mode
@@ -17,12 +17,12 @@
 # Env overrides (tests / dev):
 #   SSO_KEY_FILE  key path            (default /etc/firerouter/sso.key; its dirname becomes the 0755 root:root dir)
 #   SSO_GROUP     system group        (default firerouter-sso)
-#   SSO_USERS     space separated users to add to the group (default "cca80 cca80-iot"; missing users are skipped)
+#   SSO_USERS     space separated users to add to the group (default "firerouter firerouter-iot"; missing users are skipped)
 set -euo pipefail
 
 SSO_KEY_FILE="${SSO_KEY_FILE:-/etc/firerouter/sso.key}"
 SSO_GROUP="${SSO_GROUP:-firerouter-sso}"
-SSO_USERS="${SSO_USERS:-cca80 cca80-iot}"
+SSO_USERS="${SSO_USERS:-firerouter firerouter-iot}"
 SSO_DIR="$(dirname "$SSO_KEY_FILE")"
 
 log() { echo "[sso] $*"; }

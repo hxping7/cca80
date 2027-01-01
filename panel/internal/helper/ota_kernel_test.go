@@ -116,7 +116,7 @@ func TestOtaKernelApplySuccessAndIdempotent(t *testing.T) {
 	otaWriteTestFile(t, root, "boot/dtb-6.12.100-old/"+otaKernelBoardDTB, "OLD-DTB")
 	otaWriteTestFile(t, root, "lib/modules/6.12.100-old/modules.dep", "old")
 	otaWriteTestFile(t, root, "etc/netplan/20-br0.yaml", "wifi: keep-me\n")
-	otaWriteTestFile(t, root, "var/lib/cca80-panel/data.json", `{"admin_password_hash":"keep"}`)
+	otaWriteTestFile(t, root, "var/lib/firerouter/panel/data.json", `{"admin_password_hash":"keep"}`)
 	for name, target := range map[string]string{
 		"zImage":  "vmlinuz-6.12.100-old",
 		"uInitrd": "uInitrd-6.12.100-old",
@@ -164,7 +164,7 @@ func TestOtaKernelApplySuccessAndIdempotent(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(root, "etc/netplan/20-br0.yaml")); string(raw) != "wifi: keep-me\n" {
 		t.Fatalf("user config changed: %q", raw)
 	}
-	if raw, _ := os.ReadFile(filepath.Join(root, "var/lib/cca80-panel/data.json")); !strings.Contains(string(raw), "keep") {
+	if raw, _ := os.ReadFile(filepath.Join(root, "var/lib/firerouter/panel/data.json")); !strings.Contains(string(raw), "keep") {
 		t.Fatalf("panel config changed: %q", raw)
 	}
 	if _, err := os.Stat(filepath.Join(root, "boot/vmlinuz-6.12.100-old")); err != nil {
@@ -180,7 +180,7 @@ func TestOtaKernelApplySuccessAndIdempotent(t *testing.T) {
 		t.Fatalf("persisted result: %+v", persisted)
 	}
 	// 无临时目录残留
-	matches, _ := filepath.Glob(filepath.Join(root, "var/tmp/cca80-ota-kernel-*"))
+	matches, _ := filepath.Glob(filepath.Join(root, "var/tmp/firerouter-ota-kernel-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temp dirs left behind: %v", matches)
 	}

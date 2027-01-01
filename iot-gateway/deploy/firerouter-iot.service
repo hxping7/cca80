@@ -1,0 +1,44 @@
+[Unit]
+Description=firerouterIoT Gateway (firerouter-iot)
+Documentation=file:///opt/firerouter/iot/README.md
+After=network-online.target bluetooth.service
+Wants=network-online.target bluetooth.service
+
+[Service]
+Type=simple
+User=firerouter-iot
+Group=firerouter-iot
+# Supplementary groups:
+#   bluetooth      — org.bluez D-Bus access (controller status / scan / GATT)
+#   firerouter-sso — read /etc/firerouter/sso.key (root:firerouter-sso 0640) for the
+#                    panel-proxy SSO HMAC (X-FireRouter-User / X-FireRouter-Auth).
+#                    The group + key are provisioned by deploy/setup-sso-key.sh
+#                    before this unit is (re)started; a missing group makes
+#                    systemd refuse to start the service.
+SupplementaryGroups=bluetooth firerouter-sso
+WorkingDirectory=/var/lib/firerouter/iot
+Environment=FIREROUTER_IOT_CONFIG=/etc/firerouter/iot/config.json
+Environment=FIREROUTER_IOT_LOG_LEVEL=info
+EnvironmentFile=-/etc/firerouter/iot/environment
+ExecStart=/opt/firerouter/iot/firerouter-iot -config /etc/firerouter/iot/config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+LimitNOFILE=4096
+
+# Hardening. NoNewPrivileges MUST stay false: the BLE recovery helper is invoked
+# through a narrowly-scoped sudoers rule (only /usr/local/libexec/firerouter-iot-helper).
+# Do NOT add ProtectKernelTunables / ProtectKernelModules: the helper legitimately
+# writes the rfkill sysfs node and rebinds hci_uart_bcm during BLE recovery.
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+# /var/lib/firerouter/iot holds SQLite; /var/log is where the root helper appends.
+ReadWritePaths=/var/lib/firerouter/iot /var/log
+# Explicitly keep the task's safety boundary visible: this unit never touches
+# relayd, panel, netplan, networkd or wpa_supplicant.
+# (No ExecStartPre/Post hooks; nothing here touches the network or other services.)
+
+[Install]
+WantedBy=multi-user.target

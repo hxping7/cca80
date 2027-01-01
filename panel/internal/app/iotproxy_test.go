@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"cca80-panel/internal/auth"
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/auth"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/store"
 )
 
 const testSSOKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -247,7 +247,7 @@ func TestIoTProxyAuthenticatedInjectsSSOStripsSpoofedHeadersAndLegacyCredentials
 	req := httptest.NewRequest("POST", "http://panel.test/iot/api/devices?room=%E9%AA%8C%E8%AF%81&x=1", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token) // 合法面板 Bearer，但转发前必须剥除
-	req.Header.Set("Cookie", "theme=dark; cca80iot_session=client-cookie; cca80_session="+token+"; lang=zh")
+	req.Header.Set("Cookie", "theme=dark; firerouteriot_session=client-cookie; firerouter_session="+token+"; lang=zh")
 	req.Header.Set("X-CSRF", "1")
 	// 客户端伪造 SSO 头（含多个值/非规范大小写），转发前必须全部剥除。
 	req.Header.Set("X-FireRouter-User", "spoof-user")
@@ -285,10 +285,10 @@ func TestIoTProxyAuthenticatedInjectsSSOStripsSpoofedHeadersAndLegacyCredentials
 	if len(c.userHeaders) != 1 || c.userHeaders[0] != "admin" || len(c.authHeaders) != 1 || c.authHeaders[0] != wantMAC {
 		t.Fatalf("spoofed SSO headers not fully stripped: user=%v auth=%v", c.userHeaders, c.authHeaders)
 	}
-	if strings.Contains(c.cookie, "cca80iot_session") {
-		t.Fatalf("legacy cca80iot_session leaked: %q", c.cookie)
+	if strings.Contains(c.cookie, "firerouteriot_session") {
+		t.Fatalf("legacy firerouteriot_session leaked: %q", c.cookie)
 	}
-	for _, want := range []string{"cca80_session=" + token, "theme=dark", "lang=zh"} {
+	for _, want := range []string{"firerouter_session=" + token, "theme=dark", "lang=zh"} {
 		if !strings.Contains(c.cookie, want) {
 			t.Fatalf("cookie %q missing from upstream Cookie %q", want, c.cookie)
 		}
@@ -326,7 +326,7 @@ func TestIoTProxyBearerOnlySessionWorksAndNoLegacyCookie(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://panel.test/iot/api/healthz", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	// 同时带一个失效的面板 Cookie 与旧 IoT Cookie，Bearer 仍应作为有效会话通过。
-	req.Header.Set("Cookie", "cca80_session=stale-invalid; cca80iot_session=legacy; keep=1")
+	req.Header.Set("Cookie", "firerouter_session=stale-invalid; firerouteriot_session=legacy; keep=1")
 	rec := httptest.NewRecorder()
 	a.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -339,10 +339,10 @@ func TestIoTProxyBearerOnlySessionWorksAndNoLegacyCookie(t *testing.T) {
 	if c.authz != "" {
 		t.Fatalf("Bearer Authorization leaked: %q", c.authz)
 	}
-	if strings.Contains(c.cookie, "cca80iot_session") || !strings.Contains(c.cookie, "keep=1") {
+	if strings.Contains(c.cookie, "firerouteriot_session") || !strings.Contains(c.cookie, "keep=1") {
 		t.Fatalf("cookie filtering wrong: %q", c.cookie)
 	}
-	if !strings.Contains(c.cookie, "cca80_session=stale-invalid") {
+	if !strings.Contains(c.cookie, "firerouter_session=stale-invalid") {
 		t.Fatalf("other panel cookie not preserved: %q", c.cookie)
 	}
 }
@@ -403,7 +403,7 @@ func TestIoTProxyFailsClosedWhenSSOKeyUnavailable(t *testing.T) {
 
 func TestIoTProxyUsesEnvSSOKeyFileOverride(t *testing.T) {
 	keyFile := writeTestSSOKeyFile(t, testSSOKey+"\n")
-	t.Setenv("CCA80_IOT_SSO_KEY_FILE", keyFile)
+	t.Setenv("FIREROUTER_IOT_SSO_KEY_FILE", keyFile)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-FireRouter-Auth") != expectedSSOMAC(testSSOKey, "admin") {
 			t.Errorf("upstream SSO auth = %q", r.Header.Get("X-FireRouter-Auth"))
@@ -411,7 +411,7 @@ func TestIoTProxyUsesEnvSSOKeyFileOverride(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
-	// 显式为空 -> 由 CCA80_IOT_SSO_KEY_FILE 决定路径。
+	// 显式为空 -> 由 FIREROUTER_IOT_SSO_KEY_FILE 决定路径。
 	a := newIoTTestAppWithKeyFile(t, upstream.URL, "")
 	token := loginPanelToken(t, a)
 	req := httptest.NewRequest("GET", "http://panel.test/iot/api/healthz", nil)

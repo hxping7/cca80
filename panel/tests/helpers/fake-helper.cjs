@@ -2,11 +2,11 @@
 /*
  * Fake root helper for CC-A80 panel integration tests.
  *
- * Invoked through CCA80_HELPER_PREFIX as:
+ * Invoked through FIREROUTER_HELPER_PREFIX as:
  *   <node> <this-script> <helper-command> [args...]
  *
  * Every invocation is appended as a JSON line to the file in
- * env CCA80_TEST_HELPER_LOG so the test suite can assert that the panel
+ * env FIREROUTER_TEST_HELPER_LOG so the test suite can assert that the panel
  * forwarded the expected arguments to the helper.
  *
  * Responses follow CONTRACT.md section 4 helper protocol:
@@ -30,7 +30,7 @@ function main() {
   // script), the script path may appear twice. Drop the leading duplicate.
   if (argv.length && /\.cjs$/i.test(argv[0])) argv = argv.slice(1);
 
-  const logPath = process.env.CCA80_TEST_HELPER_LOG;
+  const logPath = process.env.FIREROUTER_TEST_HELPER_LOG;
   const record = { ts: new Date().toISOString(), argv };
   if (logPath) {
     try {
@@ -72,11 +72,11 @@ function main() {
     return null;
   };
 
-  // ---- fake SSH state (persisted to CCA80_FAKE_SSH_STATE when set) ----
-  const sshPath = process.env.CCA80_FAKE_SSH_STATE || '';
+  // ---- fake SSH state (persisted to FIREROUTER_FAKE_SSH_STATE when set) ----
+  const sshPath = process.env.FIREROUTER_FAKE_SSH_STATE || '';
   const sshHostFp = 'SHA256:' + crypto.createHash('sha256').update('cca80-fake-host-key').digest('base64').replace(/=+$/, '');
   const sshDefaults = () => ({
-    supported: process.env.CCA80_FAKE_SSH_SUPPORTED !== '0',
+    supported: process.env.FIREROUTER_FAKE_SSH_SUPPORTED !== '0',
     active: true,
     enabled: true,
     port: 22,
@@ -109,7 +109,7 @@ function main() {
       password_authentication: !!st.password_authentication,
       pubkey_authentication: !!st.pubkey_authentication,
       managed: !!st.managed,
-      config_file: '/etc/ssh/sshd_config.d/10-cca80-panel.conf',
+      config_file: '/etc/ssh/sshd_config.d/10-firerouter-panel.conf',
       root_password_set: !!st.root_password_set,
       authorized_keys: Array.isArray(st.authorized_keys) ? st.authorized_keys : [],
       host_fingerprints: Array.isArray(st.host_fingerprints) ? st.host_fingerprints : [],
@@ -143,14 +143,14 @@ function main() {
   };
 
   // ---- fake unified share state (Samba + WebDAV) ----
-  const sharesPath = process.env.CCA80_FAKE_SHARES_STATE || '';
+  const sharesPath = process.env.FIREROUTER_FAKE_SHARES_STATE || '';
   const sharesDefaults = () => ({
-    samba_supported: process.env.CCA80_FAKE_SAMBA_SUPPORTED !== '0',
-    webdav_supported: process.env.CCA80_FAKE_WEBDAV_SUPPORTED !== '0',
+    samba_supported: process.env.FIREROUTER_FAKE_SAMBA_SUPPORTED !== '0',
+    webdav_supported: process.env.FIREROUTER_FAKE_WEBDAV_SUPPORTED !== '0',
     samba_enabled: false,
     webdav_enabled: false,
     webdav_port: 8081,
-    config_file: '/etc/cca80-shares/config.json',
+    config_file: '/etc/firerouter/shares/config.json',
     users: [],
     shares: [],
   });
@@ -176,7 +176,7 @@ function main() {
     webdav_active: !!(st.webdav_enabled && st.webdav_supported),
     webdav_enabled: !!st.webdav_enabled,
     webdav_port: Number(st.webdav_port) || 8081,
-    config_file: st.config_file || '/etc/cca80-shares/config.json',
+    config_file: st.config_file || '/etc/firerouter/shares/config.json',
     users: (st.users || []).map((u) => ({ username: u.username, password_set: !!u.password_set })),
     shares: (st.shares || []).map((s) => ({ id: s.id, name: s.name, path: s.path, comment: s.comment || '', acl: { ...(s.acl || {}) } })),
   });
@@ -189,10 +189,10 @@ function main() {
     return out;
   };
 
-  // ---- fake network mode state (optional, persisted to CCA80_FAKE_NET_STATE) ----
-  const netPath = process.env.CCA80_FAKE_NET_STATE || '';
+  // ---- fake network mode state (optional, persisted to FIREROUTER_FAKE_NET_STATE) ----
+  const netPath = process.env.FIREROUTER_FAKE_NET_STATE || '';
   const netDefaults = () => ({
-    network_mode: process.env.CCA80_FAKE_NETWORK_MODE === 'wired_ap' ? 'wired_ap' : 'wifi_sta_relayd',
+    network_mode: process.env.FIREROUTER_FAKE_NETWORK_MODE === 'wired_ap' ? 'wired_ap' : 'wifi_sta_relayd',
     ap_configured: false,
     ap_active: false,
     ap_ssid: '',
@@ -212,7 +212,7 @@ function main() {
       network_mode: mode,
       ap_configured: raw.ap_configured != null ? !!raw.ap_configured : apOn,
       ap_active: raw.ap_active != null ? !!raw.ap_active : apOn,
-      ap_ssid: raw.ap_ssid != null ? String(raw.ap_ssid) : (apOn ? 'CCA80-AP' : ''),
+      ap_ssid: raw.ap_ssid != null ? String(raw.ap_ssid) : (apOn ? 'FireRouter-AP' : ''),
       ap_channel: Number(raw.ap_channel) || (apOn ? 6 : 0),
       ap_hidden: !!raw.ap_hidden,
       ap_password_set: raw.ap_password_set != null ? !!raw.ap_password_set : apOn,
@@ -279,37 +279,37 @@ function main() {
     case 'setup-status': {
       const net = loadNetState();
       const apOn = net.network_mode === 'wired_ap';
-      const wifiConfigured = process.env.CCA80_FAKE_WIFI_CONFIGURED !== '0';
-      const wifiRequiredEnv = process.env.CCA80_FAKE_WIFI_REQUIRED !== '0';
+      const wifiConfigured = process.env.FIREROUTER_FAKE_WIFI_CONFIGURED !== '0';
+      const wifiRequiredEnv = process.env.FIREROUTER_FAKE_WIFI_REQUIRED !== '0';
       const wifiRequired = apOn ? false : wifiRequiredEnv;
-      const relaydEnv = process.env.CCA80_FAKE_RELAYD_MODE !== '0';
+      const relaydEnv = process.env.FIREROUTER_FAKE_RELAYD_MODE !== '0';
       const relaydMode = apOn ? false : relaydEnv;
-      const apSupported = process.env.CCA80_FAKE_AP_SUPPORTED !== '0';
-      const apStaSupported = process.env.CCA80_FAKE_APSTA_SUPPORTED === '1';
-      const ethPorts = (process.env.CCA80_FAKE_ETHERNET_PORTS || 'eth0').split(',').map((s) => s.trim()).filter(Boolean);
+      const apSupported = process.env.FIREROUTER_FAKE_AP_SUPPORTED !== '0';
+      const apStaSupported = process.env.FIREROUTER_FAKE_APSTA_SUPPORTED === '1';
+      const ethPorts = (process.env.FIREROUTER_FAKE_ETHERNET_PORTS || 'eth0').split(',').map((s) => s.trim()).filter(Boolean);
       const apConfigured = apOn && net.ap_configured;
       const apActive = apOn && net.ap_active;
       const networkReady = apOn ? (apConfigured && apActive) : (wifiRequired ? wifiConfigured : true);
-      const dhcpActive = apOn ? false : (relaydMode ? !wifiConfigured : process.env.CCA80_FAKE_WIFI_CONFIGURED === '0');
-      const routerSupported = process.env.CCA80_FAKE_ROUTER_MODE_SUPPORTED === '1';
+      const dhcpActive = apOn ? false : (relaydMode ? !wifiConfigured : process.env.FIREROUTER_FAKE_WIFI_CONFIGURED === '0');
+      const routerSupported = process.env.FIREROUTER_FAKE_ROUTER_MODE_SUPPORTED === '1';
       return emit(0, {
         ok: true,
-        profile_id: process.env.CCA80_FAKE_PROFILE_ID || 'cubieboard4',
-        profile_display_name: process.env.CCA80_FAKE_PROFILE_NAME || 'CC-A80 (Cubieboard4)',
+        profile_id: process.env.FIREROUTER_FAKE_PROFILE_ID || 'cubieboard4',
+        profile_display_name: process.env.FIREROUTER_FAKE_PROFILE_NAME || 'CC-A80 (Cubieboard4)',
         wifi_required: wifiRequired,
         network_ready: networkReady,
         network_mode: net.network_mode,
         supported_modes: apSupported ? ['wifi_sta_relayd', 'wired_ap'] : ['wifi_sta_relayd'],
         wifi_ap_supported: apSupported,
         ap_sta_supported: apStaSupported,
-        ap_sta_note: process.env.CCA80_FAKE_APSTA_NOTE || '当前 AP6330 固件不支持 AP+STA 并发（iw interface add 返回 -95）；STA 上行时无法同时提供下游 SSID。',
+        ap_sta_note: process.env.FIREROUTER_FAKE_APSTA_NOTE || '当前 AP6330 固件不支持 AP+STA 并发（iw interface add 返回 -95）；STA 上行时无法同时提供下游 SSID。',
         ap_configured: apConfigured,
         ap_active: apActive,
         ap_ssid: net.ap_ssid,
         ap_channel: net.ap_channel,
         ap_hidden: net.ap_hidden,
         ap_password_set: net.ap_password_set,
-        ap_country_code: process.env.CCA80_FAKE_AP_COUNTRY || 'CN',
+        ap_country_code: process.env.FIREROUTER_FAKE_AP_COUNTRY || 'CN',
         ap_channel_default: 6,
         ap_channel_max: 13,
         ethernet_ports: ethPorts,
@@ -319,7 +319,7 @@ function main() {
           ? (routerSupported ? '当前设备支持多网口路由模式。' : '当前构建尚未实现多网口路由模式（WAN/LAN 分流与 NAT）。')
           : (routerSupported ? '当前设备仅 1 个网口，不支持路由模式。' : '当前设备仅 1 个有线网口，只能使用有线 AP 模式；多网口路由模式需至少 2 个网口。'),
         wifi_configured: apOn ? false : wifiConfigured,
-        wifi_connected: apOn ? false : process.env.CCA80_FAKE_WIFI_CONNECTED !== '0',
+        wifi_connected: apOn ? false : process.env.FIREROUTER_FAKE_WIFI_CONNECTED !== '0',
         ssid: (!apOn && wifiConfigured) ? 'PHICOMM_9F' : '',
         wifi_ip: (!apOn && wifiConfigured) ? '192.168.1.100' : '',
         management_cidr: '192.168.1.253/24',
@@ -434,7 +434,7 @@ function main() {
       if (mode !== 'wired_ap') {
         return emit(1, { ok: false, error: { code: 'invalid_argument', message: '当前仅支持 --mode wired_ap' } });
       }
-      if (process.env.CCA80_FAKE_AP_SUPPORTED === '0') {
+      if (process.env.FIREROUTER_FAKE_AP_SUPPORTED === '0') {
         return emit(1, { ok: false, error: { code: 'wifi_ap_unsupported', message: '当前设备无线模块不支持 AP 模式' } });
       }
       if (!ssid || Buffer.byteLength(ssid, 'utf8') > 32) {
@@ -525,13 +525,13 @@ function main() {
       return emit(0, { ok: true, skipped: true });
 
     case 'ota-status': {
-      const supported = process.env.CCA80_FAKE_OTA_SUPPORTED !== '0';
+      const supported = process.env.FIREROUTER_FAKE_OTA_SUPPORTED !== '0';
       return emit(0, {
         ok: true,
         supported,
-        pending_armed: process.env.CCA80_FAKE_OTA_ARMED === '1',
-        free_bytes: Number(process.env.CCA80_FAKE_OTA_FREE_BYTES || String(5 * 1024 * 1024 * 1024)),
-        disk_bytes: Number(process.env.CCA80_FAKE_OTA_DISK_BYTES || '7818182656'),
+        pending_armed: process.env.FIREROUTER_FAKE_OTA_ARMED === '1',
+        free_bytes: Number(process.env.FIREROUTER_FAKE_OTA_FREE_BYTES || String(5 * 1024 * 1024 * 1024)),
+        disk_bytes: Number(process.env.FIREROUTER_FAKE_OTA_DISK_BYTES || '7818182656'),
       });
     }
 
@@ -706,7 +706,7 @@ function main() {
       const webdavEnabled = webdavRaw === 'true';
       const stBefore = loadSharesState();
       if (sambaEnabled && !stBefore.samba_supported) return shareFail('share_samba_unsupported', '系统未安装 Samba（缺少 smbd/smbpasswd/pdbedit/testparm）');
-      if (webdavEnabled && !stBefore.webdav_supported) return shareFail('share_webdav_unsupported', '未找到 WebDAV 服务程序（/opt/cca80-panel/cca80-webdav）');
+      if (webdavEnabled && !stBefore.webdav_supported) return shareFail('share_webdav_unsupported', '未找到 WebDAV 服务程序（/opt/firerouter/panel/firerouter-webdav）');
       const out = sharesMutate((st) => {
         st.samba_enabled = sambaEnabled;
         st.webdav_enabled = webdavEnabled;
@@ -778,7 +778,7 @@ function main() {
       if (id == null) return shareFail('missing_argument', '缺少参数 --id（新建请传空字符串）');
       if (!name) return shareFail('invalid_argument', '共享名称不能为空');
       if (!spath || !spath.startsWith('/') || spath.includes('..')) return shareFail('invalid_argument', '共享目录路径需为绝对路径且不能包含 ..');
-      if (spath.startsWith('/etc') || spath.startsWith('/usr') || spath.startsWith('/var/lib/cca80-panel')) {
+      if (spath.startsWith('/etc') || spath.startsWith('/usr') || spath.startsWith('/var/lib/firerouter/panel')) {
         return shareFail('invalid_argument', '共享目录路径不允许使用系统目录');
       }
       if (spath.startsWith('/srv/fail-apply')) return shareFail('share_apply_failed', '应用共享配置失败：fake apply failure');

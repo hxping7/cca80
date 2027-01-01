@@ -15,18 +15,18 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/deviceprofile"
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/deviceprofile"
+	"firerouter-panel/internal/networkcfg"
 )
 
 const (
 	netplanDir       = "/etc/netplan"
-	pendingFile      = "/run/cca80-panel-net.json"
-	runtimeProxy     = "/run/cca80-panel-proxy.json"
-	backupRoot       = "/var/lib/cca80-panel/backups"
-	runtimeDir       = "/var/lib/cca80-panel"
-	relaydEnvFile    = "/etc/default/cca80-relayd"
-	setupDhcpUnit    = "cca80-setup-dhcp.service"
+	pendingFile      = "/run/firerouter/panel-net.json"
+	runtimeProxy     = "/run/firerouter/panel-proxy.json"
+	backupRoot       = "/var/lib/firerouter/panel/backups"
+	runtimeDir       = "/var/lib/firerouter/panel"
+	relaydEnvFile    = "/etc/firerouter/relayd.env"
+	setupDhcpUnit    = "firerouter-setup-dhcp.service"
 	rollbackSecs     = 120
 	mgmtRollbackSecs = 180
 )
@@ -129,6 +129,8 @@ func runLinux(cmd string, args []string) int {
 		return cmdShareSet(args)
 	case "share-delete":
 		return cmdShareDelete(args)
+	case "migrate-legacy":
+		return cmdMigrateLegacy(args)
 	}
 	return writeErr("unknown_command", cmd)
 }
@@ -1213,18 +1215,18 @@ func cmdProxyStart(args []string) int {
 	if err != nil {
 		return writeErr("core_not_installed", "未找到核心 "+core)
 	}
-	_ = os.MkdirAll("/etc/cca80-panel/proxy", 0o755)
-	_ = os.WriteFile("/etc/cca80-panel/proxy/config.json", cfg, 0o644)
+	_ = os.MkdirAll("/etc/firerouter/panel/proxy", 0o755)
+	_ = os.WriteFile("/etc/firerouter/panel/proxy/config.json", cfg, 0o644)
 	unit := renderProxyUnit(core, corePath)
-	_ = os.WriteFile("/etc/systemd/system/cca80-proxy.service", []byte(unit), 0o644)
+	_ = os.WriteFile("/etc/systemd/system/firerouter-proxy.service", []byte(unit), 0o644)
 	_, _ = runCmd("systemctl", "daemon-reload")
-	_, _ = runCmd("systemctl", "enable", "cca80-proxy.service")
-	_, _ = runCmd("systemctl", "restart", "cca80-proxy.service")
+	_, _ = runCmd("systemctl", "enable", "firerouter-proxy.service")
+	_, _ = runCmd("systemctl", "restart", "firerouter-proxy.service")
 
 	active := false
 	for i := 0; i < 6; i++ {
 		time.Sleep(500 * time.Millisecond)
-		if out, err := runCmd("systemctl", "is-active", "cca80-proxy.service"); err == nil &&
+		if out, err := runCmd("systemctl", "is-active", "firerouter-proxy.service"); err == nil &&
 			strings.TrimSpace(out) == "active" {
 			active = true
 			break
@@ -1243,7 +1245,7 @@ func cmdProxyStart(args []string) int {
 }
 
 func cmdProxyStop() int {
-	_, _ = runCmd("systemctl", "stop", "cca80-proxy.service")
+	_, _ = runCmd("systemctl", "stop", "firerouter-proxy.service")
 	writeProxyRuntime(false, "", "", 0)
 	writeOK(map[string]any{"status": map[string]any{"running": false}})
 	return 0
@@ -1255,7 +1257,7 @@ func cmdProxyStatus() int {
 		_ = json.Unmarshal(raw, &st)
 	}
 	active := false
-	if out, err := runCmd("systemctl", "is-active", "cca80-proxy.service"); err == nil {
+	if out, err := runCmd("systemctl", "is-active", "firerouter-proxy.service"); err == nil {
 		active = strings.TrimSpace(out) == "active"
 	}
 	st["running"] = active
@@ -1279,32 +1281,32 @@ func allowedProxyConfig(p string) bool {
 	if strings.HasPrefix(abs, filepath.Join(runtimeDir, "proxy", "runtime")+string(os.PathSeparator)) {
 		return true
 	}
-	return strings.HasPrefix(abs, "/tmp/cca80-panel-")
+	return strings.HasPrefix(abs, "/tmp/firerouter-panel-")
 }
 
 func renderProxyUnit(core, corePath string) string {
-	execStart := corePath + " run -c /etc/cca80-panel/proxy/config.json"
+	execStart := corePath + " run -c /etc/firerouter/panel/proxy/config.json"
 	if core == "xray" {
-		execStart = corePath + " run -config /etc/cca80-panel/proxy/config.json"
+		execStart = corePath + " run -config /etc/firerouter/panel/proxy/config.json"
 	}
-	return "[Unit]\nDescription=CCA80 panel proxy\nAfter=network.target\n\n" +
+	return "[Unit]\nDescription=FireRouter panel proxy\nAfter=network.target\n\n" +
 		"[Service]\nExecStart=" + execStart + "\nRestart=on-failure\n\n" +
 		"[Install]\nWantedBy=multi-user.target\n"
 }
 
 func armRollbackTimer(id string, secs int) error {
-	unit := "cca80-netrollback-" + id
+	unit := "firerouter-netrollback-" + id
 	// AccuracySec=1s: systemd timers default to up to 1 minute of slack, which
 	// would let rollback fire well after the UI countdown expires.
 	_, err := runCmd("systemd-run", "--unit", unit, "--on-active="+fmt.Sprint(secs)+"s",
 		"--timer-property=AccuracySec=1s",
-		"/usr/local/libexec/cca80-panel-helper", "net-rollback", "--id", id)
+		"/usr/local/libexec/firerouter-panel-helper", "net-rollback", "--id", id)
 	return err
 }
 
 func stopTimer(id string) {
-	_, _ = runCmd("systemctl", "stop", "cca80-netrollback-"+id+".timer")
-	_, _ = runCmd("systemctl", "disable", "cca80-netrollback-"+id+".timer")
+	_, _ = runCmd("systemctl", "stop", "firerouter-netrollback-"+id+".timer")
+	_, _ = runCmd("systemctl", "disable", "firerouter-netrollback-"+id+".timer")
 }
 
 func checkMgmt(p *deviceprofile.Profile) (addrOK, rulesOK, relaydOK bool) {
@@ -1530,7 +1532,7 @@ type PendingFile struct {
 }
 
 func readMainPID() int {
-	out, err := runCmd("systemctl", "show", "cca80-proxy.service", "-p", "MainPID", "--value")
+	out, err := runCmd("systemctl", "show", "firerouter-proxy.service", "-p", "MainPID", "--value")
 	if err != nil {
 		return 0
 	}

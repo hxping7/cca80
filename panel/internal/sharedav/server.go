@@ -1,6 +1,6 @@
 // Package sharedav 实现 firerouter 的统一 WebDAV 文件共享服务。
 //
-// 它与 Samba 共用 /etc/cca80-shares/config.json 中的用户（加盐密码哈希）与共享目录
+// 它与 Samba 共用 /etc/firerouter/shares/config.json 中的用户（加盐密码哈希）与共享目录
 // （名称/路径/只读或读写 ACL），同一套用户名密码同时用于 SMB 与 WebDAV。
 // 服务使用 HTTP Basic 认证；每个共享挂载在 http://<host>:<webdav_port>/<共享名>/。
 // 文件访问通过 os.OpenRoot 限制在共享目录内，符号链接无法逃逸到共享根目录之外。
@@ -27,7 +27,7 @@ import (
 
 	"golang.org/x/net/webdav"
 
-	"cca80-panel/internal/sharecfg"
+	"firerouter-panel/internal/sharecfg"
 )
 
 const (

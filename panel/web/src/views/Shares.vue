@@ -20,7 +20,7 @@
       <ul class="shares-intro-list">
         <li><b>Samba（SMB）</b>：Windows 资源管理器访问 <span class="mono">\\{{ host }}\&lt;共享名&gt;</span>；macOS 访达「前往 → 连接服务器」输入 <span class="mono">smb://{{ host }}/&lt;共享名&gt;</span>。</li>
         <li><b>WebDAV</b>：客户端访问 <span class="mono">http://{{ host }}:{{ webdavPort }}/&lt;共享名&gt;/</span>（HTTP Basic 认证，账号密码同上；HTTP 为明文传输，建议仅在可信内网使用）。</li>
-        <li>配置文件仅保存密码的加盐哈希（<span class="mono">{{ (status && status.config_file) || '/etc/cca80-shares/config.json' }}</span>），不保存也不回显明文密码。</li>
+        <li>配置文件仅保存密码的加盐哈希（<span class="mono">{{ (status && status.config_file) || '/etc/firerouter/shares/config.json' }}</span>），不保存也不回显明文密码。</li>
       </ul>
     </div>
 
@@ -60,9 +60,9 @@
             </div>
             <label class="shares-switch-line">
               <input v-model="settings.webdav_enabled" type="checkbox" data-shares-webdav-enabled :disabled="!status.webdav_supported || !!busy" />
-              <span>启用独立 WebDAV 服务（<span class="mono">cca80-webdav</span>）</span>
+              <span>启用独立 WebDAV 服务（<span class="mono">firerouter-webdav</span>）</span>
             </label>
-            <div v-if="!status.webdav_supported" class="hint">未找到 WebDAV 服务程序（<span class="mono">/opt/cca80-panel/cca80-webdav</span>），请重新安装/升级面板固件。</div>
+            <div v-if="!status.webdav_supported" class="hint">未找到 WebDAV 服务程序（<span class="mono">/opt/firerouter/panel/firerouter-webdav</span>），请重新安装/升级面板固件。</div>
             <div v-else class="hint">与 Samba 共用同一批用户、共享目录与只读/读写权限；修改配置后服务自动重载。</div>
           </div>
         </div>
@@ -267,7 +267,7 @@
                 :disabled="!!busy"
                 @input="shareModal.pathTouched = true"
               />
-              <div class="hint">禁止根目录及系统目录（<span class="mono">/etc</span>、<span class="mono">/usr</span>、<span class="mono">/var/lib/cca80-panel</span> 等）。</div>
+              <div class="hint">禁止根目录及系统目录（<span class="mono">/etc</span>、<span class="mono">/usr</span>、<span class="mono">/var/lib/firerouter/panel</span> 等）。</div>
             </div>
           </div>
           <div class="form-group">

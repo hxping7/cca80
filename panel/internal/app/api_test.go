@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"cca80-panel/internal/auth"
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/auth"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/store"
 )
 
 func newTestApp(t *testing.T) *App {

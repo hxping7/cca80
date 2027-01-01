@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"sync"
 
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/helperclient"
 )
 
 // Status 蓝牙状态。

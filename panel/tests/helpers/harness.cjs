@@ -20,7 +20,7 @@ const http = require('http');
 const { spawn, execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DEFAULT_BIN = path.join(ROOT, 'dist', 'cca80-panel.exe');
+const DEFAULT_BIN = path.join(ROOT, 'dist', 'firerouter-panel.exe');
 const FAKE_HELPER = path.join(__dirname, 'fake-helper.cjs');
 
 const gaps = [];
@@ -44,13 +44,13 @@ function freePort() {
 /**
  * Resolve the node interpreter to use for the fake helper. The standard
  * install path ("C:\Program Files\nodejs\node.exe") contains a space, and
- * the backend splits CCA80_HELPER_PREFIX on whitespace, so we do NOT pass
+ * the backend splits FIREROUTER_HELPER_PREFIX on whitespace, so we do NOT pass
  * the interpreter on the prefix command line. Instead a tiny .cmd wrapper
  * is written into the no-space temp data dir; the prefix is `cmd /c <wrapper>`,
  * and the wrapper quotes the node interpreter and the helper script itself.
  */
 function resolveNodeExe() {
-  const candidate = process.env.CCA80_TEST_NODE || 'C:\\Program Files\\nodejs\\node.exe';
+  const candidate = process.env.FIREROUTER_TEST_NODE || 'C:\\Program Files\\nodejs\\node.exe';
   if (fs.existsSync(candidate)) return candidate;
   return process.execPath;
 }
@@ -84,8 +84,8 @@ async function waitForBinary(bin, maxMs = 8 * 60 * 1000) {
 /* ---------- panel lifecycle ---------- */
 
 async function startPanel({ extraEnv = {}, adminPassword = 'test-pass-123' } = {}) {
-  const bin = process.env.CCA80_BIN || DEFAULT_BIN;
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-panel-'));
+  const bin = process.env.FIREROUTER_BIN || DEFAULT_BIN;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'firerouter-panel-'));
   const helperLog = path.join(dataDir, 'helper.log');
   const port = await freePort();
   const nodeExe = resolveNodeExe();
@@ -93,13 +93,13 @@ async function startPanel({ extraEnv = {}, adminPassword = 'test-pass-123' } = {
 
   const env = {
     ...process.env,
-    CCA80_ADDR: `127.0.0.1:${port}`,
-    CCA80_DATA_DIR: dataDir,
-    CCA80_ADMIN_PASSWORD: adminPassword,
+    FIREROUTER_ADDR: `127.0.0.1:${port}`,
+    FIREROUTER_DATA_DIR: dataDir,
+    FIREROUTER_ADMIN_PASSWORD: adminPassword,
     // Prefix is split on whitespace by the backend; the .cmd wrapper keeps
     // the spaced node interpreter path off the command line.
-    CCA80_HELPER_PREFIX: `cmd /c ${wrapper}`,
-    CCA80_TEST_HELPER_LOG: helperLog,
+    FIREROUTER_HELPER_PREFIX: `cmd /c ${wrapper}`,
+    FIREROUTER_TEST_HELPER_LOG: helperLog,
     ...extraEnv,
   };
 
@@ -209,7 +209,7 @@ async function request(controller, { method = 'GET', p, body, token, cookie, hea
 }
 
 function extractSessionCookie(setCookie) {
-  const c = (setCookie || []).find((x) => /cca80_session=/.test(x));
+  const c = (setCookie || []).find((x) => /firerouter_session=/.test(x));
   if (!c) return null;
   return c.split(';')[0];
 }

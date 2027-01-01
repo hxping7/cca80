@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"cca80-panel/internal/bluetooth"
-	"cca80-panel/internal/helper"
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/bluetooth"
+	"firerouter-panel/internal/helper"
+	"firerouter-panel/internal/helperclient"
 )
 
 func (a *App) handleBTStatus(w http.ResponseWriter, r *http.Request) {

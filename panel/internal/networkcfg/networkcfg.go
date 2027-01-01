@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"cca80-panel/internal/deviceprofile"
+	"firerouter-panel/internal/deviceprofile"
 )
 
 // DHCPServer 管理面上 DHCP 服务设置。
@@ -674,7 +674,7 @@ func bool01(v bool) string {
 	return "0"
 }
 
-// RenderRelaydEnv 生成 /etc/default/cca80-relayd（relayd 胶水脚本与 unit 共用）。
+// RenderRelaydEnv 生成 /etc/firerouter/relayd.env（relayd 胶水脚本与 unit 共用）。
 func RenderRelaydEnv(p *deviceprofile.Profile, s Settings) string {
 	if p == nil {
 		b := deviceprofile.BuiltinCubieboard4()
@@ -708,7 +708,7 @@ func RenderRelaydEnv(p *deviceprofile.Profile, s Settings) string {
 	return b.String()
 }
 
-// RenderDHCPEnv 生成 /etc/default/cca80-dhcp（DHCP helper/service 共用）。
+// RenderDHCPEnv 生成 /etc/firerouter/dhcp.env（DHCP helper/service 共用）。
 func RenderDHCPEnv(p *deviceprofile.Profile, s Settings) string {
 	if p == nil {
 		b := deviceprofile.BuiltinCubieboard4()
@@ -727,7 +727,7 @@ func RenderDHCPEnv(p *deviceprofile.Profile, s Settings) string {
 	return b.String()
 }
 
-// RenderHostAPD 生成 /etc/cca80/hostapd.conf（有线 AP 模式：wlan0 作 AP 桥入 br0）。
+// RenderHostAPD 生成 /etc/firerouter/hostapd.conf（有线 AP 模式：wlan0 作 AP 桥入 br0）。
 func RenderHostAPD(p *deviceprofile.Profile, s Settings) string {
 	if p == nil {
 		b := deviceprofile.BuiltinCubieboard4()
@@ -784,7 +784,7 @@ func RenderDNSMasq(p *deviceprofile.Profile, s Settings) string {
 	b.WriteString("# Managed by firerouter panel; DO NOT EDIT.\n")
 	b.WriteString("interface=" + p.DHCPInterfaceName() + "\n")
 	b.WriteString("bind-interfaces\nport=0\nno-resolv\nno-hosts\ndhcp-authoritative\n")
-	b.WriteString("dhcp-leasefile=/run/cca80-setup-dnsmasq.leases\n")
+	b.WriteString("dhcp-leasefile=/run/firerouter/dnsmasq.leases\n")
 	if d.Enabled && strings.TrimSpace(d.Start) != "" && strings.TrimSpace(d.End) != "" {
 		b.WriteString("dhcp-range=" + d.Start + "," + d.End + "," + netmaskString(s.ManagementCIDR) + ",15m\n")
 		if gw := strings.TrimSpace(d.Gateway); gw != "" {

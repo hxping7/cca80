@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 func (s *Server) handleListRules(w http.ResponseWriter, r *http.Request, sess *sessionInfo) {

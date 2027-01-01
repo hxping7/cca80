@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"cca80-iot/internal/mqttbroker"
+	"firerouter-iot/internal/mqttbroker"
 )
 
 // MQTT 走读回归测试（API 层）。

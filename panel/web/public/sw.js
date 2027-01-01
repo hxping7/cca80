@@ -6,7 +6,7 @@
  */
 
 const CACHE = 'firerouter-v1'
-const LEGACY_PANEL_CACHES = ['cca80-panel-']
+const LEGACY_PANEL_CACHES = ['firerouter-panel-']
 const PRECACHE = ['/']
 
 self.addEventListener('install', (e) => {

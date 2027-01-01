@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 // Command is a protocol-neutral command sent to a device.

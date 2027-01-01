@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
 )
 
 // Adapter implements the BLE protocol adapter over BlueZ D-Bus (or the fake
@@ -131,7 +131,7 @@ func normalizeConfig(cfg Config) Config {
 		cfg.HCI = "hci0"
 	}
 	if cfg.HelperPath == "" {
-		cfg.HelperPath = "/usr/local/libexec/cca80-iot-helper"
+		cfg.HelperPath = "/usr/local/libexec/firerouter-iot-helper"
 	}
 	if cfg.SudoPath == "" {
 		cfg.SudoPath = "sudo"

@@ -11,18 +11,18 @@ import (
 	"strconv"
 	"strings"
 
-	"cca80-panel/internal/deviceprofile"
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/deviceprofile"
+	"firerouter-panel/internal/networkcfg"
 )
 
 const (
-	settingsPath  = "/etc/cca80-panel/network.json"
-	relaydEnvPath = "/etc/default/cca80-relayd"
-	dhcpEnvPath   = "/etc/default/cca80-dhcp"
-	setupDhcpUnit = "cca80-setup-dhcp.service"
+	settingsPath  = "/etc/firerouter/panel/network.json"
+	relaydEnvPath = "/etc/firerouter/relayd.env"
+	dhcpEnvPath   = "/etc/firerouter/dhcp.env"
+	setupDhcpUnit = "firerouter-setup-dhcp.service"
 )
 
-func pendingFilePath() string { return "/run/cca80-panel-net.json" }
+func pendingFilePath() string { return "/run/firerouter/panel-net.json" }
 
 func cidrIP(cidr string) string {
 	host, _, err := net.ParseCIDR(cidr)
@@ -202,7 +202,7 @@ func readOverview() Overview {
 		ManagementIP:        cidrIP(s.ManagementCIDR),
 	}
 	if mode == networkcfg.ModeWiredAP {
-		if out, err := exec.Command("systemctl", "is-active", "cca80-ap.service").Output(); err == nil {
+		if out, err := exec.Command("systemctl", "is-active", "firerouter-ap.service").Output(); err == nil {
 			o.APActive = strings.TrimSpace(string(out)) == "active"
 		}
 	}

@@ -56,40 +56,40 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	archive := filepath.Join(tmp, "config.tar.gz")
 
 	// --- 旧系统：用户配置 + 共享用户 + Samba passdb + IoT DB ---
-	otaTestWrite(t, oldRoot, "etc/netplan/20-br0-cca80.yaml", "network:\n  version: 2\n  # old wifi\n")
+	otaTestWrite(t, oldRoot, "etc/netplan/20-firerouter.yaml", "network:\n  version: 2\n  # old wifi\n")
 	otaTestWrite(t, oldRoot, "etc/netplan/old-wifi.yaml", "old: yes\n")
 	otaTestWrite(t, oldRoot, "etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf", "[Address]\nAddress=192.168.10.253/24\nLabel=br0:1\n")
 	otaTestWrite(t, oldRoot, "etc/systemd/network/10-netplan-wlan0.network.d/10-promisc.conf", "[Link]\nPromiscuous=yes\n")
-	otaTestWrite(t, oldRoot, "etc/cca80-panel/network.json", `{"management_cidr":"192.168.10.253/24"}`)
-	otaTestWrite(t, oldRoot, "etc/default/cca80-relayd", "MGMT_IP=192.168.10.253\n")
-	otaTestWrite(t, oldRoot, "etc/default/cca80-dhcp", "DHCP_ENABLED=1\n")
-	otaTestWrite(t, oldRoot, "etc/cca80/setup-dnsmasq.conf", "interface=br0\n")
-	otaTestWrite(t, oldRoot, "etc/cca80-panel/proxy/config.json", `{"outbounds":[]}`)
-	otaTestWrite(t, oldRoot, "var/lib/cca80-panel/data.json", `{"admin_password_hash":"oldhash"}`)
-	otaTestWrite(t, oldRoot, "var/lib/cca80-panel/setup-done", "2026-12-27T00:00:00Z\n")
-	otaTestWrite(t, oldRoot, "etc/cca80-shares/config.json", `{"users":[{"username":"alice"}]}`)
+	otaTestWrite(t, oldRoot, "etc/firerouter/panel/network.json", `{"management_cidr":"192.168.10.253/24"}`)
+	otaTestWrite(t, oldRoot, "etc/firerouter/relayd.env", "MGMT_IP=192.168.10.253\n")
+	otaTestWrite(t, oldRoot, "etc/firerouter/dhcp.env", "DHCP_ENABLED=1\n")
+	otaTestWrite(t, oldRoot, "etc/firerouter/setup-dnsmasq.conf", "interface=br0\n")
+	otaTestWrite(t, oldRoot, "etc/firerouter/panel/proxy/config.json", `{"outbounds":[]}`)
+	otaTestWrite(t, oldRoot, "var/lib/firerouter/panel/data.json", `{"admin_password_hash":"oldhash"}`)
+	otaTestWrite(t, oldRoot, "var/lib/firerouter/panel/setup-done", "2026-12-27T00:00:00Z\n")
+	otaTestWrite(t, oldRoot, "etc/firerouter/shares/config.json", `{"users":[{"username":"alice"}]}`)
 	otaTestWrite(t, oldRoot, "etc/samba/smb.conf", "# old managed smb.conf\n[global]\n")
 	otaTestWrite(t, oldRoot, "var/lib/samba/private/passdb.tdb", "OLD-PASSDB")
 	otaTestWrite(t, oldRoot, "var/lib/samba/private/secrets.tdb", "OLD-SECRETS")
-	otaTestWrite(t, oldRoot, "etc/cca80-iot/config.json", `{"http_port":8090,"old":true}`)
-	otaTestWrite(t, oldRoot, "var/lib/cca80-iot/iot.db", "OLD-IOT-DB")
-	otaTestWrite(t, oldRoot, "var/lib/cca80-iot/iot.db-wal", "OLD-IOT-WAL")
+	otaTestWrite(t, oldRoot, "etc/firerouter/iot/config.json", `{"http_port":8090,"old":true}`)
+	otaTestWrite(t, oldRoot, "var/lib/firerouter/iot/iot.db", "OLD-IOT-DB")
+	otaTestWrite(t, oldRoot, "var/lib/firerouter/iot/iot.db-wal", "OLD-IOT-WAL")
 	otaTestWrite(t, oldRoot, "var/lib/bluetooth/adapter1/info", "Name=OldSpeaker\n")
 	otaTestWrite(t, oldRoot, "root/.ssh/authorized_keys", "ssh-ed25519 AAAAold cca80\n")
-	otaTestWrite(t, oldRoot, "etc/ssh/sshd_config.d/10-cca80-panel.conf", "Port 2222\nPermitRootLogin yes\n")
+	otaTestWrite(t, oldRoot, "etc/ssh/sshd_config.d/10-firerouter-panel.conf", "Port 2222\nPermitRootLogin yes\n")
 	otaTestWrite(t, oldRoot, "etc/hostname", "cubieboard4\n")
 	otaTestWrite(t, oldRoot, "etc/hosts", "127.0.0.1 localhost cubieboard4\n")
 	otaTestWrite(t, oldRoot, "etc/timezone", "Asia/Shanghai\n")
-	otaTestWrite(t, oldRoot, "etc/systemd/system/cca80-proxy.service", "[Unit]\nDescription=old proxy\n")
+	otaTestWrite(t, oldRoot, "etc/systemd/system/firerouter-proxy.service", "[Unit]\nDescription=old proxy\n")
 	otaTestWrite(t, oldRoot, "usr/local/bin/sing-box", "OLD-SINGBOX-BIN")
 
 	// 账号数据库：旧系统 root 口令 + 共享用户 alice/bob；新系统新增 newsvc 服务账户。
 	oldPasswd := "root:x:0:0:root:/root:/bin/bash\n" +
-		"cca80:x:997:982::/var/lib/cca80-panel:/usr/sbin/nologin\n" +
+		"cca80:x:997:982::/var/lib/firerouter/panel:/usr/sbin/nologin\n" +
 		"alice:x:1000:1000:firerouter-share:/home/alice:/usr/sbin/nologin\n" +
 		"bob:x:1001:1001:firerouter-share:/home/bob:/usr/sbin/nologin\n"
 	newPasswd := "root:x:0:0:root:/root:/bin/bash\n" +
-		"cca80:x:997:982::/var/lib/cca80-panel:/usr/sbin/nologin\n" +
+		"cca80:x:997:982::/var/lib/firerouter/panel:/usr/sbin/nologin\n" +
 		"newsvc:x:996:996::/var/lib/newsvc:/usr/sbin/nologin\n"
 	oldShadow := "root:$6$oldroot$HASH:20000:0:99999:7:::\n" +
 		"cca80:!:20000::::::\n" +
@@ -113,27 +113,27 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	if otaTestSymlinkOrSkip(t, "/usr/share/zoneinfo/Asia/Shanghai", filepath.Join(oldRoot, "etc", "localtime")) {
 		symlinks["etc/localtime"] = "/usr/share/zoneinfo/Asia/Shanghai"
 	}
-	if otaTestSymlinkOrSkip(t, "/etc/systemd/system/cca80-proxy.service", filepath.Join(oldRoot, "etc", "systemd", "system", "multi-user.target.wants", "cca80-proxy.service")) {
-		symlinks["etc/systemd/system/multi-user.target.wants/cca80-proxy.service"] = "/etc/systemd/system/cca80-proxy.service"
+	if otaTestSymlinkOrSkip(t, "/etc/systemd/system/firerouter-proxy.service", filepath.Join(oldRoot, "etc", "systemd", "system", "multi-user.target.wants", "firerouter-proxy.service")) {
+		symlinks["etc/systemd/system/multi-user.target.wants/firerouter-proxy.service"] = "/etc/systemd/system/firerouter-proxy.service"
 	}
 
 	// --- 新镜像默认配置（应被旧配置覆盖或保留不相关默认文件）---
-	otaTestWrite(t, newRoot, "etc/netplan/20-br0-cca80.yaml", "network:\n  version: 2\n  # generic new default\n")
+	otaTestWrite(t, newRoot, "etc/netplan/20-firerouter.yaml", "network:\n  version: 2\n  # generic new default\n")
 	otaTestWrite(t, newRoot, "etc/netplan/99-new-default.yaml", "new-default: true\n")
 	otaTestWrite(t, newRoot, "etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf", "[Address]\nAddress=192.168.1.253/24\nLabel=br0:1\n")
-	otaTestWrite(t, newRoot, "etc/cca80-panel/network.json", `{"management_cidr":"192.168.1.253/24"}`)
-	otaTestWrite(t, newRoot, "etc/cca80-panel/panel.env", "CCA80_ADDR=0.0.0.0:80\n")
+	otaTestWrite(t, newRoot, "etc/firerouter/panel/network.json", `{"management_cidr":"192.168.1.253/24"}`)
+	otaTestWrite(t, newRoot, "etc/firerouter/panel/panel.env", "FIREROUTER_ADDR=0.0.0.0:80\n")
 	otaTestWrite(t, newRoot, "etc/firerouter/sso.key", "NEW-SSO-KEY\n")
-	otaTestWrite(t, newRoot, "etc/cca80-ota/initrd-ready", "new-initrd\n")
-	otaTestWrite(t, newRoot, "etc/default/cca80-relayd", "MGMT_IP=192.168.1.253\n")
-	otaTestWrite(t, newRoot, "etc/default/cca80-dhcp", "DHCP_ENABLED=1\n# new\n")
-	otaTestWrite(t, newRoot, "etc/cca80/setup-dnsmasq.conf", "interface=br0\n# new\n")
-	otaTestWrite(t, newRoot, "var/lib/cca80-panel/data.json", `{"admin_password_hash":"newhash"}`)
-	otaTestWrite(t, newRoot, "etc/cca80-shares/config.json", `{"users":[]}`)
+	otaTestWrite(t, newRoot, "etc/firerouter/ota/initrd-ready", "new-initrd\n")
+	otaTestWrite(t, newRoot, "etc/firerouter/relayd.env", "MGMT_IP=192.168.1.253\n")
+	otaTestWrite(t, newRoot, "etc/firerouter/dhcp.env", "DHCP_ENABLED=1\n# new\n")
+	otaTestWrite(t, newRoot, "etc/firerouter/setup-dnsmasq.conf", "interface=br0\n# new\n")
+	otaTestWrite(t, newRoot, "var/lib/firerouter/panel/data.json", `{"admin_password_hash":"newhash"}`)
+	otaTestWrite(t, newRoot, "etc/firerouter/shares/config.json", `{"users":[]}`)
 	otaTestWrite(t, newRoot, "etc/samba/smb.conf", "# new default\n")
 	otaTestWrite(t, newRoot, "var/lib/samba/private/new-placeholder", "new")
-	otaTestWrite(t, newRoot, "etc/cca80-iot/config.json", `{"http_port":8090,"new":true}`)
-	otaTestWrite(t, newRoot, "var/lib/cca80-iot/new-placeholder", "new")
+	otaTestWrite(t, newRoot, "etc/firerouter/iot/config.json", `{"http_port":8090,"new":true}`)
+	otaTestWrite(t, newRoot, "var/lib/firerouter/iot/new-placeholder", "new")
 	if err := os.MkdirAll(filepath.Join(newRoot, "var/lib/bluetooth"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	otaTestWrite(t, newRoot, "etc/group", newGroup)
 	otaTestWrite(t, newRoot, "etc/gshadow", newGshadow)
 	otaTestWrite(t, newRoot, "etc/hostname", "generic\n")
-	otaTestWrite(t, newRoot, "etc/systemd/system/multi-user.target.wants/cca80-panel.service", "existing want\n")
+	otaTestWrite(t, newRoot, "etc/systemd/system/multi-user.target.wants/firerouter-panel.service", "existing want\n")
 
 	stats, err := otaSnapshotConfig(oldRoot, archive)
 	if err != nil {
@@ -167,7 +167,7 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	}
 
 	// 目录替换 / 文件回写
-	if got := otaTestRead(t, newRoot, "etc/netplan/20-br0-cca80.yaml"); !strings.Contains(got, "old wifi") {
+	if got := otaTestRead(t, newRoot, "etc/netplan/20-firerouter.yaml"); !strings.Contains(got, "old wifi") {
 		t.Fatalf("old netplan not restored: %q", got)
 	}
 	if got := otaTestRead(t, newRoot, "etc/netplan/old-wifi.yaml"); !strings.Contains(got, "old: yes") {
@@ -177,33 +177,33 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	if got := otaTestRead(t, newRoot, "etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf"); !strings.Contains(got, "192.168.10.253/24") {
 		t.Fatalf("mgmt label not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/cca80-panel/network.json"); !strings.Contains(got, "192.168.10.253/24") {
+	if got := otaTestRead(t, newRoot, "etc/firerouter/panel/network.json"); !strings.Contains(got, "192.168.10.253/24") {
 		t.Fatalf("network.json not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "var/lib/cca80-panel/data.json"); !strings.Contains(got, "oldhash") {
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/panel/data.json"); !strings.Contains(got, "oldhash") {
 		t.Fatalf("data.json not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "var/lib/cca80-panel/setup-done"); !strings.Contains(got, "2026-12-27") {
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/panel/setup-done"); !strings.Contains(got, "2026-12-27") {
 		t.Fatalf("setup-done not restored: %q", got)
 	}
 	// 不在白名单的新镜像文件必须保留
-	if got := otaTestRead(t, newRoot, "etc/cca80-panel/panel.env"); !strings.Contains(got, "CCA80_ADDR") {
+	if got := otaTestRead(t, newRoot, "etc/firerouter/panel/panel.env"); !strings.Contains(got, "FIREROUTER_ADDR") {
 		t.Fatalf("panel.env should be kept from new image: %q", got)
 	}
 	if got := otaTestRead(t, newRoot, "etc/firerouter/sso.key"); got != "NEW-SSO-KEY\n" {
 		t.Fatalf("sso.key should be kept from new image: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/cca80-ota/initrd-ready"); got != "new-initrd\n" {
+	if got := otaTestRead(t, newRoot, "etc/firerouter/ota/initrd-ready"); got != "new-initrd\n" {
 		t.Fatalf("initrd-ready should be kept: %q", got)
 	}
 	// IoT / Samba / 蓝牙 / SSH / 代理
-	if got := otaTestRead(t, newRoot, "var/lib/cca80-iot/iot.db"); got != "OLD-IOT-DB" {
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/iot/iot.db"); got != "OLD-IOT-DB" {
 		t.Fatalf("iot.db not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "var/lib/cca80-iot/iot.db-wal"); got != "OLD-IOT-WAL" {
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/iot/iot.db-wal"); got != "OLD-IOT-WAL" {
 		t.Fatalf("iot.db-wal not restored: %q", got)
 	}
-	otaTestNotExist(t, newRoot, "var/lib/cca80-iot/new-placeholder")
+	otaTestNotExist(t, newRoot, "var/lib/firerouter/iot/new-placeholder")
 	if got := otaTestRead(t, newRoot, "var/lib/samba/private/passdb.tdb"); got != "OLD-PASSDB" {
 		t.Fatalf("passdb.tdb not restored: %q", got)
 	}
@@ -217,19 +217,19 @@ func TestOtaPreserveSnapshotRestore(t *testing.T) {
 	if got := otaTestRead(t, newRoot, "root/.ssh/authorized_keys"); !strings.Contains(got, "AAAAold") {
 		t.Fatalf("authorized_keys not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/ssh/sshd_config.d/10-cca80-panel.conf"); !strings.Contains(got, "Port 2222") {
+	if got := otaTestRead(t, newRoot, "etc/ssh/sshd_config.d/10-firerouter-panel.conf"); !strings.Contains(got, "Port 2222") {
 		t.Fatalf("ssh dropin not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/cca80-panel/proxy/config.json"); !strings.Contains(got, "outbounds") {
+	if got := otaTestRead(t, newRoot, "etc/firerouter/panel/proxy/config.json"); !strings.Contains(got, "outbounds") {
 		t.Fatalf("proxy config not restored: %q", got)
 	}
 	if got := otaTestRead(t, newRoot, "usr/local/bin/sing-box"); got != "OLD-SINGBOX-BIN" {
 		t.Fatalf("sing-box binary not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/systemd/system/cca80-proxy.service"); !strings.Contains(got, "old proxy") {
+	if got := otaTestRead(t, newRoot, "etc/systemd/system/firerouter-proxy.service"); !strings.Contains(got, "old proxy") {
 		t.Fatalf("proxy unit not restored: %q", got)
 	}
-	if got := otaTestRead(t, newRoot, "etc/systemd/system/multi-user.target.wants/cca80-panel.service"); got != "existing want\n" {
+	if got := otaTestRead(t, newRoot, "etc/systemd/system/multi-user.target.wants/firerouter-panel.service"); got != "existing want\n" {
 		t.Fatalf("unrelated wants entry changed: %q", got)
 	}
 	for rel, want := range symlinks {
@@ -362,5 +362,90 @@ func TestOtaSnapshotMissingOptional(t *testing.T) {
 	raw, err := os.ReadFile(archive)
 	if err != nil || !bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
 		t.Fatalf("archive is not gzip")
+	}
+}
+
+func TestOtaSnapshotMapsLegacyNamespace(t *testing.T) {
+	oldRoot := t.TempDir()
+	newRoot := t.TempDir()
+	archive := filepath.Join(t.TempDir(), "legacy-cfg.tar.gz")
+	// 旧系统：只有 cca80-* 路径（热部署新版 helper 后从旧系统发起 OTA 的场景）。
+	otaTestWrite(t, oldRoot, "etc/cca80-panel/network.json", `{"management_cidr":"192.168.10.253/24"}`)
+	otaTestWrite(t, oldRoot, "etc/cca80-panel/proxy/config.json", `{"outbounds":[]}`)
+	otaTestWrite(t, oldRoot, "var/lib/cca80-panel/data.json", `{"admin_password_hash":"oldhash"}`)
+	otaTestWrite(t, oldRoot, "etc/default/cca80-relayd", "MGMT_IP=192.168.10.253\n")
+	otaTestWrite(t, oldRoot, "etc/default/cca80-dhcp", "DHCP_ENABLED=1\n")
+	otaTestWrite(t, oldRoot, "etc/cca80/setup-dnsmasq.conf", "interface=br0\n")
+	otaTestWrite(t, oldRoot, "etc/cca80/hostapd.conf", "interface=wlan0\n")
+	otaTestWrite(t, oldRoot, "etc/cca80-shares/config.json", `{"users":[{"username":"alice"}]}`)
+	otaTestWrite(t, oldRoot, "etc/ssh/sshd_config.d/10-cca80-panel.conf", "Port 2222\n")
+	otaTestWrite(t, oldRoot, "etc/cca80-iot/config.json", `{"data_dir":"/var/lib/cca80-iot"}`)
+	otaTestWrite(t, oldRoot, "var/lib/cca80-iot/iot.db", "OLD-IOT-DB")
+	otaTestWrite(t, oldRoot, "etc/systemd/system/cca80-proxy.service", "[Unit]\nDescription=CCA80 panel proxy\n")
+	_ = os.MkdirAll(filepath.Join(oldRoot, "etc/systemd/system/multi-user.target.wants"), 0o755)
+	symlinkOK := otaTestSymlinkOrSkip(t,
+		"../cca80-proxy.service",
+		filepath.Join(oldRoot, "etc/systemd/system/multi-user.target.wants/cca80-proxy.service"))
+
+	stats, err := otaSnapshotConfig(oldRoot, archive)
+	if err != nil {
+		t.Fatalf("snapshot legacy root: %v", err)
+	}
+	if stats.Files < 8 {
+		t.Fatalf("legacy snapshot captured too few files: %+v", stats)
+	}
+
+	// 新镜像默认值。
+	otaTestWrite(t, newRoot, "etc/firerouter/panel/network.json", `{"management_cidr":"192.168.1.253/24"}`)
+	otaTestWrite(t, newRoot, "var/lib/firerouter/panel/data.json", `{"admin_password_hash":"newhash"}`)
+	otaTestWrite(t, newRoot, "etc/firerouter/iot/config.json", `{"data_dir":"/var/lib/firerouter/iot","new":true}`)
+	otaTestWrite(t, newRoot, "var/lib/firerouter/iot/new-placeholder", "new")
+
+	res := OtaRestoreConfig(newRoot, archive)
+	if res.Status != "ok" {
+		t.Fatalf("restore legacy archive failed: %+v", res)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/panel/network.json"); !strings.Contains(got, "192.168.10.253/24") {
+		t.Fatalf("legacy network.json not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/panel/proxy/config.json"); !strings.Contains(got, "outbounds") {
+		t.Fatalf("legacy proxy config not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/panel/data.json"); !strings.Contains(got, "oldhash") {
+		t.Fatalf("legacy data.json not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/relayd.env"); !strings.Contains(got, "192.168.10.253") {
+		t.Fatalf("legacy relayd env not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/dhcp.env"); !strings.Contains(got, "DHCP_ENABLED=1") {
+		t.Fatalf("legacy dhcp env not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/setup-dnsmasq.conf"); !strings.Contains(got, "interface=br0") {
+		t.Fatalf("legacy dnsmasq conf not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/hostapd.conf"); !strings.Contains(got, "interface=wlan0") {
+		t.Fatalf("legacy hostapd conf not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/shares/config.json"); !strings.Contains(got, "alice") {
+		t.Fatalf("legacy shares config not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/ssh/sshd_config.d/10-firerouter-panel.conf"); !strings.Contains(got, "Port 2222") {
+		t.Fatalf("legacy sshd drop-in not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "etc/firerouter/iot/config.json"); !strings.Contains(got, "cca80-iot") {
+		t.Fatalf("legacy iot config not mapped: %q", got)
+	}
+	if got := otaTestRead(t, newRoot, "var/lib/firerouter/iot/iot.db"); got != "OLD-IOT-DB" {
+		t.Fatalf("legacy iot db not mapped: %q", got)
+	}
+	otaTestNotExist(t, newRoot, "var/lib/firerouter/iot/new-placeholder")
+	if got := otaTestRead(t, newRoot, "etc/systemd/system/firerouter-proxy.service"); !strings.Contains(got, "CCA80 panel proxy") {
+		t.Fatalf("legacy proxy unit not mapped: %q", got)
+	}
+	if symlinkOK {
+		target, err := os.Readlink(filepath.Join(newRoot, "etc/systemd/system/multi-user.target.wants/firerouter-proxy.service"))
+		if err != nil || target != "../firerouter-proxy.service" {
+			t.Fatalf("legacy proxy wants symlink target = %q err=%v", target, err)
+		}
 	}
 }

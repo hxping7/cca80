@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
 )
 
 // outboundCommand is one mapped device command: one or more topic/payload

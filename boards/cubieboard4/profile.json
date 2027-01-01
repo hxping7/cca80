@@ -12,7 +12,7 @@
   },
   "network": {
     "mode": "relayd-sta-repeater",
-    "netplan_file": "20-br0-cca80.yaml",
+    "netplan_file": "20-firerouter.yaml",
     "uplink": {
       "kind": "wifi",
       "interface": "wlan0",

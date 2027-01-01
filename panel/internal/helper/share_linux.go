@@ -15,39 +15,40 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/sharecfg"
+	"firerouter-panel/internal/envcompat"
+	"firerouter-panel/internal/sharecfg"
 )
 
 const (
-	shareBackupDirDefault = "/var/lib/cca80-panel/backups/shares"
-	webdavBinaryDefault   = "/opt/cca80-panel/cca80-webdav"
+	shareBackupDirDefault = "/var/lib/firerouter/panel/backups/shares"
+	webdavBinaryDefault   = "/opt/firerouter/panel/firerouter-webdav"
 	webdavUnitDefault     = sharecfg.WebDAVUnit
 	sambaUnitDefault      = sharecfg.SambaUnit
 )
 
 func shareConfigPath() string {
-	if v := strings.TrimSpace(os.Getenv("CCA80_SHARES_CONFIG")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_SHARES_CONFIG")); v != "" {
 		return v
 	}
 	return sharecfg.ConfigPath
 }
 
 func sambaConfPath() string {
-	if v := strings.TrimSpace(os.Getenv("CCA80_SAMBA_CONF")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_SAMBA_CONF")); v != "" {
 		return v
 	}
 	return sharecfg.SambaConfigPath
 }
 
 func shareBackupDir() string {
-	if v := strings.TrimSpace(os.Getenv("CCA80_SHARE_BACKUP_DIR")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_SHARE_BACKUP_DIR")); v != "" {
 		return v
 	}
 	return shareBackupDirDefault
 }
 
 func webdavBinaryPath() string {
-	if v := strings.TrimSpace(os.Getenv("CCA80_WEBDAV_BIN")); v != "" {
+	if v := strings.TrimSpace(envcompat.Get("FIREROUTER_WEBDAV_BIN")); v != "" {
 		return v
 	}
 	return webdavBinaryDefault
@@ -276,7 +277,7 @@ func validateSambaConf(content string) error {
 	if testparm == "" {
 		return nil
 	}
-	f, err := os.CreateTemp("", "cca80-smbconf-*.conf")
+	f, err := os.CreateTemp("", "firerouter-smbconf-*.conf")
 	if err != nil {
 		return err
 	}
@@ -412,22 +413,22 @@ func reconcileShareServices(cfg sharecfg.Config, strict bool) *shareErr {
 		if cfg.Settings.WebDAVEnabled {
 			if err := enableShareUnitIfNeeded(webdavUnitDefault); err != nil {
 				if strict {
-					return sew("share_apply_failed", "启用 cca80-webdav.service 失败："+shareShortErr(err))
+					return sew("share_apply_failed", "启用 firerouter-webdav.service 失败："+shareShortErr(err))
 				}
 			}
 			if _, err := runSSHCmd(20*time.Second, "systemctl", "restart", webdavUnitDefault); err != nil {
 				if strict {
-					return sew("share_apply_failed", "启动 cca80-webdav.service 失败："+shareShortErr(err))
+					return sew("share_apply_failed", "启动 firerouter-webdav.service 失败："+shareShortErr(err))
 				}
 			}
 			time.Sleep(600 * time.Millisecond)
 			if strict && !shareServiceActive(webdavUnitDefault) {
-				return sew("share_apply_failed", "cca80-webdav.service 重启后未处于 active，请检查端口 "+fmt.Sprint(cfg.Settings.WebDAVPort)+" 是否被占用")
+				return sew("share_apply_failed", "firerouter-webdav.service 重启后未处于 active，请检查端口 "+fmt.Sprint(cfg.Settings.WebDAVPort)+" 是否被占用")
 			}
 		} else {
 			_, _ = runSSHCmd(20*time.Second, "systemctl", "disable", "--now", webdavUnitDefault)
 			if strict && shareServiceActive(webdavUnitDefault) {
-				return sew("share_apply_failed", "停止 cca80-webdav.service 失败")
+				return sew("share_apply_failed", "停止 firerouter-webdav.service 失败")
 			}
 		}
 	}

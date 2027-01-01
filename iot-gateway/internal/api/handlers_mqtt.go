@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/mqttbroker"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/mqttbroker"
+	"firerouter-iot/internal/store"
 )
 
 var mqttUsernameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{2,32}$`)

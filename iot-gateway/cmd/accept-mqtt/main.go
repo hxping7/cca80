@@ -1,4 +1,4 @@
-// accept-mqtt is a small live-acceptance probe for the cca80-iot MQTT broker.
+// accept-mqtt is a small live-acceptance probe for the firerouter-iot MQTT broker.
 //
 // Modes (-mode):
 //

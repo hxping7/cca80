@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"cca80-panel/internal/sharecfg"
+	"firerouter-panel/internal/sharecfg"
 )
 
 type testEnv struct {

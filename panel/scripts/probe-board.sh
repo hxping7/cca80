@@ -13,7 +13,7 @@ echo ===BT===; bluetoothctl show 2>&1 | head -15
 echo ===SOUND===; cat /proc/asound/cards 2>&1; ls -l /dev/snd 2>&1 || true
 echo ===USB===; lsblk -o NAME,SIZE,MOUNTPOINT,FSTYPE
 echo ===PORTS===; ss -lntp | head -20
-echo ===SVC===; systemctl is-active relayd cca80-relayd-guard.timer
+echo ===SVC===; systemctl is-active relayd firerouter-relayd-guard.timer
 echo ===MEM===; cat /proc/meminfo | head -6
 echo ===CPU===; cat /proc/loadavg; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true
 echo ===USBINFO===; lsusb

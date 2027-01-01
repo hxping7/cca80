@@ -1,0 +1,18 @@
+[Unit]
+Description=firerouter setup DHCP on management interface (auto during first-boot setup unless disabled)
+Documentation=file:///opt/firerouter/panel/README.md
+After=systemd-networkd.service firerouter-mgmt-ip.service
+Requires=systemd-networkd.service
+Wants=firerouter-mgmt-ip.service
+
+[Service]
+Type=simple
+# ExecCondition 退出 1 时 systemd 跳过本单元（不视为失败）；WiFi 配置向导写入
+# access-points 后 helper 会停止本服务，后续开机条件不满足不再启动。
+ExecCondition=/usr/local/sbin/firerouter-setup-dhcp-pre
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/firerouter/setup-dnsmasq.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+# Restricted root helper for the FireRouter management panel.
+# The panel service runs as user firerouter; only this exact binary may run as root.
+firerouter ALL=(root) NOPASSWD: /usr/local/libexec/firerouter-panel-helper

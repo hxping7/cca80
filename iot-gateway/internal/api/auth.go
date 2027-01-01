@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/store"
 )
 
 type sessionInfo struct {
@@ -37,7 +37,7 @@ func sessionFrom(r *http.Request) *sessionInfo {
 //  1. Panel-proxy SSO headers (X-FireRouter-User / X-FireRouter-Auth) — only
 //     honoured from a loopback peer with a valid HMAC; takes priority over any
 //     stale IoT bearer token / cookie (an invalid old token never blocks SSO).
-//  2. Bearer token, cca80iot_session cookie, or (SSE only) ?token= query.
+//  2. Bearer token, firerouteriot_session cookie, or (SSE only) ?token= query.
 func (s *Server) resolveSession(r *http.Request) *sessionInfo {
 	if ssoUser, ok := s.sso.verify(r); ok {
 		// ViaBearer stays false so SSO-authenticated mutations still require

@@ -4,7 +4,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BASE="${RELAYD_BUILD_DIR:-${HOME:-/root}/.cache/cca80/relayd-build}"
+BASE="${RELAYD_BUILD_DIR:-${HOME:-/root}/.cache/firerouter/relayd-build}"
 OUT="${RELAYD_OUT:-$PROJECT_DIR/relayd/relayd}"
 mkdir -p "$BASE" "$(dirname "$OUT")"
 cd "$BASE"

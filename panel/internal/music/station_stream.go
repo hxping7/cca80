@@ -49,7 +49,7 @@ func setStationStreamHeaders(h http.Header, meta StationStreamInfo) {
 	h.Set("Access-Control-Expose-Headers", "icy-name, icy-description, icy-br, X-Now-Playing")
 	name := sanitizeHeader(meta.Name)
 	if name == "" {
-		name = "CCA80 Radio"
+		name = "FireRouter Radio"
 	}
 	h.Set("icy-name", name)
 	now := name

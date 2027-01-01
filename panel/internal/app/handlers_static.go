@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/site"
-	"cca80-panel/web"
+	"firerouter-panel/internal/site"
+	"firerouter-panel/web"
 )
 
 var distFS fs.FS

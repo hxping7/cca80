@@ -58,7 +58,7 @@ func TestDefaultHTTPBindLoopback(t *testing.T) {
 	if c.HTTPBind != "0.0.0.0" || c.HTTPPort != 18090 {
 		t.Fatalf("Load(explicit) HTTP = %s:%d, want 0.0.0.0:18090", c.HTTPBind, c.HTTPPort)
 	}
-	t.Setenv("CCA80_IOT_HTTP_BIND", "127.0.0.1")
+	t.Setenv("FIREROUTER_IOT_HTTP_BIND", "127.0.0.1")
 	c, err = Load(p)
 	if err != nil {
 		t.Fatalf("Load(env): %v", err)
@@ -69,7 +69,7 @@ func TestDefaultHTTPBindLoopback(t *testing.T) {
 }
 
 // Panel-proxy SSO secret path: default /etc/firerouter/sso.key, overridable by
-// config file sso_key_file and (highest priority) CCA80_IOT_SSO_KEY_FILE.
+// config file sso_key_file and (highest priority) FIREROUTER_IOT_SSO_KEY_FILE.
 func TestSSOKeyFileDefaultAndOverride(t *testing.T) {
 	if d := Default(); d.SSOKeyFile != "/etc/firerouter/sso.key" {
 		t.Fatalf("Default().SSOKeyFile = %q, want /etc/firerouter/sso.key", d.SSOKeyFile)
@@ -111,7 +111,7 @@ func TestSSOKeyFileDefaultAndOverride(t *testing.T) {
 		t.Fatalf("Load(sso_key_file).SSOKeyFile = %q, want /tmp/custom-sso.key", c.SSOKeyFile)
 	}
 	// Env wins over the file.
-	t.Setenv("CCA80_IOT_SSO_KEY_FILE", "/run/test-sso.key")
+	t.Setenv("FIREROUTER_IOT_SSO_KEY_FILE", "/run/test-sso.key")
 	c, err = Load(p)
 	if err != nil {
 		t.Fatalf("Load(env): %v", err)

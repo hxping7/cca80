@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/store"
 )
 
 // Node 别名，便于 handler 引用。

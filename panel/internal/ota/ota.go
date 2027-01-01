@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"firerouter-panel/internal/envcompat"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,12 +25,12 @@ import (
 	"sync"
 	"time"
 
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/helperclient"
 )
 
 const (
 	// DefaultDir 是板端暂存目录（与 root helper / initramfs 脚本约定一致）。
-	DefaultDir = "/var/lib/cca80-ota"
+	DefaultDir = "/var/lib/firerouter/ota"
 	// StagedFileName 是整盘固件暂存文件名。
 	StagedFileName = "firmware.img.gz"
 	// MetaFileName 是暂存固件元数据文件名。
@@ -156,16 +157,20 @@ type Service struct {
 	minImageBytes int64
 	maxImageBytes int64
 	mu            sync.Mutex
+
+	progressMu      sync.RWMutex
+	progress        UploadProgress
+	progressStarted time.Time
 }
 
 // New 使用默认/环境变量配置构造服务。
 func New(hc *helperclient.Client) *Service {
-	dir := strings.TrimSpace(os.Getenv("CCA80_OTA_DIR"))
+	dir := strings.TrimSpace(envcompat.Get("FIREROUTER_OTA_DIR"))
 	if dir == "" {
 		dir = DefaultDir
 	}
 	minBytes := MinImageBytes
-	if raw := strings.TrimSpace(os.Getenv("CCA80_OTA_MIN_IMAGE_BYTES")); raw != "" {
+	if raw := strings.TrimSpace(envcompat.Get("FIREROUTER_OTA_MIN_IMAGE_BYTES")); raw != "" {
 		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v >= 1<<20 && v <= MaxImageBytes {
 			minBytes = v
 		}
@@ -175,7 +180,9 @@ func New(hc *helperclient.Client) *Service {
 
 // NewWithOptions 允许测试指定目录与镜像尺寸上下限。
 func NewWithOptions(hc *helperclient.Client, dir string, minBytes, maxBytes int64) *Service {
-	return &Service{hc: hc, dir: dir, minImageBytes: minBytes, maxImageBytes: maxBytes}
+	svc := &Service{hc: hc, dir: dir, minImageBytes: minBytes, maxImageBytes: maxBytes}
+	svc.progress.Phase = "idle"
+	return svc
 }
 
 // Dir 返回暂存目录。
@@ -370,7 +377,18 @@ func (s *Service) removeOtherStagedFiles(keepKind string) {
 
 // StageUpload 流式保存并校验上传的固件/组件包。
 // 支持 .img.gz（整盘）、.rootfs.img.gz、.kernel.tar.gz、.boot.img.gz。
-func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expectedSHA string, contentLength, maxBytes int64) (*Staged, error) {
+func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expectedSHA string, contentLength, maxBytes int64) (st *Staged, retErr error) {
+	progressStarted := false
+	progressFinished := false
+	defer func() {
+		if progressStarted && !progressFinished {
+			msg := "上传或校验失败"
+			if retErr != nil {
+				msg = retErr.Error()
+			}
+			s.finishProgressError(msg)
+		}
+	}()
 	if maxBytes <= 0 {
 		maxBytes = MaxUploadBytes
 	}
@@ -430,8 +448,14 @@ func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expe
 	}()
 	_ = tmp.Chmod(0o640)
 
+	safeName := sanitizeFilename(filename)
+	s.beginProgress(kind, safeName, contentLength)
+	progressStarted = true
+
 	hasher := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(src, maxBytes+1))
+	var copySrc io.Reader = io.LimitReader(src, maxBytes+1)
+	copySrc = newProgressReader(copySrc, contentLength, func(done, _ int64) { s.updateReceivingProgress(done) })
+	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), copySrc)
 	if copyErr != nil {
 		_ = tmp.Close()
 		var mbe *http.MaxBytesError
@@ -464,17 +488,19 @@ func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expe
 			fmt.Sprintf("上传文件 sha256 与期望不一致（实际 %s，期望 %s）", gzSHA, expectedSHA))
 	}
 
+	s.beginValidationProgress(kind, safeName, n)
 	var info ImageInfo
 	var vErr error
+	vp := s.updateValidationProgress
 	switch kind {
 	case KindRootfs:
-		info, vErr = ValidateRootfsImageFile(tmpName, s.minImageBytes, s.maxImageBytes)
+		info, vErr = ValidateRootfsImageFileWithProgress(tmpName, s.minImageBytes, s.maxImageBytes, vp)
 	case KindKernel:
-		info, vErr = ValidateKernelBundle(tmpName)
+		info, vErr = ValidateKernelBundleWithProgress(tmpName, vp)
 	case KindBoot:
-		info, vErr = ValidateBootImage(tmpName)
+		info, vErr = ValidateBootImageWithProgress(tmpName, vp)
 	default:
-		info, vErr = ValidateImageFile(tmpName, s.minImageBytes, s.maxImageBytes)
+		info, vErr = ValidateImageFileWithProgress(tmpName, s.minImageBytes, s.maxImageBytes, vp)
 	}
 	if vErr != nil {
 		var oe *Error
@@ -484,6 +510,7 @@ func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expe
 		return nil, otaErr(http.StatusBadRequest, "invalid_image", "固件校验失败："+vErr.Error())
 	}
 	info.Kind = kind
+	s.finishValidationProgress(n)
 
 	var diskBytes int64
 	if s.hc != nil && s.hc.Available() {
@@ -511,22 +538,24 @@ func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expe
 		return nil, otaErr(http.StatusInternalServerError, "storage_error", "保存固件失败："+err.Error())
 	}
 	keepTmp = true // 已 rename，defer 不再删除 tmpName（路径已不存在）
-	st := Staged{
+	st = &Staged{
 		Kind:          kind,
 		KernelRelease: info.KernelRelease,
-		Filename:      sanitizeFilename(filename),
+		Filename:      safeName,
 		Size:          n,
 		SHA256:        gzSHA,
 		ImgSize:       info.Size,
 		ImgSHA256:     info.SHA256,
 		UploadedAt:    time.Now().Format(time.RFC3339),
 	}
-	if err := s.writeMeta(st); err != nil {
+	if err := s.writeMeta(*st); err != nil {
 		_ = os.Remove(targetPath)
 		return nil, otaErr(http.StatusInternalServerError, "storage_error", "写入固件信息失败："+err.Error())
 	}
 	s.removeOtherStagedFiles(kind)
-	return &st, nil
+	s.finishProgressDone(st.Filename, st.Size)
+	progressFinished = true
+	return st, nil
 }
 
 func sanitizeFilename(raw string) string {
@@ -562,13 +591,18 @@ func validateImageSize(total, minBytes, maxBytes int64) error {
 
 // ValidateImageFile 解压校验 .img.gz 的完整性、大小与 CC-A80 镜像布局。
 func ValidateImageFile(path string, minBytes, maxBytes int64) (ImageInfo, error) {
+	return ValidateImageFileWithProgress(path, minBytes, maxBytes, nil)
+}
+
+// ValidateImageFileWithProgress 与 ValidateImageFile 相同，并在解压校验过程中回调压缩包读取进度。
+func ValidateImageFileWithProgress(path string, minBytes, maxBytes int64, onProgress ProgressFunc) (ImageInfo, error) {
 	var info ImageInfo
 	f, err := os.Open(path)
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "无法读取固件文件："+err.Error())
 	}
 	defer f.Close()
-	gzr, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	gzr, err := gzip.NewReader(bufio.NewReaderSize(fileProgressReader(f, onProgress), 1<<20))
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "不是有效的 gzip 压缩包（需要 .img.gz）："+err.Error())
 	}
@@ -656,13 +690,18 @@ func ext4Label(sb []byte) string {
 
 // ValidateRootfsImageFile 校验纯 ext4 分区镜像（.rootfs.img.gz，offset 0 即 p1 文件系统起点）。
 func ValidateRootfsImageFile(path string, minBytes, maxBytes int64) (ImageInfo, error) {
+	return ValidateRootfsImageFileWithProgress(path, minBytes, maxBytes, nil)
+}
+
+// ValidateRootfsImageFileWithProgress 与 ValidateRootfsImageFile 相同，并回调压缩包读取进度。
+func ValidateRootfsImageFileWithProgress(path string, minBytes, maxBytes int64, onProgress ProgressFunc) (ImageInfo, error) {
 	var info ImageInfo
 	f, err := os.Open(path)
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "无法读取 rootfs 文件："+err.Error())
 	}
 	defer f.Close()
-	gzr, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	gzr, err := gzip.NewReader(bufio.NewReaderSize(fileProgressReader(f, onProgress), 1<<20))
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "不是有效的 gzip 压缩包（需要 .rootfs.img.gz）："+err.Error())
 	}
@@ -718,13 +757,18 @@ func ValidateRootfsImageFile(path string, minBytes, maxBytes int64) (ImageInfo, 
 
 // ValidateBootImage 校验 raw bootloader 载荷包（sector 16..8191，不含 MBR sector 0）。
 func ValidateBootImage(path string) (ImageInfo, error) {
+	return ValidateBootImageWithProgress(path, nil)
+}
+
+// ValidateBootImageWithProgress 与 ValidateBootImage 相同，并回调压缩包读取进度。
+func ValidateBootImageWithProgress(path string, onProgress ProgressFunc) (ImageInfo, error) {
 	var info ImageInfo
 	f, err := os.Open(path)
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "无法读取 boot 载荷文件："+err.Error())
 	}
 	defer f.Close()
-	gzr, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	gzr, err := gzip.NewReader(bufio.NewReaderSize(fileProgressReader(f, onProgress), 1<<20))
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "不是有效的 gzip 压缩包（需要 .boot.img.gz）："+err.Error())
 	}
@@ -772,13 +816,18 @@ func kernelBundlePathAllowed(rel, release string) bool {
 
 // ValidateKernelBundle 校验 .kernel.tar.gz 的结构、manifest、必需文件与归档 sha256。
 func ValidateKernelBundle(path string) (ImageInfo, error) {
+	return ValidateKernelBundleWithProgress(path, nil)
+}
+
+// ValidateKernelBundleWithProgress 与 ValidateKernelBundle 相同，并回调压缩包读取进度。
+func ValidateKernelBundleWithProgress(path string, onProgress ProgressFunc) (ImageInfo, error) {
 	var info ImageInfo
 	f, err := os.Open(path)
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "无法读取 kernel 升级包："+err.Error())
 	}
 	defer f.Close()
-	gzr, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	gzr, err := gzip.NewReader(bufio.NewReaderSize(fileProgressReader(f, onProgress), 1<<20))
 	if err != nil {
 		return info, otaErr(http.StatusBadRequest, "invalid_image", "kernel 升级包不是有效的 gzip 压缩包（需要 .kernel.tar.gz）："+err.Error())
 	}

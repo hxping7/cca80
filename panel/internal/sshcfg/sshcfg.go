@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"sync"
 
-	"cca80-panel/internal/helper"
-	"cca80-panel/internal/helperclient"
+	"firerouter-panel/internal/helper"
+	"firerouter-panel/internal/helperclient"
 )
 
 // Result 是 SSH 写操作返回给上层的通用结果。

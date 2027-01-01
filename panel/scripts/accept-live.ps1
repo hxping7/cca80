@@ -1,5 +1,5 @@
 #requires -Version 7
-param([string]$Base = 'http://192.168.1.253', [string]$User = 'admin', [string]$Pass = 'cca80-admin')
+param([string]$Base = 'http://192.168.1.253', [string]$User = 'admin', [string]$Pass = 'firerouter-admin')
 $ErrorActionPreference = 'Stop'
 $script:fail = 0
 function Req {

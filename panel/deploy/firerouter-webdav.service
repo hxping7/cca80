@@ -1,0 +1,23 @@
+[Unit]
+Description=FireRouter Unified Share WebDAV Server
+Documentation=file:///opt/firerouter/panel/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 以 root 运行以访问面板托管的任意共享目录（与 Samba 的 force user = root 对齐），
+# 文件访问权限由共享配置 ACL 在应用层严格校验。
+User=root
+Group=root
+Environment=FIREROUTER_SHARES_CONFIG=/etc/firerouter/shares/config.json
+ExecStart=/opt/firerouter/panel/firerouter-webdav
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

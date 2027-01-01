@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
-	"cca80-panel/internal/auth"
+	"firerouter-panel/internal/auth"
 )
 
 type ctxKey string

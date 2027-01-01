@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 // ValidateRule checks a rule against the contract in docs/CONTRACT.md §3.3 /

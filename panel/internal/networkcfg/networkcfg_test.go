@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"cca80-panel/internal/deviceprofile"
+	"firerouter-panel/internal/deviceprofile"
 )
 
 func mustProfile(t *testing.T) *deviceprofile.Profile {
@@ -148,7 +148,7 @@ func TestRenderOutputsUseProfileAndSettings(t *testing.T) {
 	s.ExtraAddresses = []string{"192.168.1.250/24"}
 	relayd := RenderRelaydEnv(p, s)
 	for _, want := range []string{
-		"NETWORK_MODE=relayd-sta-repeater", "NETPLAN_FILE=20-br0-cca80.yaml",
+		"NETWORK_MODE=relayd-sta-repeater", "NETPLAN_FILE=20-firerouter.yaml",
 		"MGMT_IP=192.168.1.253", "MGMT_CIDR=192.168.1.253/24",
 		"BRIDGE_IF=br0", "UPLINK_IF=wlan0", "WIFI_IF=wlan0",
 		"BRIDGE_MAC_MODE=uplink", "UPLINK_PROMISC=1", "MGMT_LABEL=br0:1",

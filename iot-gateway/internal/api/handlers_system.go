@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/sysinfo"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/sysinfo"
 )
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request, sess *sessionInfo) {
@@ -49,7 +49,7 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request, sess
 	}
 
 	services := map[string]string{}
-	services = sysinfo.Services("relayd", "cca80-panel", "bluetooth", "systemd-networkd")
+	services = sysinfo.Services("relayd", "firerouter-panel", "bluetooth", "systemd-networkd")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":     s.deps.Version,

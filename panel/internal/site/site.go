@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 var (

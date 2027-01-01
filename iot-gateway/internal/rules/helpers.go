@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 // toFloat converts int / int64 / float32 / float64 / json.Number / numeric

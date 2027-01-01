@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/sharecfg"
-	"cca80-panel/internal/shares"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/sharecfg"
+	"firerouter-panel/internal/shares"
 )
 
 func writeSharesError(w http.ResponseWriter, err error) {

@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// OTA 固定路径（与 initramfs 的 ota/initramfs/cca80-ota 脚本保持一致）。
+// OTA 固定路径（与 initramfs 的 ota/initramfs/firerouter-ota 脚本保持一致）。
 const (
-	otaDir               = "/var/lib/cca80-ota"
+	otaDir               = "/var/lib/firerouter/ota"
 	otaStagedFile        = otaDir + "/firmware.img.gz"
 	otaStagedFileRootfs  = otaDir + "/rootfs.img.gz"
 	otaStagedFileKernel  = otaDir + "/kernel.tar.gz"
 	otaStagedFileBoot    = otaDir + "/boot.img.gz"
-	otaFlagDir           = "/etc/cca80-ota"
+	otaFlagDir           = "/etc/firerouter/ota"
 	otaPendingFile       = otaFlagDir + "/pending"
 	otaInitrdReady       = otaFlagDir + "/initrd-ready"
 	otaRestoreResultFile = otaDir + "/restore-result.json"

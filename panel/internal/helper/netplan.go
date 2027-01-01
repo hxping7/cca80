@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/networkcfg"
 )
 
 // escapeYAMLString 用 YAML 单引号样式转义字符串：内部单引号翻倍。

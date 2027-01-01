@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 func newTestService(t *testing.T) *Service {

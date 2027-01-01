@@ -3,11 +3,11 @@
 package netcfg
 
 import (
-	"cca80-panel/internal/deviceprofile"
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/deviceprofile"
+	"firerouter-panel/internal/networkcfg"
 )
 
-func pendingFilePath() string { return `C:\Windows\Temp\cca80-panel-net.json` }
+func pendingFilePath() string { return `C:\Windows\Temp\firerouter-panel-net.json` }
 
 // readOverview 在非 Linux 测试宿主上返回设备 profile 与默认网络设置，供集成测试验证 API 形状。
 // 真实网卡/路由/DHCP 状态只在板端 Linux 上采集。

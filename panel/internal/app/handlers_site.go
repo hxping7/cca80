@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cca80-panel/internal/site"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/site"
+	"firerouter-panel/internal/store"
 )
 
 const maxSiteFileSize = 10 << 20

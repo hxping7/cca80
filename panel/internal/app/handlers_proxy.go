@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"cca80-panel/internal/proxy"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/proxy"
+	"firerouter-panel/internal/store"
 )
 
 func (a *App) handleProxyOverview(w http.ResponseWriter, r *http.Request) {

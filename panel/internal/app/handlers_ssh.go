@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"cca80-panel/internal/helper"
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/sshcfg"
+	"firerouter-panel/internal/helper"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/sshcfg"
 )
 
 func writeSSHError(w http.ResponseWriter, err error) {

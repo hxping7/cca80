@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  CC-A80 (Cubieboard4) Armbian 6.12 功能完整烧录镜像 —— Windows 一键构建入口。
+  FireRouter 多板通用 Armbian 烧录镜像 —— Windows 一键构建入口（默认 board=cubieboard4）。
 
 .DESCRIPTION
   调用 WSL2 (Ubuntu-22.04) 中的 build-image.sh 完成：
@@ -24,6 +24,7 @@ param(
     [string]$Base,
     [string]$OutDir,
     [string]$Name,
+    [string]$Board = $(if ($env:FIREROUTER_BOARD) { $env:FIREROUTER_BOARD } else { "cubieboard4" }),
     [string]$WslDistro = "Ubuntu-22.04"
 )
 
@@ -45,21 +46,30 @@ $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectDir = Split-Path -Parent $scriptDir
 $wslScript  = ConvertTo-WslPath (Join-Path $scriptDir "build-image.sh")
 
+$profilePath = Join-Path $projectDir ("boards\{0}\profile.json" -f $Board)
+if (-not (Test-Path -LiteralPath $profilePath)) { throw "缺少板级 profile: $profilePath" }
+$profile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+$featureRelayd = $false
+if ($profile.features -and $profile.features.relayd) { $featureRelayd = [bool]$profile.features.relayd }
+
 $appBinaries = @(
-    (Join-Path $projectDir "panel\dist\cca80-panel"),
-    (Join-Path $projectDir "panel\dist\cca80-panel-helper"),
-    (Join-Path $projectDir "panel\dist\cca80-webdav"),
-    (Join-Path $projectDir "iot-gateway\dist\cca80-iot"),
-    (Join-Path $projectDir "relayd\relayd")
+    (Join-Path $projectDir "panel\dist\firerouter-panel"),
+    (Join-Path $projectDir "panel\dist\firerouter-panel-helper"),
+    (Join-Path $projectDir "panel\dist\firerouter-webdav"),
+    (Join-Path $projectDir "iot-gateway\dist\firerouter-iot")
 )
+if ($featureRelayd) {
+    $appBinaries += (Join-Path $projectDir "relayd\relayd")
+}
 $missingApps = @($appBinaries | Where-Object { -not (Test-Path -LiteralPath $_) })
 if ($BuildApps -or $missingApps.Count -gt 0) {
-    Write-Host "==> 构建应用二进制（panel / iot-gateway / relayd）..."
-    & (Join-Path $projectDir "panel\scripts\build.ps1") -NoStage
+    $appLabel = if ($featureRelayd) { "panel / iot-gateway / relayd" } else { "panel / iot-gateway" }
+    Write-Host "==> 构建应用二进制（$appLabel，board=$Board）..."
+    & (Join-Path $projectDir "panel\scripts\build.ps1") -NoStage -Board $Board
     if ($LASTEXITCODE -ne 0) { throw "panel build failed" }
-    & (Join-Path $projectDir "iot-gateway\scripts\build.ps1")
+    & (Join-Path $projectDir "iot-gateway\scripts\build.ps1") -Board $Board
     if ($LASTEXITCODE -ne 0) { throw "iot-gateway build failed" }
-    if (-not (Test-Path -LiteralPath (Join-Path $projectDir "relayd\relayd"))) {
+    if ($featureRelayd -and (-not (Test-Path -LiteralPath (Join-Path $projectDir "relayd\relayd")))) {
         $relaydBuild = ConvertTo-WslPath (Join-Path $projectDir "relayd\build-relayd.sh")
         & wsl.exe -d $WslDistro -u root -- bash $relaydBuild
         if ($LASTEXITCODE -ne 0) { throw "relayd build failed" }
@@ -73,6 +83,7 @@ if ($RebuildBase) { $scriptArgs += "--rebuild-base" }
 if ($Base)        { $scriptArgs += @("--base",    (ConvertTo-WslPath $Base)) }
 if ($OutDir)      { $scriptArgs += @("--out-dir", (ConvertTo-WslPath $OutDir)) }
 if ($Name)        { $scriptArgs += @("--name",    $Name) }
+$scriptArgs += @("--board", $Board)
 
 $logDir = Join-Path $projectDir "logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }

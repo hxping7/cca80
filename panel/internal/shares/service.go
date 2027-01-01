@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"sync"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/sharecfg"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/sharecfg"
 )
 
 // Result 是共享写操作返回给上层的结果。

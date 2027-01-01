@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 func validRule() *model.Rule {

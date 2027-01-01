@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
 )
 
 // readGATT reads GATT characteristics for address and forwards readings/meta

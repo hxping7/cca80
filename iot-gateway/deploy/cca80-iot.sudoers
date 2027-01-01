@@ -1,6 +1,0 @@
-# cca80-iot BLE recovery helper — the ONLY privileged command the service may run.
-# Install to /etc/sudoers.d/cca80-iot with mode 0440, owner root:root.
-# The helper accepts only `ble-status` and `ble-recover`; it never reboots the
-# board and never touches network interfaces, relayd, panel or netplan.
-Defaults:cca80-iot !requiretty
-cca80-iot ALL=(root) NOPASSWD: /usr/local/libexec/cca80-iot-helper

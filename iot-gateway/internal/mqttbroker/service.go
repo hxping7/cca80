@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
 
 	mochi "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/listeners"

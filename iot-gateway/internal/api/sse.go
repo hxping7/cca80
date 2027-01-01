@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"cca80-iot/internal/bus"
+	"firerouter-iot/internal/bus"
 )
 
 // handleSSE streams bus events as Server-Sent Events.

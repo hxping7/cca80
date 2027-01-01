@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 // 自建电台：由曲库播放列表（或全部曲库）驱动的服务端统一时间线。
@@ -77,64 +77,64 @@ type NowPlaying struct {
 
 // StationHistoryEntry 已播出的曲目记录。
 type StationHistoryEntry struct {
-	ID         string  `json:"id"`
-	Title      string  `json:"title"`
-	Artist     string  `json:"artist"`
-	StartedAt  string  `json:"started_at"`
-	EndedAt    string  `json:"ended_at"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Artist      string  `json:"artist"`
+	StartedAt   string  `json:"started_at"`
+	EndedAt     string  `json:"ended_at"`
 	DurationSec float64 `json:"duration_sec"`
 }
 
 // StationStatus 公开电台状态（/radio/{id}/status 与 /api/music/stations/{id}/status 共用）。
 type StationStatus struct {
-	StationID       string                `json:"station_id"`
-	Name            string                `json:"name"`
-	Description     string                `json:"description"`
-	Source          string                `json:"source"`
-	PlaylistIDs     []string              `json:"playlist_ids"`
-	Mode            string                `json:"mode"`
-	Running         bool                  `json:"running"`
-	Listeners       int                   `json:"listeners"`
-	Current         *NowPlaying           `json:"current"`
-	Next            *StationTrackInfo     `json:"next"`
-	Upcoming        []StationTrackInfo    `json:"upcoming"`
-	History         []StationHistoryEntry `json:"history"`
-	QueueLength     int                   `json:"queue_length"`
-	ExcludedNonMP3  int                   `json:"excluded_non_mp3"`
-	LastError       string                `json:"last_error"`
-	StreamURL       string                `json:"stream_url"`
-	M3UURL          string                `json:"m3u_url"`
-	PageURL         string                `json:"page_url"`
-	ServerTime      string                `json:"server_time"`
-	ServerTimeUnix  float64               `json:"server_time_unix"`
+	StationID      string                `json:"station_id"`
+	Name           string                `json:"name"`
+	Description    string                `json:"description"`
+	Source         string                `json:"source"`
+	PlaylistIDs    []string              `json:"playlist_ids"`
+	Mode           string                `json:"mode"`
+	Running        bool                  `json:"running"`
+	Listeners      int                   `json:"listeners"`
+	Current        *NowPlaying           `json:"current"`
+	Next           *StationTrackInfo     `json:"next"`
+	Upcoming       []StationTrackInfo    `json:"upcoming"`
+	History        []StationHistoryEntry `json:"history"`
+	QueueLength    int                   `json:"queue_length"`
+	ExcludedNonMP3 int                   `json:"excluded_non_mp3"`
+	LastError      string                `json:"last_error"`
+	StreamURL      string                `json:"stream_url"`
+	M3UURL         string                `json:"m3u_url"`
+	PageURL        string                `json:"page_url"`
+	ServerTime     string                `json:"server_time"`
+	ServerTimeUnix float64               `json:"server_time_unix"`
 }
 
 // StationView 管理端电台视图（包含配置与实时状态）。
 type StationView struct {
-	ID              string                `json:"id"`
-	Name            string                `json:"name"`
-	Description     string                `json:"description"`
-	Source          string                `json:"source"`
-	PlaylistIDs     []string              `json:"playlist_ids"`
-	PlaylistNames   []string              `json:"playlist_names"`
-	Mode            string                `json:"mode"`
-	Running         bool                  `json:"running"`
-	CreatedAt       string                `json:"created_at"`
-	UpdatedAt       string                `json:"updated_at"`
-	Listeners       int                   `json:"listeners"`
-	Current         *NowPlaying           `json:"current"`
-	Next            *StationTrackInfo     `json:"next"`
-	Upcoming        []StationTrackInfo    `json:"upcoming"`
-	History         []StationHistoryEntry `json:"history"`
-	QueueLength     int                   `json:"queue_length"`
-	TrackCount      int                   `json:"track_count"`
-	ExcludedNonMP3  int                   `json:"excluded_non_mp3"`
-	LastError       string                `json:"last_error"`
-	StreamURL       string                `json:"stream_url"`
-	M3UURL          string                `json:"m3u_url"`
-	PageURL         string                `json:"page_url"`
-	ServerTime      string                `json:"server_time"`
-	ServerTimeUnix  float64               `json:"server_time_unix"`
+	ID             string                `json:"id"`
+	Name           string                `json:"name"`
+	Description    string                `json:"description"`
+	Source         string                `json:"source"`
+	PlaylistIDs    []string              `json:"playlist_ids"`
+	PlaylistNames  []string              `json:"playlist_names"`
+	Mode           string                `json:"mode"`
+	Running        bool                  `json:"running"`
+	CreatedAt      string                `json:"created_at"`
+	UpdatedAt      string                `json:"updated_at"`
+	Listeners      int                   `json:"listeners"`
+	Current        *NowPlaying           `json:"current"`
+	Next           *StationTrackInfo     `json:"next"`
+	Upcoming       []StationTrackInfo    `json:"upcoming"`
+	History        []StationHistoryEntry `json:"history"`
+	QueueLength    int                   `json:"queue_length"`
+	TrackCount     int                   `json:"track_count"`
+	ExcludedNonMP3 int                   `json:"excluded_non_mp3"`
+	LastError      string                `json:"last_error"`
+	StreamURL      string                `json:"stream_url"`
+	M3UURL         string                `json:"m3u_url"`
+	PageURL        string                `json:"page_url"`
+	ServerTime     string                `json:"server_time"`
+	ServerTimeUnix float64               `json:"server_time_unix"`
 }
 
 type stationItem struct {
@@ -190,7 +190,6 @@ func cloneStrings(in []string) []string {
 	copy(out, in)
 	return out
 }
-
 
 func trackInfo(t Track, duration float64) StationTrackInfo {
 	d := duration
@@ -312,8 +311,8 @@ func (rt *stationRuntime) advanceLocked(at time.Time) {
 		}
 		entry := StationHistoryEntry{
 			ID: rt.current.Track.ID, Title: rt.current.Track.Title, Artist: rt.current.Track.Artist,
-			StartedAt: rt.currentStarted.UTC().Format(time.RFC3339Nano),
-			EndedAt:   at.UTC().Format(time.RFC3339Nano),
+			StartedAt:   rt.currentStarted.UTC().Format(time.RFC3339Nano),
+			EndedAt:     at.UTC().Format(time.RFC3339Nano),
 			DurationSec: round2(dur),
 		}
 		rt.history = append([]StationHistoryEntry{entry}, rt.history...)
@@ -1082,7 +1081,7 @@ func (s *Service) StationM3U(id, baseURL string) (string, string, error) {
 	}
 	name := sanitizeM3ULine(st.Name)
 	if name == "" {
-		name = "CCA80 Radio"
+		name = "FireRouter Radio"
 	}
 	streamURL := strings.TrimRight(baseURL, "/") + "/radio/" + id + "/stream"
 	var sb strings.Builder

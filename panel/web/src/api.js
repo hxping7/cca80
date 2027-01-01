@@ -88,6 +88,7 @@ export const setupApi = {
 // 固件升级（OTA）：上传走 XMLHttpRequest 以获得大文件上传进度。
 export const otaApi = {
   status: () => request('GET', '/api/ota/status'),
+  uploadProgress: () => request('GET', '/api/ota/upload-progress'),
   upload: (file, sha256, onProgress, onXhr) => new Promise((resolve, reject) => {
     const fd = new FormData()
     fd.append('file', file, file.name)

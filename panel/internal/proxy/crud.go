@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 var _ = context.Background

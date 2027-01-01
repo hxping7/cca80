@@ -19,12 +19,12 @@ import (
 	"testing/fstest"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/config"
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/registry"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/config"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/registry"
+	"firerouter-iot/internal/store"
 )
 
 // ---------- fakes ----------
@@ -494,7 +494,7 @@ func TestAuthMustChangePasswordAndCSRF(t *testing.T) {
 	if lm["user"].(map[string]any)["must_change_password"] != true {
 		t.Fatalf("expected must_change_password=true: %v", lm)
 	}
-	if len(lr.cook) == 0 || lr.cook[0].Name != "cca80iot_session" || !lr.cook[0].HttpOnly {
+	if len(lr.cook) == 0 || lr.cook[0].Name != "firerouteriot_session" || !lr.cook[0].HttpOnly {
 		t.Fatalf("cookie not set properly: %+v", lr.cook)
 	}
 	// me allowed, devices blocked until password change
@@ -528,11 +528,11 @@ func TestAuthMustChangePasswordAndCSRF(t *testing.T) {
 	}
 
 	// CSRF: cookie-only mutation without X-CSRF is rejected, with header accepted.
-	cookieHdr := map[string]string{"Cookie": "cca80iot_session=" + tok2}
+	cookieHdr := map[string]string{"Cookie": "firerouteriot_session=" + tok2}
 	if r := e.do("POST", "/api/devices", map[string]any{"name": "x", "protocol": "mqtt", "address": "x1"}, "", cookieHdr); r.code != 403 || errCode(t, r) != "csrf_failed" {
 		t.Fatalf("csrf missing header: %d %s", r.code, r.body)
 	}
-	hdr := map[string]string{"Cookie": "cca80iot_session=" + tok2, "X-CSRF": "1"}
+	hdr := map[string]string{"Cookie": "firerouteriot_session=" + tok2, "X-CSRF": "1"}
 	if r := e.do("POST", "/api/devices", map[string]any{"name": "x", "protocol": "mqtt", "address": "x1"}, "", hdr); r.code != 201 {
 		t.Fatalf("csrf with header: %d %s", r.code, r.body)
 	}
@@ -1218,7 +1218,7 @@ func TestIotPrefixMount(t *testing.T) {
 		t.Fatalf("login via /iot/: %d %s", lr.code, lr.body)
 	}
 	tok := lr.json(t)["token"].(string)
-	if len(lr.cook) == 0 || lr.cook[0].Name != "cca80iot_session" || lr.cook[0].Path != "/" {
+	if len(lr.cook) == 0 || lr.cook[0].Name != "firerouteriot_session" || lr.cook[0].Path != "/" {
 		t.Fatalf("cookie via /iot/: %+v", lr.cook)
 	}
 	if r := e.doPub("GET", "/iot/api/auth/me", nil, tok, nil); r.code != 200 {
@@ -1226,7 +1226,7 @@ func TestIotPrefixMount(t *testing.T) {
 	}
 	// Cookie auth works under the prefix too (same-site cookie, Path=/).
 	if r := e.doPub("POST", "/iot/api/devices", map[string]any{"name": "前缀设备", "protocol": "mqtt", "address": "iot-pre-1"}, "",
-		map[string]string{"Cookie": "cca80iot_session=" + tok, "X-CSRF": "1"}); r.code != 201 {
+		map[string]string{"Cookie": "firerouteriot_session=" + tok, "X-CSRF": "1"}); r.code != 201 {
 		t.Fatalf("create via /iot/ with cookie: %d %s", r.code, r.body)
 	}
 	if r := e.doPub("GET", "/iot/api/devices", nil, tok, nil); r.code != 200 {

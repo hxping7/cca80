@@ -2,7 +2,7 @@
 /*
  * CC-A80 panel black-box integration / contract tests.
  *
- * Runs against the binary in CCA80_BIN (default dist/cca80-panel.exe),
+ * Runs against the binary in FIREROUTER_BIN (default dist/firerouter-panel.exe),
  * launches a temporary panel subprocess, and exercises the public HTTP
  * API per CONTRACT.md sections 3 / 5 / 6.
  *
@@ -29,7 +29,7 @@ const auth = { token: null, cookie: null };
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 
 test.before(async () => {
-  const bin = process.env.CCA80_BIN || h.DEFAULT_BIN;
+  const bin = process.env.FIREROUTER_BIN || h.DEFAULT_BIN;
   const found = await h.waitForBinary(bin);
   if (!found) {
     h.noteGap('binary-missing', `${bin} not present after the wait window; suite not executed against a running binary.`);
@@ -1094,7 +1094,7 @@ test('helper: Bluetooth pair/connect/disconnect/remove forward normalized --mac;
 
 test('setup: first-boot status requires auth, reports setup_required, complete marks done idempotently', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_WIFI_CONFIGURED: '0' } });
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_WIFI_CONFIGURED: '0' } });
   try {
     assert.ok(p.healthy, 'setup test panel healthy');
     const unauth = await h.request(p, { p: '/api/setup/status' });
@@ -1177,6 +1177,7 @@ test('ota: unauthenticated endpoints return 401', async (t) => {
   if (skipIfUnavailable(t)) return;
   for (const [method, p] of [
     ['GET', '/api/ota/status'],
+    ['GET', '/api/ota/upload-progress'],
     ['POST', '/api/ota/upload'],
     ['POST', '/api/ota/flash'],
     ['POST', '/api/ota/disarm'],
@@ -1189,12 +1190,12 @@ test('ota: unauthenticated endpoints return 401', async (t) => {
 
 test('ota: upload validation, flash/disarm/delete happy path with helper args', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ota-intg-'));
+  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'firerouter-ota-intg-'));
   const p = await h.startPanel({
     extraEnv: {
-      CCA80_OTA_DIR: otaDir,
-      CCA80_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
-      CCA80_OTA_REBOOT_DELAY_MS: '120',
+      FIREROUTER_OTA_DIR: otaDir,
+      FIREROUTER_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
+      FIREROUTER_OTA_REBOOT_DELAY_MS: '120',
     },
   });
   try {
@@ -1212,6 +1213,11 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
     assert.equal(st0.json.disk_bytes, 7818182656);
     assert.equal(st0.json.max_upload_bytes, 1536 * 1024 * 1024);
     assert.equal(st0.json.staged, null);
+
+    const prog0 = await h.request(p, { p: '/api/ota/upload-progress', token: tok });
+    assert.equal(prog0.status, 200, prog0.text);
+    assert.equal(prog0.json.phase, 'idle');
+    assert.equal(prog0.json.active, false);
 
     // 非 multipart
     const badCT = await h.request(p, {
@@ -1240,7 +1246,7 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
       method: 'POST',
       p: '/api/ota/upload?sha256=' + 'a'.repeat(64),
       token: tok,
-      body: otaForm(image.gz, 'CCA80_test.img.gz'),
+      body: otaForm(image.gz, 'FIREROUTER_test.img.gz'),
     });
     assert.equal(badSha.status, 400, badSha.text);
     assert.equal(badSha.json.error.code, 'sha256_mismatch');
@@ -1252,16 +1258,25 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
       method: 'POST',
       p: '/api/ota/upload?sha256=' + image.gzSha,
       token: tok,
-      body: otaForm(image.gz, 'C:\\fakepath\\CCA80_test.img.gz'),
+      body: otaForm(image.gz, 'C:\\fakepath\\FIREROUTER_test.img.gz'),
     });
     assert.equal(up.status, 200, up.text);
     assert.equal(up.json.ok, true);
-    assert.equal(up.json.staged.filename, 'CCA80_test.img.gz');
+    assert.equal(up.json.staged.filename, 'FIREROUTER_test.img.gz');
     assert.equal(up.json.staged.size, image.gz.length);
     assert.equal(up.json.staged.sha256, image.gzSha);
     assert.equal(up.json.staged.img_size, image.imgSize);
     assert.equal(up.json.staged.img_sha256, image.imgSha);
     assert.ok(up.json.staged.uploaded_at, 'uploaded_at present');
+
+    const progDone = await h.request(p, { p: '/api/ota/upload-progress', token: tok });
+    assert.equal(progDone.status, 200, progDone.text);
+    assert.equal(progDone.json.phase, 'done');
+    assert.equal(progDone.json.active, false);
+    assert.equal(progDone.json.percent, 100);
+    assert.equal(progDone.json.bytes, image.gz.length);
+    assert.equal(progDone.json.total, image.gz.length);
+    assert.equal(progDone.json.kind, 'full');
 
     st1 = await h.request(p, { p: '/api/ota/status', token: tok });
     assert.equal(st1.json.staged.sha256, image.gzSha);
@@ -1340,13 +1355,13 @@ test('ota: upload validation, flash/disarm/delete happy path with helper args', 
 
 test('ota: unsupported image rejects upload; armed flag blocks delete', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ota-intg2-'));
+  const otaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'firerouter-ota-intg2-'));
   const p = await h.startPanel({
     extraEnv: {
-      CCA80_OTA_DIR: otaDir,
-      CCA80_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
-      CCA80_FAKE_OTA_SUPPORTED: '0',
-      CCA80_FAKE_OTA_ARMED: '1',
+      FIREROUTER_OTA_DIR: otaDir,
+      FIREROUTER_OTA_MIN_IMAGE_BYTES: String(5 * 1024 * 1024),
+      FIREROUTER_FAKE_OTA_SUPPORTED: '0',
+      FIREROUTER_FAKE_OTA_ARMED: '1',
     },
   });
   try {
@@ -1401,7 +1416,7 @@ function makeSshTestKey(comment) {
 test('ssh: endpoints require auth; config/keys/service/password forward helper args and persist', async (t) => {
   if (skipIfUnavailable(t)) return;
   const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-ssh-intg-')), 'state.json');
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SSH_STATE: stateFile } });
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_SSH_STATE: stateFile } });
   try {
     assert.ok(p.healthy, 'ssh test panel healthy');
 
@@ -1431,7 +1446,7 @@ test('ssh: endpoints require auth; config/keys/service/password forward helper a
     assert.equal(st0.json.password_authentication, true);
     assert.equal(st0.json.pubkey_authentication, true);
     assert.equal(st0.json.managed, false);
-    assert.equal(st0.json.config_file, '/etc/ssh/sshd_config.d/10-cca80-panel.conf');
+    assert.equal(st0.json.config_file, '/etc/ssh/sshd_config.d/10-firerouter-panel.conf');
     assert.deepEqual(st0.json.authorized_keys, []);
     assert.ok(st0.json.host_fingerprints.length >= 1, 'host fingerprints present');
     assert.ok(/^SHA256:/.test(st0.json.host_fingerprints[0].fingerprint));
@@ -1594,7 +1609,7 @@ test('ssh: endpoints require auth; config/keys/service/password forward helper a
 
 test('ssh: unsupported sshd rejects mutations with 409 ssh_unsupported', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SSH_SUPPORTED: '0' } });
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_SSH_SUPPORTED: '0' } });
   try {
     assert.ok(p.healthy, 'ssh unsupported panel healthy');
     const good = await h.login(p, 'admin', p.adminPassword);
@@ -1627,8 +1642,8 @@ test('ssh: unsupported sshd rejects mutations with 409 ssh_unsupported', async (
 
 test('shares: endpoints require auth; unified users/shares/settings CRUD with validation and error mapping', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-shares-intg-')), 'state.json');
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SHARES_STATE: stateFile } });
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'firerouter-shares-intg-')), 'state.json');
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_SHARES_STATE: stateFile } });
   try {
     assert.ok(p.healthy, 'shares test panel healthy');
 
@@ -1660,7 +1675,7 @@ test('shares: endpoints require auth; unified users/shares/settings CRUD with va
     assert.equal(st0.json.samba_active, false);
     assert.equal(st0.json.webdav_active, false);
     assert.equal(st0.json.webdav_port, 8081);
-    assert.equal(st0.json.config_file, '/etc/cca80-shares/config.json');
+    assert.equal(st0.json.config_file, '/etc/firerouter/shares/config.json');
     assert.deepEqual(st0.json.users, []);
     assert.deepEqual(st0.json.shares, []);
     const shareMutationsBeforeValidation = p.helperRecords().filter((r) =>
@@ -1873,8 +1888,8 @@ test('shares: endpoints require auth; unified users/shares/settings CRUD with va
 
 test('shares: unsupported Samba/WebDAV reject enabling with 409 and status flags reflect support', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cca80-shares-unsup-')), 'state.json');
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_SHARES_STATE: stateFile, CCA80_FAKE_SAMBA_SUPPORTED: '0', CCA80_FAKE_WEBDAV_SUPPORTED: '0' } });
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'firerouter-shares-unsup-')), 'state.json');
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_SHARES_STATE: stateFile, FIREROUTER_FAKE_SAMBA_SUPPORTED: '0', FIREROUTER_FAKE_WEBDAV_SUPPORTED: '0' } });
   try {
     assert.ok(p.healthy, 'shares unsupported panel healthy');
     const good = await h.login(p, 'admin', p.adminPassword);
@@ -2053,7 +2068,7 @@ test('network: wired_ap mode switch validates, sets pending action=mode, confirm
 
 test('network: AP unsupported device advertises STA-only and rejects wired_ap with 409', async (t) => {
   if (skipIfUnavailable(t)) return;
-  const p = await h.startPanel({ extraEnv: { CCA80_FAKE_AP_SUPPORTED: '0' } });
+  const p = await h.startPanel({ extraEnv: { FIREROUTER_FAKE_AP_SUPPORTED: '0' } });
   try {
     assert.ok(p.healthy, 'AP-unsupported panel healthy');
     const good = await h.login(p, 'admin', p.adminPassword);

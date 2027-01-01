@@ -65,7 +65,7 @@
           <div class="form-row">
             <div class="form-group">
               <label>AP 名称（SSID，1–32 字节）</label>
-              <input v-model="apForm.ssid" data-ap-ssid maxlength="32" placeholder="例如 CCA80-AP" autocomplete="off" required />
+              <input v-model="apForm.ssid" data-ap-ssid maxlength="32" placeholder="例如 FireRouter-AP" autocomplete="off" required />
             </div>
             <div class="form-group">
               <label>AP 密码（8–63 位）</label>

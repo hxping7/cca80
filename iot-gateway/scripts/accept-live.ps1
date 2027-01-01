@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-  Live acceptance for the deployed cca80-iot gateway on the CC-A80 board.
+  Live acceptance for the deployed firerouter-iot gateway on the CC-A80 board.
 
 .DESCRIPTION
   Current architecture (since 2026-12-25/26): the standalone IoT console is no
@@ -15,7 +15,7 @@
     - :80 integration verified through a PANEL session: unauthenticated gate
       (/iot/ 302 -> /login?redirect=%2Fiot%2Fdevices, /iot/api/* 401
       sso_required); after POST /api/auth/login (panel account, cookie
-      cca80_session=<token>): /iot/api/healthz 200, /iot/api/auth/me 200
+      firerouter_session=<token>): /iot/api/healthz 200, /iot/api/auth/me 200
       sso:true, /iot/devices serves the panel SPA (not the standalone IoT
       login page), /iot/#/login handled by the panel SPA, SSE
       /iot/api/events/stream emits "event: hello".
@@ -33,8 +33,8 @@
     C. MQTT (0.0.0.0:1883 for devices): anonymous/wrong password rejected,
        device ACL, telemetry -> device -> rule -> device_command + webhook
     D. BLE: controller status, scan, GATT read, import
-    E. restart cca80-iot.service -> devices / rules / settings / MQTT persist
-    F. board health / listeners: 127.0.0.1:8090 (cca80-iot), *:1883, panel 80,
+    E. restart firerouter-iot.service -> devices / rules / settings / MQTT persist
+    F. board health / listeners: 127.0.0.1:8090 (firerouter-iot), *:1883, panel 80,
        config http_bind=127.0.0.1, loopback /iot/ console + /iot/api, root 404,
        LAN :8090 refused, RSS / disk / BLE
     G. panel console :80 unaffected, panel SPA serves /iot/devices, external
@@ -58,7 +58,7 @@ param(
     [string]$MqttHost = "192.168.1.253",
     [int]$MqttPort = 1883,
     [string]$User = "admin",
-    [string]$Pass = $env:CCA80_IOT_PASSWORD,
+    [string]$Pass = $env:FIREROUTER_IOT_PASSWORD,
     [string]$BoardHost = "192.168.1.253",
     [string]$SiteName = "firerouterIoT",
     [string]$DeviceAddr = "acc-esp32-1",
@@ -115,7 +115,7 @@ function Req([string]$method, [string]$path, $body = $null, [switch]$NoAuth, [in
         # No WebSession here: -NoAuth must be truly cookie-less (Invoke-WebRequest
         # would otherwise replay cookies stored in a shared session).
         $p = @{ Uri = ($Base + $path); Method = $method; SkipHttpErrorCheck = $true; TimeoutSec = $Timeout }
-        if (-not $NoAuth) { $p.Headers = @{ Cookie = "cca80_session=$script:tok"; "X-CSRF" = "1" } }
+        if (-not $NoAuth) { $p.Headers = @{ Cookie = "firerouter_session=$script:tok"; "X-CSRF" = "1" } }
         if ($null -ne $body) {
             $p.ContentType = "application/json; charset=utf-8"
             $p.Body = ($body | ConvertTo-Json -Depth 12 -Compress)
@@ -133,7 +133,7 @@ function Req([string]$method, [string]$path, $body = $null, [switch]$NoAuth, [in
 }
 function GetPanelSession {
     # Panel login API (POST /api/auth/login) -> JSON {token,...}; the token is
-    # used as cookie cca80_session=<token> for the panel SPA and /iot/api/*.
+    # used as cookie firerouter_session=<token> for the panel SPA and /iot/api/*.
     $body = (@{ username = $PanelUser; password = $PanelPass } | ConvertTo-Json -Compress)
     $resp = Invoke-WebRequest -Uri "$origin/api/auth/login" -Method POST -ContentType "application/json; charset=utf-8" -Body $body -SkipHttpErrorCheck -TimeoutSec 20
     $j = $null; try { $j = $resp.Content | ConvertFrom-Json -Depth 20 } catch { }
@@ -150,7 +150,7 @@ function EnsurePanelSession {
     # (e.g. the panel was restarted/deployed during this run).
     if ($script:tok) {
         try {
-            $r = Invoke-WebRequest -Uri "$Base/api/auth/me" -Headers @{ Cookie = "cca80_session=$script:tok" } -SkipHttpErrorCheck -TimeoutSec 10
+            $r = Invoke-WebRequest -Uri "$Base/api/auth/me" -Headers @{ Cookie = "firerouter_session=$script:tok" } -SkipHttpErrorCheck -TimeoutSec 10
             if ($r.StatusCode -eq 200) { return $true }
         } catch { }
     }
@@ -167,7 +167,7 @@ function PanelCurl([string]$path, [switch]$Follow) {
         Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
         $a = @("-s", "-m", "10", "-o", $tmp, "-w", "%{http_code}|%{url_effective}|%{content_type}")
         if ($Follow) { $a += "-L" }
-        $a += @("-H", "Cookie: cca80_session=$script:tok", "$origin$path")
+        $a += @("-H", "Cookie: firerouter_session=$script:tok", "$origin$path")
         $meta = "$(& curl.exe @a 2>$null)"
         $bodyTxt = if (Test-Path -LiteralPath $tmp) { [IO.File]::ReadAllText($tmp) } else { "" }
         Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
@@ -196,7 +196,7 @@ function Board([string]$scriptBody) {
     return ($out -join "`n")
 }
 
-Log "=== cca80-iot live acceptance $stamp  base=$Base mqtt=${MqttHost}:$MqttPort readonly=$([bool]$ReadOnly) ==="
+Log "=== firerouter-iot live acceptance $stamp  base=$Base mqtt=${MqttHost}:$MqttPort readonly=$([bool]$ReadOnly) ==="
 Log "panel session user=$PanelUser password=$panelPassSource (never logged)"
 $script:tok = ""
 
@@ -249,7 +249,7 @@ $loginVia = PanelCurl "/iot/#/login" -Follow
 $lm = $loginVia.meta -split '\|'
 $lTitle = PanelTitle $loginVia.body
 Check "authenticated /iot/#/login handled by panel SPA -> /iot/devices" ($lm[0] -eq "200" -and $lm[1] -match '/iot/devices$' -and $lTitle -match 'firerouter' -and $loginVia.body -notmatch 'js/app\.js') "status=$($lm[0]) url=$($lm[1]) title=$lTitle"
-$sseOut = (& curl.exe -s -N -m 3 -H "Cookie: cca80_session=$($script:tok)" "$Base/api/events/stream" 2>$null) -join "`n"
+$sseOut = (& curl.exe -s -N -m 3 -H "Cookie: firerouter_session=$($script:tok)" "$Base/api/events/stream" 2>$null) -join "`n"
 Check "SSE /iot/api/events/stream hello event (panel session via :80)" ($sseOut -match "event: hello") "bytes=$($sseOut.Length)"
 # Legacy IoT static paths under :80 (/iot/manifest.webmanifest, /iot/styles.css,
 # /iot/js/app.js): the panel team is adding 404 JSON routes for them. Until that
@@ -271,9 +271,9 @@ Check "legacy IoT static paths 404 JSON (or panel SPA fallback while panel 404 r
 # ---------------------------------------------------------------- A2. redirects + write path + loopback root + exposure
 Log "--- A2. /iot redirects, write path via panel session, loopback root 404, loopback-only 8090 ---"
 $null = EnsurePanelSession
-$r302 = (& curl.exe -s -m 8 -o NUL -w '%{http_code} %{redirect_url}' -H "Cookie: cca80_session=$($script:tok)" "$origin/iot" 2>$null)
+$r302 = (& curl.exe -s -m 8 -o NUL -w '%{http_code} %{redirect_url}' -H "Cookie: firerouter_session=$($script:tok)" "$origin/iot" 2>$null)
 Check "authenticated /iot -> 302 /iot/devices" ($r302 -match '^302 ' -and $r302 -match "/iot/devices$") "curl: $r302"
-$r302q = (& curl.exe -s -m 8 -o NUL -w '%{http_code} %{redirect_url}' -H "Cookie: cca80_session=$($script:tok)" "$origin/iot?x=1" 2>$null)
+$r302q = (& curl.exe -s -m 8 -o NUL -w '%{http_code} %{redirect_url}' -H "Cookie: firerouter_session=$($script:tok)" "$origin/iot?x=1" 2>$null)
 Check "authenticated /iot?x=1 -> 302 /iot/devices" ($r302q -match '^302 ' -and $r302q -match "/iot/devices$") "curl: $r302q"
 if (-not $ReadOnly) {
     # write path (panel session cookie + X-CSRF) through :80, then clean it up
@@ -469,7 +469,7 @@ Check "rule action device_command ok" ($cmdStep.Count -ge 1 -and $cmdStep[0].ok 
 Check "rule action webhook notify ok" ($ntfStep.Count -ge 1 -and $ntfStep[0].ok -eq $true) "detail=$($ntfStep[0].detail)"
 $whBody = Board "cat /tmp/acc-webhook.json 2>/dev/null"
 $script:ev.evidence.webhook_body = $whBody.Trim()
-Check "webhook received on board" ($whBody -match "ACC 规则触发" -and $whBody -match "33.5" -and $whBody -match '"source":"cca80-iot"') ("body=" + $whBody.Trim())
+Check "webhook received on board" ($whBody -match "ACC 规则触发" -and $whBody -match "33.5" -and $whBody -match '"source":"firerouter-iot"') ("body=" + $whBody.Trim())
 $devState2 = J (Req GET "/api/devices/$devId")
 Check "device state updated to 33.5" ($null -ne $devState2.state.temperature -and [double]$devState2.state.temperature.value -eq 33.5) "temperature=$($devState2.state.temperature.value)"
 $r = Req GET "/api/devices/$devId/events?limit=10"
@@ -551,10 +551,10 @@ if ($null -ne $target) {
 
 # ---------------------------------------------------------------- E. restart persistence
 if (-not $SkipRestart) {
-    Log "--- E. restart cca80-iot.service (not the board) -> persistence ---"
-    $before = Board "systemctl show cca80-iot.service -p MainPID -p ActiveEnterTimestamp | tr '\n' ' '; uptime -s"
+    Log "--- E. restart firerouter-iot.service (not the board) -> persistence ---"
+    $before = Board "systemctl show firerouter-iot.service -p MainPID -p ActiveEnterTimestamp | tr '\n' ' '; uptime -s"
     Log "board before restart: $before"
-    $restartOut = Board "systemctl restart cca80-iot.service; for i in `$(seq 1 30); do systemctl is-active --quiet cca80-iot.service && break; sleep 0.3; done; systemctl is-active cca80-iot.service; systemctl show cca80-iot.service -p MainPID"
+    $restartOut = Board "systemctl restart firerouter-iot.service; for i in `$(seq 1 30); do systemctl is-active --quiet firerouter-iot.service && break; sleep 0.3; done; systemctl is-active firerouter-iot.service; systemctl show firerouter-iot.service -p MainPID"
     Log "restart output: $($restartOut -replace "`n", ' ')"
     $up = $false
     for ($i = 0; $i -lt 20; $i++) {
@@ -594,13 +594,13 @@ if (-not $SkipRestart) {
 
 }
 if ($ReadOnly) {
-    Log "READONLY: skipped sections C (MQTT device/rule/webhook), D (BLE scan/GATT), E (cca80-iot restart persistence)"
+    Log "READONLY: skipped sections C (MQTT device/rule/webhook), D (BLE scan/GATT), E (firerouter-iot restart persistence)"
 }
 
 # ---------------------------------------------------------------- F. board health / listeners / footprint
 Log "--- F. board health / listeners / footprint ---"
 $board = Board @'
-echo "SERVICES=$(for s in cca80-panel relayd bluetooth cca80-iot; do printf '%s=%s ' $s $(systemctl is-active $s.service); done)"
+echo "SERVICES=$(for s in firerouter-panel relayd bluetooth firerouter-iot; do printf '%s=%s ' $s $(systemctl is-active $s.service); done)"
 echo "PANEL_HTTP_8080=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
 echo "PANEL_HTTP_80=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/)"
 echo "PANEL_IOT80=$(curl -s -m 5 -w '|%{http_code}' http://127.0.0.1/iot/api/healthz | tr -d '\n' | head -c 200)"
@@ -615,16 +615,16 @@ echo "HTTP_8090_ADDR=$(ss -ltn | awk '$4 ~ /:8090$/ {print $4}' | tr '\n' ' ' | 
 echo "MQTT_1883_ADDR=$(ss -ltn | awk '$4 ~ /:1883$/ {print $4}' | tr '\n' ' ' | sed 's/ *$//')"
 echo "HTTP_8090_SS=$(ss -ltnp | awk '$4 ~ /:8090$/ {print $4, $NF}' | tr '\n' ';')"
 echo "MQTT_1883_SS=$(ss -ltnp | awk '$4 ~ /:1883$/ {print $4, $NF}' | tr '\n' ';')"
-echo "CONFIG_HTTP_BIND=$(sed -nE 's/^[[:space:]]*"http_bind"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' /etc/cca80-iot/config.json | head -n1)"
-echo "CONFIG_MQTT_BIND=$(sed -nE 's/^[[:space:]]*"mqtt_bind"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' /etc/cca80-iot/config.json | head -n1)"
-echo "PID=$(systemctl show cca80-iot.service -p MainPID --value)"
-echo "RSS_KB=$(ps -o rss= -p $(systemctl show cca80-iot.service -p MainPID --value) | tr -d ' ')"
-echo "MEM_CURRENT=$(systemctl show cca80-iot.service -p MemoryCurrent --value)"
-echo "MEM_PEAK=$(systemctl show cca80-iot.service -p MemoryPeak --value)"
+echo "CONFIG_HTTP_BIND=$(sed -nE 's/^[[:space:]]*"http_bind"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' /etc/firerouter/iot/config.json | head -n1)"
+echo "CONFIG_MQTT_BIND=$(sed -nE 's/^[[:space:]]*"mqtt_bind"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' /etc/firerouter/iot/config.json | head -n1)"
+echo "PID=$(systemctl show firerouter-iot.service -p MainPID --value)"
+echo "RSS_KB=$(ps -o rss= -p $(systemctl show firerouter-iot.service -p MainPID --value) | tr -d ' ')"
+echo "MEM_CURRENT=$(systemctl show firerouter-iot.service -p MemoryCurrent --value)"
+echo "MEM_PEAK=$(systemctl show firerouter-iot.service -p MemoryPeak --value)"
 echo "UPTIME=$(uptime -p)"
 echo "BOOT=$(uptime -s)"
 echo "DISK=$(df -h / | awk 'NR==2{print $3"/"$2" used, "$4" avail, "$5}')"
-echo "DATA=$(du -sh /var/lib/cca80-iot | awk '{print $1}')"
+echo "DATA=$(du -sh /var/lib/firerouter/iot | awk '{print $1}')"
 echo "BR0=$(ip -brief addr show br0 | awk '{print $2, $3}')"
 echo "WLAN0=$(ip -brief addr show wlan0 | awk '{print $2, $3}')"
 echo "PORTS=$(ss -ltn | awk 'NR>1{print $4}' | grep -E ':(22|80|8080|8090|1883)$' | sort | tr '\n' ' ')"
@@ -640,14 +640,14 @@ Check "relayd active" ($kv["SERVICES"] -match "relayd=active") $kv["SERVICES"]
 # or on 80 after the unified-port migration; accept either, as long as it is
 # active and answers its console page.
 $panelConsole = ($kv["PANEL_HTTP_8080"] -eq "200" -or $kv["PANEL_HTTP_80"] -eq "200")
-Check "panel active + console 200" ($kv["SERVICES"] -match "cca80-panel=active" -and $panelConsole) "panel_http_8080=$($kv['PANEL_HTTP_8080']) panel_http_80=$($kv['PANEL_HTTP_80'])"
+Check "panel active + console 200" ($kv["SERVICES"] -match "firerouter-panel=active" -and $panelConsole) "panel_http_8080=$($kv['PANEL_HTTP_8080']) panel_http_80=$($kv['PANEL_HTTP_80'])"
 Check "management IP intact" ($kv["BR0"] -match "192\.168\.1\.253/24" -and $kv["WLAN0"] -match "192\.168\.1\.45/24") "br0=$($kv['BR0']) wlan0=$($kv['WLAN0'])"
 $panelPortOk = ($kv["PORTS"] -match "(^| )(\*|0\.0\.0\.0|\[::\]):80( |$)" -or $kv["PORTS"] -match "(^| )(\*|0\.0\.0\.0|\[::\]):8080( |$)")
 Check "ssh + panel :80|8080 + mqtt :1883 listening" ($kv["PORTS"] -match "0\.0\.0\.0:22" -and $kv["PORTS"] -match ":1883" -and $panelPortOk) "ports=$($kv['PORTS'])"
 # --- listener contract: HTTP loopback-only, MQTT on all interfaces ---
-Check "http :8090 bound to 127.0.0.1 only" ($kv["HTTP_8090_ADDR"] -eq "127.0.0.1:8090" -and $kv["HTTP_8090_SS"] -match "127\.0\.0\.1:8090 .*cca80-iot") "addr=$($kv['HTTP_8090_ADDR']) ss=$($kv['HTTP_8090_SS'])"
+Check "http :8090 bound to 127.0.0.1 only" ($kv["HTTP_8090_ADDR"] -eq "127.0.0.1:8090" -and $kv["HTTP_8090_SS"] -match "127\.0\.0\.1:8090 .*firerouter-iot") "addr=$($kv['HTTP_8090_ADDR']) ss=$($kv['HTTP_8090_SS'])"
 Check "http :8090 not exposed on any other addr" ($kv["HTTP_8090_ADDR"] -notmatch '(\*|0\.0\.0\.0|\[::\]|192\.168\.|10\.|172\.)' -and $kv["IOT_WLAN8090"] -match '^0+$' -and $kv["IOT_BR08090"] -match '^0+$') "wlan0_192.168.1.45:8090 -> $($kv['IOT_WLAN8090']) br0_192.168.1.253:8090 -> $($kv['IOT_BR08090'])"
-Check "mqtt :1883 on all interfaces (devices)" ($kv["MQTT_1883_ADDR"] -match '^(\*|0\.0\.0\.0):1883$' -and $kv["MQTT_1883_SS"] -match 'cca80-iot') "addr=$($kv['MQTT_1883_ADDR']) ss=$($kv['MQTT_1883_SS'])"
+Check "mqtt :1883 on all interfaces (devices)" ($kv["MQTT_1883_ADDR"] -match '^(\*|0\.0\.0\.0):1883$' -and $kv["MQTT_1883_SS"] -match 'firerouter-iot') "addr=$($kv['MQTT_1883_ADDR']) ss=$($kv['MQTT_1883_SS'])"
 Check "config.json http_bind=127.0.0.1" ($kv["CONFIG_HTTP_BIND"] -eq "127.0.0.1") "http_bind=$($kv['CONFIG_HTTP_BIND']) mqtt_bind=$($kv['CONFIG_MQTT_BIND'])"
 Check "loopback root / is 404 JSON (no standalone console)" ($kv["IOT_ROOT_LOOPBACK"] -match '^404 application/json' -and $kv["IOT_ROOT_ASSET"] -eq "404&404&404") "root=$($kv['IOT_ROOT_LOOPBACK']) root_assets+api(styles.css,js/app.js,api/healthz)=$($kv['IOT_ROOT_ASSET'])"
 Check "loopback /iot/ serves console index + /iot/api 200" ($kv["IOT_PREFIX_INDEX"] -match '^[1-9]' -and $kv["IOT_PREFIX_LOOPBACK"] -eq "200") "app_div_hits=$($kv['IOT_PREFIX_INDEX']) prefix=$($kv['IOT_PREFIX_LOOPBACK'])"
@@ -703,9 +703,9 @@ echo "SSO_KEY_SHA=$(sha256sum "$K" 2>/dev/null | awk '{print $1}')"
 echo "SSO_KEY_FORMAT=$(printf '%s' "$KEY" | grep -Ec '^[0-9a-f]{64}$' || true)"
 echo "SSO_GROUP=$(getent group firerouter-sso | cut -d: -f1,4)"
 echo "SSO_ID_CCA80=$(id -nG cca80 2>/dev/null | tr ' ' ',')"
-echo "SSO_ID_IOT=$(id -nG cca80-iot 2>/dev/null | tr ' ' ',')"
-echo "SSO_UNIT_SUPP=$(systemctl show -p SupplementaryGroups --value cca80-iot.service)"
-echo "SSO_READ_IOT=$(runuser -u cca80-iot -- head -c 1 "$K" >/dev/null 2>&1 && echo yes || echo no)"
+echo "SSO_ID_IOT=$(id -nG firerouter-iot 2>/dev/null | tr ' ' ',')"
+echo "SSO_UNIT_SUPP=$(systemctl show -p SupplementaryGroups --value firerouter-iot.service)"
+echo "SSO_READ_IOT=$(runuser -u firerouter-iot -- head -c 1 "$K" >/dev/null 2>&1 && echo yes || echo no)"
 echo "SSO_READ_NOBODY=$(runuser -u nobody -- head -c 1 "$K" >/dev/null 2>&1 && echo yes || echo no)"
 GOOD="$(sig admin)"
 echo "SSO_ME_OK=$(curl -s -m 6 -o /tmp/acc_sso_me -w '%{http_code}' -H 'X-FireRouter-User: admin' -H "X-FireRouter-Auth: $GOOD" http://127.0.0.1:8090/iot/api/auth/me)"
@@ -730,8 +730,8 @@ $script:ev.evidence.sso = $sso
 $sk = @{}
 foreach ($line in ($sso -split "`n")) { if ($line -match "^([A-Z0-9_]+)=(.*)$") { $sk[$Matches[1]] = $Matches[2].Trim() } }
 Check "sso key dir 0755 root:root + key 0640 root:firerouter-sso 64hex" ($sk["SSO_DIR"] -eq "root:root 755" -and $sk["SSO_KEY"] -eq "root:firerouter-sso 640" -and $sk["SSO_KEY_BYTES"] -eq "65" -and $sk["SSO_KEY_FORMAT"] -eq "1") "dir=$($sk['SSO_DIR']) key=$($sk['SSO_KEY']) bytes=$($sk['SSO_KEY_BYTES']) fmt_ok=$($sk['SSO_KEY_FORMAT']) key_sha256=$($sk['SSO_KEY_SHA'])"
-Check "sso group firerouter-sso contains cca80 + cca80-iot" ($sk["SSO_GROUP"] -match '^firerouter-sso:.*cca80' -and $sk["SSO_GROUP"] -match 'cca80-iot' -and $sk["SSO_ID_CCA80"] -match 'firerouter-sso' -and $sk["SSO_ID_IOT"] -match 'firerouter-sso') "group=$($sk['SSO_GROUP']) cca80=$($sk['SSO_ID_CCA80']) cca80-iot=$($sk['SSO_ID_IOT'])"
-Check "sso unit SupplementaryGroups + service can read key only via group" ($sk["SSO_UNIT_SUPP"] -eq "bluetooth firerouter-sso" -and $sk["SSO_READ_IOT"] -eq "yes" -and $sk["SSO_READ_NOBODY"] -eq "no") "unit=[$($sk['SSO_UNIT_SUPP'])] read_as_cca80-iot=$($sk['SSO_READ_IOT']) read_as_nobody=$($sk['SSO_READ_NOBODY'])"
+Check "sso group firerouter-sso contains cca80 + firerouter-iot" ($sk["SSO_GROUP"] -match '^firerouter-sso:.*cca80' -and $sk["SSO_GROUP"] -match 'firerouter-iot' -and $sk["SSO_ID_CCA80"] -match 'firerouter-sso' -and $sk["SSO_ID_IOT"] -match 'firerouter-sso') "group=$($sk['SSO_GROUP']) cca80=$($sk['SSO_ID_CCA80']) firerouter-iot=$($sk['SSO_ID_IOT'])"
+Check "sso unit SupplementaryGroups + service can read key only via group" ($sk["SSO_UNIT_SUPP"] -eq "bluetooth firerouter-sso" -and $sk["SSO_READ_IOT"] -eq "yes" -and $sk["SSO_READ_NOBODY"] -eq "no") "unit=[$($sk['SSO_UNIT_SUPP'])] read_as_firerouter-iot=$($sk['SSO_READ_IOT']) read_as_nobody=$($sk['SSO_READ_NOBODY'])"
 Check "sso loopback valid HMAC -> me 200 sso:true admin + devices 200" ($sk["SSO_ME_OK"] -eq "200" -and $sk["SSO_ME_OK_BODY"] -match '"sso":true' -and $sk["SSO_ME_OK_BODY"] -match '"username":"admin"' -and $sk["SSO_DEVICES_OK"] -eq "200") "me=$($sk['SSO_ME_OK']) devices=$($sk['SSO_DEVICES_OK']) body=$($sk['SSO_ME_OK_BODY'])"
 Check "sso forged / wrong-user / no-header -> 401 unauthorized" ($sk["SSO_ME_FORGED"] -eq "401" -and $sk["SSO_ME_FORGED_CODE"] -eq "unauthorized" -and $sk["SSO_ME_WRONGUSER"] -eq "401" -and $sk["SSO_ME_NOHDR"] -eq "401") "forged=$($sk['SSO_ME_FORGED'])/$($sk['SSO_ME_FORGED_CODE']) wrong_user=$($sk['SSO_ME_WRONGUSER']) no_hdr=$($sk['SSO_ME_NOHDR'])"
 Check "sso writes need X-CSRF; password change disabled (sso_managed)" ($sk["SSO_PW_CSRF"] -eq "403" -and $sk["SSO_PW_CSRF_CODE"] -eq "csrf_failed" -and $sk["SSO_PW_MANAGED"] -eq "403" -and $sk["SSO_PW_MANAGED_CODE"] -eq "sso_managed" -and $sk["SSO_LOGOUT"] -eq "200") "pw_no_csrf=$($sk['SSO_PW_CSRF'])/$($sk['SSO_PW_CSRF_CODE']) pw_with_csrf=$($sk['SSO_PW_MANAGED'])/$($sk['SSO_PW_MANAGED_CODE']) sso_logout=$($sk['SSO_LOGOUT'])"

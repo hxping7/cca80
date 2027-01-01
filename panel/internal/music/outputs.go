@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"time"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 // BTOutput 蓝牙输出能力。

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )

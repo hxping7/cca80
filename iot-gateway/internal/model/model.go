@@ -1,4 +1,4 @@
-// Package model contains the shared data model of cca80-iot.
+// Package model contains the shared data model of firerouter-iot.
 // Every package (store, registry, rules, api, mqttbroker, ble) uses these
 // types; JSON tags are part of the public HTTP contract (see docs/CONTRACT.md).
 package model

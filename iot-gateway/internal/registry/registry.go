@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/store"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/store"
 )
 
 var (

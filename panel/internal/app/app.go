@@ -3,20 +3,20 @@ package app
 import (
 	"net/http"
 
-	"cca80-panel/internal/auth"
-	"cca80-panel/internal/bluetooth"
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/music"
-	"cca80-panel/internal/nathub"
-	"cca80-panel/internal/netcfg"
-	"cca80-panel/internal/ota"
-	"cca80-panel/internal/proxy"
-	"cca80-panel/internal/shares"
-	"cca80-panel/internal/site"
-	"cca80-panel/internal/sshcfg"
-	"cca80-panel/internal/store"
-	"cca80-panel/internal/sysinfo"
-	"cca80-panel/web"
+	"firerouter-panel/internal/auth"
+	"firerouter-panel/internal/bluetooth"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/music"
+	"firerouter-panel/internal/nathub"
+	"firerouter-panel/internal/netcfg"
+	"firerouter-panel/internal/ota"
+	"firerouter-panel/internal/proxy"
+	"firerouter-panel/internal/shares"
+	"firerouter-panel/internal/site"
+	"firerouter-panel/internal/sshcfg"
+	"firerouter-panel/internal/store"
+	"firerouter-panel/internal/sysinfo"
+	"firerouter-panel/web"
 )
 
 // Config App 组装配置。
@@ -27,7 +27,7 @@ type Config struct {
 	USBDirs []string
 	// IoTUpstream 是 /iot 反向代理目标；为空时默认 http://127.0.0.1:8090。
 	IoTUpstream string
-	// IoTSSOKeyFile 是面板与 IoT 的 SSO 共享密钥路径；为空时读取 CCA80_IOT_SSO_KEY_FILE，
+	// IoTSSOKeyFile 是面板与 IoT 的 SSO 共享密钥路径；为空时读取 FIREROUTER_IOT_SSO_KEY_FILE，
 	// 再回退 /etc/firerouter/sso.key。
 	IoTSSOKeyFile string
 }

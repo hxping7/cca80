@@ -38,8 +38,8 @@ const stateDir = mkdtempSync(join(tmpdir(), 'cca80-ssh-ui-'));
 const stateFile = join(stateDir, 'state.json');
 writeFileSync(stateFile, JSON.stringify({ root_password_set: false, password_authentication: true, permit_root_login: 'yes' }), 'utf8');
 const panel = await h.startPanel({
-  adminPassword: 'cca80-admin',
-  extraEnv: { CCA80_FAKE_SSH_STATE: stateFile },
+  adminPassword: 'firerouter-admin',
+  extraEnv: { FIREROUTER_FAKE_SSH_STATE: stateFile },
 });
 if (!panel.healthy) { console.error('panel failed to start', panel.dump()); await panel.stop(); process.exit(1); }
 const base = panel.baseUrl;
@@ -55,12 +55,12 @@ let ws = null;
 try {
   const loginResp = await fetch(base + '/api/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: 'cca80-admin' }),
+    body: JSON.stringify({ username: 'admin', password: 'firerouter-admin' }),
   });
   const login = await loginResp.json();
   if (!login.token) throw new Error('login precondition failed: ' + JSON.stringify(login));
 
-  const cdpPort = Number(process.env.CCA80_CDP_PORT || (10100 + Math.floor(Math.random() * 200)));
+  const cdpPort = Number(process.env.FIREROUTER_CDP_PORT || (10100 + Math.floor(Math.random() * 200)));
   const profile = mkdtempSync(join(tmpdir(), 'cca80-ui-ssh-'));
   cdpProc = spawn(chrome, [
     '--headless=new', '--disable-gpu', '--no-sandbox', `--remote-debugging-port=${cdpPort}`,
@@ -135,7 +135,7 @@ try {
     await evalJs(`(() => {
       const setVal = (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
       setVal(document.querySelector('input[type=text]'), 'admin');
-      setVal(document.querySelector('input[type=password]'), 'cca80-admin');
+      setVal(document.querySelector('input[type=password]'), 'firerouter-admin');
       document.querySelector('.login-btn').click();
     })()`);
     await waitFor(`location.pathname === '/' && !document.querySelector('.login-btn')`);
@@ -324,17 +324,17 @@ try {
 
 // 8) unsupported sshd state on a second isolated panel
 const panel2 = await h.startPanel({
-  adminPassword: 'cca80-admin',
-  extraEnv: { CCA80_FAKE_SSH_SUPPORTED: '0' },
+  adminPassword: 'firerouter-admin',
+  extraEnv: { FIREROUTER_FAKE_SSH_SUPPORTED: '0' },
 });
 try {
   if (!panel2.healthy) throw new Error('panel2 failed to start');
   const chrome2 = spawn(chrome, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', `--remote-debugging-port=${Number(process.env.CCA80_CDP_PORT || 10110) + 2}`,
+    '--headless=new', '--disable-gpu', '--no-sandbox', `--remote-debugging-port=${Number(process.env.FIREROUTER_CDP_PORT || 10110) + 2}`,
     `--user-data-dir=${mkdtempSync(join(tmpdir(), 'cca80-ui-ssh2-'))}`, '--window-size=1280,900', 'about:blank',
   ], { stdio: 'ignore' });
   try {
-    const port2 = Number(process.env.CCA80_CDP_PORT || 10110) + 2;
+    const port2 = Number(process.env.FIREROUTER_CDP_PORT || 10110) + 2;
     let ws2Url = null;
     for (let i = 0; i < 40 && !ws2Url; i++) {
       try {
@@ -359,7 +359,7 @@ try {
     await eval2(`(() => {
       const setVal = (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
       setVal(document.querySelector('input[type=text]'), 'admin');
-      setVal(document.querySelector('input[type=password]'), 'cca80-admin');
+      setVal(document.querySelector('input[type=password]'), 'firerouter-admin');
       document.querySelector('.login-btn').click();
     })()`);
     for (let i = 0; i < 40; i++) { await sleep(250); if (await eval2(`location.pathname === '/' && !document.querySelector('.login-btn')`)) break; }

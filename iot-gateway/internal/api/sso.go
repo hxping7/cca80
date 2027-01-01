@@ -13,12 +13,12 @@ import (
 )
 
 // Panel-proxy SSO (single sign-on) between the FireRouter management panel
-// (port 80, the only public entry) and cca80-iot (loopback 127.0.0.1:8090).
+// (port 80, the only public entry) and firerouter-iot (loopback 127.0.0.1:8090).
 //
 // Contract (see docs/CONTRACT.md "SSO 单登录契约"):
 //   - shared secret: /etc/firerouter/sso.key, root:firerouter-sso 0640, 64 lowercase
 //     hex chars (32 random bytes, one optional trailing newline). Env override
-//     CCA80_IOT_SSO_KEY_FILE (or Deps.SSOKeyFile) for tests.
+//     FIREROUTER_IOT_SSO_KEY_FILE (or Deps.SSOKeyFile) for tests.
 //   - the panel injects on every proxied /iot/api/* request:
 //     X-FireRouter-User: <panel username>
 //     X-FireRouter-Auth: lowercase_hex(HMAC-SHA256(key, username))
@@ -27,13 +27,13 @@ import (
 //   - the IoT side accepts SSO only when the TCP peer (RemoteAddr) is loopback
 //     (127.0.0.0/8 or ::1) AND the HMAC matches in constant time.
 //   - a valid SSO header pair authenticates as the IoT admin account and takes
-//     priority over any stale IoT bearer token / cca80iot_session cookie.
+//     priority over any stale IoT bearer token / firerouteriot_session cookie.
 //   - no SSO or a failed check keeps the original IoT auth / 401 "unauthorized".
 const (
 	// DefaultSSOKeyFile is the shared secret path provisioned by setup-sso-key.sh.
 	DefaultSSOKeyFile = "/etc/firerouter/sso.key"
 	// SSOKeyFileEnv overrides the secret path (tests / dev).
-	SSOKeyFileEnv = "CCA80_IOT_SSO_KEY_FILE"
+	SSOKeyFileEnv = "FIREROUTER_IOT_SSO_KEY_FILE"
 	// SSOUserHeader / SSOAuthHeader are injected by the panel reverse proxy.
 	SSOUserHeader = "X-FireRouter-User"
 	SSOAuthHeader = "X-FireRouter-Auth"
@@ -47,7 +47,7 @@ const (
 
 // ssoAuthenticator verifies panel-injected SSO headers. The key file is read
 // lazily and re-read when its mtime/size changes, so rotating the key on the
-// board does not require restarting cca80-iot.
+// board does not require restarting firerouter-iot.
 type ssoAuthenticator struct {
 	keyFile string
 

@@ -9,7 +9,7 @@ echo "=== test hidden key ==="
 TMP2=$(mktemp -d /tmp/cca80-netplan-hidden.XXXXXX)
 mkdir -p "$TMP2/etc/netplan"
 cp /etc/netplan/*.yaml "$TMP2/etc/netplan/"
-python3 - "$TMP2/etc/netplan/20-br0-cca80.yaml" <<'PY'
+python3 - "$TMP2/etc/netplan/20-firerouter.yaml" <<'PY'
 import sys,re
 p=sys.argv[1]
 s=open(p).read()

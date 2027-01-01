@@ -1,21 +1,21 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-  Deploy cca80-iot to the CC-A80 board (192.168.1.253) via WSL SSH.
+  Deploy firerouter-iot to the CC-A80 board (192.168.1.253) via WSL SSH.
 
 .DESCRIPTION
-  - Copies dist\cca80-iot + deploy files to /tmp/cca80-iot-deploy on the board
+  - Copies dist\firerouter-iot + deploy files to /tmp/firerouter-iot-deploy on the board
     through WSL Ubuntu (Windows ssh hangs on this network).
   - Runs deploy/install-board.sh as root on the board.
-  - NEVER reboots the board and NEVER touches relayd / cca80-panel / netplan /
+  - NEVER reboots the board and NEVER touches relayd / firerouter-panel / netplan /
     networkd / br0 / wlan0.
   - The first-start admin password defaults to -AdminPassword or the
-    CCA80_IOT_ADMIN_PASSWORD env var. It is only used when the admin account
+    FIREROUTER_IOT_ADMIN_PASSWORD env var. It is only used when the admin account
     does not exist yet (subsequent deploys keep the existing password).
 #>
 param(
     [string]$BoardHost = "192.168.1.253",
-    [string]$AdminPassword = $(if ($env:CCA80_IOT_ADMIN_PASSWORD) { $env:CCA80_IOT_ADMIN_PASSWORD } else { $null }),
+    [string]$AdminPassword = $(if ($env:FIREROUTER_IOT_ADMIN_PASSWORD) { $env:FIREROUTER_IOT_ADMIN_PASSWORD } else { $null }),
     [switch]$SkipBuild,
     [string]$Version = "0.1.0",
     # Optional override of the panel-proxy SSO shared secret path on the board
@@ -32,7 +32,7 @@ if (-not $SkipBuild) {
 }
 
 $dist = Join-Path $repo "dist"
-$bin = Join-Path $dist "cca80-iot"
+$bin = Join-Path $dist "firerouter-iot"
 if (-not (Test-Path $bin)) { throw "missing $bin (run scripts/build.ps1 first)" }
 
 # Convert a Windows path under E:\ to its WSL mount path.
@@ -46,12 +46,12 @@ $wslDist = "Ubuntu-22.04"
 $sshOpts = "-i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=15"
 
 # Stage directory on the board.
-$stage = "/tmp/cca80-iot-deploy"
+$stage = "/tmp/firerouter-iot-deploy"
 $files = @(
-    @{ src = $bin; dst = "cca80-iot" },
-    @{ src = (Join-Path $repo "deploy\cca80-iot-helper"); dst = "cca80-iot-helper" },
-    @{ src = (Join-Path $repo "deploy\cca80-iot.service"); dst = "cca80-iot.service" },
-    @{ src = (Join-Path $repo "deploy\cca80-iot.sudoers"); dst = "cca80-iot.sudoers" },
+    @{ src = $bin; dst = "firerouter-iot" },
+    @{ src = (Join-Path $repo "deploy\firerouter-iot-helper"); dst = "firerouter-iot-helper" },
+    @{ src = (Join-Path $repo "deploy\firerouter-iot.service"); dst = "firerouter-iot.service" },
+    @{ src = (Join-Path $repo "deploy\firerouter-iot.sudoers"); dst = "firerouter-iot.sudoers" },
     @{ src = (Join-Path $repo "deploy\config.example.json"); dst = "config.json" },
     @{ src = (Join-Path $repo "deploy\install-board.sh"); dst = "install-board.sh" },
     # Idempotent panel-proxy SSO provisioning (group firerouter-sso, /etc/firerouter/sso.key).

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/music"
+	"firerouter-panel/internal/music"
 )
 
 func (a *App) handleMusicLibrary(w http.ResponseWriter, r *http.Request) {

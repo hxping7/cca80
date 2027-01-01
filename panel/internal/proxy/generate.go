@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/store"
 )
 
 // CoreConfig 单个核心配置预览。

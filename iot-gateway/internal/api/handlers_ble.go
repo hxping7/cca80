@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"cca80-iot/internal/model"
-	"cca80-iot/internal/registry"
+	"firerouter-iot/internal/model"
+	"firerouter-iot/internal/registry"
 )
 
 func anyToInt(v any) int {

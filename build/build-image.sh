@@ -1,13 +1,17 @@
 #!/bin/bash
 # =============================================================================
-# CC-A80 (Cubieboard4 / 全志 A80) Armbian 功能完整烧录镜像 —— 一键构建脚本
+# FireRouter 平台烧录镜像构建脚本（Armbian 基线；板级参数来自 boards/<id>/image.env）
+# 默认 --board cubieboard4（全志 A80 / Armbian 27.02 trixie legacy）；板级差异全部由
+# boards/<id>/profile.json、image.env 与 hook.sh 提供。
+# 应用二进制由各自 build.ps1 通过 -Board/--board 注入编译期 board profile；
+# bake-apps.sh 按 profile 的 arch/features/ota 字段与 boards/<id>/hook.sh 安装。
 #
-# 产物: CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img (+ .sha256)
-#       CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img.gz (+ .gz.sha256)  ← 面板「固件升级（OTA）」上传包
+# 产物: FIREROUTER_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img (+ .sha256)
+#       FIREROUTER_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img.gz (+ .gz.sha256)  ← 面板「固件升级（OTA）」上传包
 #       镜像内已预装 firerouter panel、firerouterIoT 网关、relayd 与 OTA initramfs 写盘钩子，
 #       默认使用不含 WiFi 凭据的通用首启配置：首次经网口（br0 192.168.1.253）登录面板，
-#       按初始化向导连接 WiFi；也可用 CCA80_WIFI_SSID/PASSWORD 或 WIFI_NETPLAN 预置。
-#       CCA80_SKIP_OTA_GZ=1 可跳过生成 .img.gz。
+#       按初始化向导连接 WiFi；也可用 FIREROUTER_WIFI_SSID/PASSWORD 或 WIFI_NETPLAN 预置。
+#       FIREROUTER_SKIP_OTA_GZ=1 可跳过生成 .img.gz。
 # 流程:
 #   1) 确保 Armbian build 框架 / cubieboard4 legacy 目标 / 内核源码树就绪
 #      (基线 minimal.img 不存在或指定 --rebuild-base 时自动调用 ./compile.sh)
@@ -38,27 +42,45 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# 构建缓存默认放在 WSL 原生文件系统（$HOME/.cache/cca80），避免在 /mnt/<盘符> 上
-# 跑 Armbian 编译和 loop 挂载；可用 CCA80_BUILD_CACHE / ARMBIAN_DIR / WORK_DIR 覆盖。
-BUILD_CACHE_ROOT="${CCA80_BUILD_CACHE:-${HOME:-/root}/.cache/cca80}"
+BOARD_ID="${FIREROUTER_BOARD:-cubieboard4}"
+
+# 构建缓存默认放在 WSL 原生文件系统（$HOME/.cache/firerouter），避免在 /mnt/<盘符> 上
+# 跑 Armbian 编译和 loop 挂载；可用 FIREROUTER_BUILD_CACHE / ARMBIAN_DIR / WORK_DIR 覆盖。
+# 兼容旧缓存目录 $HOME/.cache/cca80（只有新目录尚无有效 Armbian 基线时才回退使用）。
+_HOME_CACHE="${HOME:-/root}/.cache"
+if [ -n "${FIREROUTER_BUILD_CACHE:-}" ]; then
+    BUILD_CACHE_ROOT="$FIREROUTER_BUILD_CACHE"
+elif [ -d "$_HOME_CACHE/firerouter/armbian-build/output/images" ]; then
+    BUILD_CACHE_ROOT="$_HOME_CACHE/firerouter"
+elif [ -d "$_HOME_CACHE/cca80/armbian-build/output/images" ]; then
+    BUILD_CACHE_ROOT="$_HOME_CACHE/cca80"
+else
+    BUILD_CACHE_ROOT="$_HOME_CACHE/firerouter"
+fi
 ARMBIAN_DIR="${ARMBIAN_DIR:-$BUILD_CACHE_ROOT/armbian-build}"
 ARMBIAN_REPO="${ARMBIAN_REPO:-https://gitee.com/mirrors_Armbian/build}"
 ARMBIAN_PIN="75472e6eb96f46129ff47a49059832d25ea64ce1"
 WORKTREE="${WORKTREE:-}"
-PATCH_FILE="${PATCH_FILE:-$SCRIPT_DIR/sun9i-a80-cubieboard4-usb-bt.dts.patch}"
-KERNEL_PATCH="${KERNEL_PATCH:-$SCRIPT_DIR/kernel-patches/sun9i-a80-display-hdmi.patch}"
+PATCH_FILE="${PATCH_FILE:-}"
+KERNEL_PATCH="${KERNEL_PATCH:-}"
 # 必须与基线镜像 /lib/modules 目录后缀一致；否则 uname -r 会变成 6.12.123-dirty 导致模块全部无法加载。
-KERNEL_LOCALVERSION="${KERNEL_LOCALVERSION:--legacy-sunxi}"
+KERNEL_LOCALVERSION="${KERNEL_LOCALVERSION:-}"
 OUT_DIR="${OUT_DIR:-$PROJECT_DIR/armbian}"
 WORK_DIR="${WORK_DIR:-$BUILD_CACHE_ROOT/final}"
-WORK_IMG="${WORK_IMG:-$WORK_DIR/cca80-build.img}"
-MNT="${MNT:-/mnt/cca80-build-root}"
+WORK_IMG="${WORK_IMG:-$WORK_DIR/firerouter-build.img}"
+MNT="${MNT:-/mnt/firerouter-build-root}"
 
-PACKAGES=(bluez dnsmasq-base hostapd vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace samba samba-common-bin)
-DTS_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dts"
-DTB_REL="arch/arm/boot/dts/allwinner/sun9i-a80-cubieboard4.dtb"
-DTB_NAME="sun9i-a80-cubieboard4.dtb"
-BASE_GLOB="Armbian-unofficial_*_Cubieboard4_trixie_legacy_*_minimal.img"
+PACKAGES=(vim tmux git iperf3 wget unzip zip rsync usbutils pciutils net-tools bridge-utils dnsutils tcpdump bash-completion lsof strace samba samba-common-bin)
+DTS_REL=""
+DTB_REL=""
+DTB_NAME=""
+BASE_GLOB=""
+ARMBIAN_BOARD=""
+ARMBIAN_BRANCH=""
+ARMBIAN_RELEASE=""
+KERNEL_ARCH=""
+KERNEL_CROSS_COMPILE=""
+KERNEL_WORKTREE_GLOB=""
 
 REBUILD_BASE=0
 BASE_IMG=""
@@ -83,20 +105,23 @@ usage() {
     sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     cat <<'EOF'
 选项:
+  --board <id>        板型 id（默认 cubieboard4；读取 boards/<id>/profile.json 与 image.env）
   --rebuild-base      强制重新执行 Armbian ./compile.sh 生成基线 minimal.img（耗时很长）
   --base <img>        指定基线 minimal.img（默认自动查找 output/images 下最新的）
   --out-dir <dir>     成品输出目录（默认 <项目目录>/armbian）
-  --name <file>       成品镜像文件名（默认 CCA80_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img）
-  --work-img <file>   中间工作镜像（默认 $HOME/.cache/cca80/final/cca80-build.img，不会动已验收的 cca80-work.img）
+  --name <file>       成品镜像文件名（默认 FIREROUTER_Armbian_27.02_trixie_linux-<ver>_wifi_usb_bt.img）
+  --work-img <file>   中间工作镜像（默认 $HOME/.cache/firerouter/final/firerouter-build.img）
   -h, --help          显示帮助
-环境变量: ARMBIAN_DIR / WORKTREE / PATCH_FILE / WORK_DIR / OUT_DIR / CCA80_BUILD_CACHE
+环境变量: ARMBIAN_DIR / WORKTREE / PATCH_FILE / WORK_DIR / OUT_DIR / FIREROUTER_BUILD_CACHE
+          FIREROUTER_BOARD / FIREROUTER_BOARD_PROFILE（板型与 profile 覆盖）
           WIFI_NETPLAN（可选，指定预置 WiFi 的完整 netplan 文件）
-          CCA80_WIFI_SSID / CCA80_WIFI_PASSWORD（可选，预置 WiFi；不设则生成通用首启镜像）
+          FIREROUTER_WIFI_SSID / FIREROUTER_WIFI_PASSWORD（可选，预置 WiFi；不设则生成通用首启镜像）
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --board)        BOARD_ID="${2:?--board 需要板型 id}"; shift 2 ;;
         --rebuild-base) REBUILD_BASE=1; shift ;;
         --base)         BASE_IMG="${2:?--base 需要路径}"; BASE_SPECIFIED=1; shift 2 ;;
         --out-dir)      OUT_DIR="${2:?--out-dir 需要目录}"; shift 2 ;;
@@ -106,6 +131,70 @@ while [ $# -gt 0 ]; do
         *)              die "未知参数: $1（--help 查看用法）" ;;
     esac
 done
+
+BOARD_DIR="$PROJECT_DIR/boards/$BOARD_ID"
+BOARD_PROFILE="${FIREROUTER_BOARD_PROFILE:-$BOARD_DIR/profile.json}"
+[ -f "$BOARD_PROFILE" ] || die "缺少 board profile: $BOARD_PROFILE"
+[ -f "$BOARD_DIR/image.env" ] || die "板型 $BOARD_ID 缺少镜像构建参数: $BOARD_DIR/image.env"
+# shellcheck disable=SC1090
+. "$BOARD_DIR/image.env"
+# 兼容两种基线镜像 glob 变量名（image.env 可用 BASE_GLOB 或 ARMBIAN_BASE_GLOB）。
+BASE_GLOB="${BASE_GLOB:-${ARMBIAN_BASE_GLOB:-}}"
+[ -n "$ARMBIAN_BOARD" ] && [ -n "$ARMBIAN_BRANCH" ] && [ -n "$ARMBIAN_RELEASE" ] || die "$BOARD_DIR/image.env 缺少 Armbian 构建参数"
+[ -n "$KERNEL_ARCH" ] && [ -n "$KERNEL_CROSS_COMPILE" ] && [ -n "$KERNEL_LOCALVERSION" ] || die "$BOARD_DIR/image.env 缺少内核构建参数"
+[ -n "$DTS_REL" ] && [ -n "$DTB_REL" ] && [ -n "$DTB_NAME" ] && [ -n "$BASE_GLOB" ] && [ -n "$KERNEL_WORKTREE_GLOB" ] || die "$BOARD_DIR/image.env 缺少 DTS/DTB/基线参数"
+
+# 板级可选项默认值（image.env 可按板覆盖）
+QEMU_ARCH="${QEMU_ARCH:-arm}"
+QEMU_BINARY="${QEMU_BINARY:-qemu-${QEMU_ARCH}-static}"
+CROSS_PACKAGE="${CROSS_PACKAGE:-gcc-arm-linux-gnueabihf}"
+QEMU_PACKAGE="${QEMU_PACKAGE:-qemu-user-static}"
+KERNEL_BUILD_TARGET="${KERNEL_BUILD_TARGET:-zImage}"
+KERNEL_IMAGE_REL="${KERNEL_IMAGE_REL:-arch/arm/boot/zImage}"
+DTB_MAKE_TARGET="${DTB_MAKE_TARGET:-allwinner/$DTB_NAME}"
+OTA_BOOT_SKIP_SECTORS="${OTA_BOOT_SKIP_SECTORS:-0}"
+OTA_BOOT_COUNT_SECTORS="${OTA_BOOT_COUNT_SECTORS:-0}"
+# 板级补丁路径：image.env 中的相对路径以 build/ 目录为基准
+if [ -z "$PATCH_FILE" ] && [ -n "${DTS_PATCH:-}" ]; then
+    case "$DTS_PATCH" in /*) PATCH_FILE="$DTS_PATCH" ;; *) PATCH_FILE="$SCRIPT_DIR/$DTS_PATCH" ;; esac
+fi
+if [ -n "${KERNEL_PATCH:-}" ]; then
+    case "$KERNEL_PATCH" in /*) ;; *) KERNEL_PATCH="$SCRIPT_DIR/$KERNEL_PATCH" ;; esac
+fi
+
+# 读取 board profile 的特性开关，决定 chroot 内安装哪些板级软件包。
+profile_get() {
+    python3 - "$BOARD_PROFILE" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+cur = d
+for key in sys.argv[2].split("."):
+    if not isinstance(cur, dict) or key not in cur:
+        sys.exit(1)
+    cur = cur[key]
+if isinstance(cur, bool):
+    print("1" if cur else "0")
+else:
+    print(cur)
+PY
+}
+PROFILE_ID="$(profile_get id || true)"
+[ -n "$PROFILE_ID" ] || die "board profile 缺少 id: $BOARD_PROFILE"
+[ "$PROFILE_ID" = "$BOARD_ID" ] || die "board profile id ($PROFILE_ID) 与 --board ($BOARD_ID) 不一致: $BOARD_PROFILE"
+FEATURE_BLUETOOTH="$(profile_get features.bluetooth 2>/dev/null || echo 1)"
+FEATURE_WIFI="$(profile_get features.wifi 2>/dev/null || echo 1)"
+FEATURE_RELAYD="$(profile_get features.relayd 2>/dev/null || echo 1)"
+if [ "$FEATURE_BLUETOOTH" = "1" ]; then PACKAGES+=(bluez); fi
+if [ "$FEATURE_WIFI" = "1" ] || [ "$FEATURE_RELAYD" = "1" ]; then PACKAGES+=(dnsmasq-base hostapd); fi
+
+# 板级钩子（可选函数 board_apply_kernel_patch / board_apply_dts_patch / board_post_bake）
+if [ -f "$BOARD_DIR/hook.sh" ]; then
+    # shellcheck disable=SC1090
+    . "$BOARD_DIR/hook.sh"
+fi
+
+export FIREROUTER_BOARD="$BOARD_ID"
+export FIREROUTER_BOARD_PROFILE="$BOARD_PROFILE"
 
 cleanup() {
     set +e
@@ -127,30 +216,34 @@ trap cleanup EXIT INT TERM
 check_prereqs() {
     log "[0/7] 环境检查"
     [ "$(id -u)" -eq 0 ] || die "请以 root 运行（wsl.exe -d Ubuntu-22.04 -u root ...）"
-    local missing=() c p
+    local missing=() c p crossc
+    crossc="${KERNEL_CROSS_COMPILE}gcc"
     for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint mount umount chroot \
-             sha256sum md5sum make git qemu-arm-static file; do
+             sha256sum md5sum make git python3 file; do
         command -v "$c" >/dev/null 2>&1 || missing+=("$c")
     done
-    command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 || missing+=("arm-linux-gnueabihf-gcc")
+    command -v "$crossc" >/dev/null 2>&1 || missing+=("$crossc")
+    command -v "$QEMU_BINARY" >/dev/null 2>&1 || missing+=("$QEMU_BINARY")
     if [ "${#missing[@]}" -gt 0 ]; then
         warn "缺少工具: ${missing[*]}，尝试 apt-get 安装..."
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq parted e2fsprogs util-linux mount kmod coreutils file \
-            make gcc-arm-linux-gnueabihf git qemu-user-static binfmt-support >/dev/null
+            make python3 "$CROSS_PACKAGE" git "$QEMU_PACKAGE" binfmt-support >/dev/null
     fi
-    for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint chroot sha256sum md5sum make git arm-linux-gnueabihf-gcc qemu-arm-static file; do
+    for c in parted e2fsck resize2fs dumpe2fs losetup partx mountpoint chroot sha256sum md5sum make git python3 file; do
         command -v "$c" >/dev/null 2>&1 || die "缺少必要工具: $c"
     done
-    # qemu-arm binfmt（chroot 运行 armhf apt/dpkg 用）
-    if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+    command -v "$crossc" >/dev/null 2>&1 || die "缺少交叉编译器: $crossc（包: $CROSS_PACKAGE）"
+    command -v "$QEMU_BINARY" >/dev/null 2>&1 || die "缺少 qemu 用户态模拟器: $QEMU_BINARY（包: $QEMU_PACKAGE）"
+    # qemu binfmt（chroot 运行目标架构 apt/dpkg 用）
+    if [ ! -e "/proc/sys/fs/binfmt_misc/qemu-$QEMU_ARCH" ]; then
         modprobe binfmt_misc 2>/dev/null || true
-        [ -d /proc/sys/fs/binfmt_misc ] && update-binfmts --enable qemu-arm 2>/dev/null || true
+        [ -d /proc/sys/fs/binfmt_misc ] && update-binfmts --enable "qemu-$QEMU_ARCH" 2>/dev/null || true
     fi
-    [ -e /proc/sys/fs/binfmt_misc/qemu-arm ] || die "qemu-arm binfmt 未启用，无法 chroot 执行 armhf 程序（apt-get install -y qemu-user-static binfmt-support && update-binfmts --enable qemu-arm）"
+    [ -e "/proc/sys/fs/binfmt_misc/qemu-$QEMU_ARCH" ] || die "qemu-$QEMU_ARCH binfmt 未启用，无法 chroot 执行目标架构程序（apt-get install -y $QEMU_PACKAGE binfmt-support && update-binfmts --enable qemu-$QEMU_ARCH）"
     info "WSL 内核 $(uname -r)，$(nproc) 核，可用内存 $(free -g | awk '/^Mem:/{print $7}') GiB"
-    info "tools: ok, qemu-arm binfmt: ok"
+    info "tools: ok, ${QEMU_BINARY} binfmt: ok"
 }
 
 # ---------------------------------------------------------------------------
@@ -172,11 +265,11 @@ ensure_armbian_repo() {
     else
         info "Armbian 框架: $ARMBIAN_DIR @ $(git -C "$ARMBIAN_DIR" rev-parse --short HEAD)"
     fi
-    # cubieboard4 板级配置默认 KERNEL_TARGET="current,edge"，需要加上 legacy 才能 BRANCH=legacy 构建
-    local csc="$ARMBIAN_DIR/config/boards/cubieboard4.csc"
+    # 板级配置（来自 boards/<id>/image.env）默认 KERNEL_TARGET 可能需包含 legacy，按 BRANCH 调整
+    local csc="$ARMBIAN_DIR/config/boards/${ARMBIAN_BOARD}.csc"
     [ -f "$csc" ] || die "找不到板级配置: $csc"
     if ! grep -q '^KERNEL_TARGET=.*legacy' "$csc"; then
-        log "修改 cubieboard4.csc: KERNEL_TARGET 加入 legacy"
+        log "修改 ${ARMBIAN_BOARD}.csc: KERNEL_TARGET 加入 legacy"
         sed -i 's/^KERNEL_TARGET=.*/KERNEL_TARGET="legacy,current,edge"/' "$csc"
     fi
 }
@@ -185,7 +278,7 @@ run_compile() {
     log "[1/7] 调用 Armbian ./compile.sh 构建基线 minimal 镜像（耗时较长，请耐心等待）"
     (
         cd "$ARMBIAN_DIR"
-        ./compile.sh BOARD=cubieboard4 BRANCH=legacy RELEASE=trixie \
+        ./compile.sh BOARD="$ARMBIAN_BOARD" BRANCH="$ARMBIAN_BRANCH" RELEASE="$ARMBIAN_RELEASE" \
             BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no SHARE_LOG=no \
             EXTRAWIFI=no KERNEL_GIT=shallow
     ) || die "Armbian compile.sh 构建失败，查看 $ARMBIAN_DIR/output/logs/ 下最新日志"
@@ -216,7 +309,7 @@ resolve_base_image() {
     local kver=""
     if [[ "$bn" =~ _([0-9]+\.[0-9]+\.[0-9]+)_minimal\.img$ ]]; then kver="${BASH_REMATCH[1]}"; fi
     [ -n "$kver" ] || kver="6.12.x"
-    [ -n "$OUT_NAME" ] || OUT_NAME="CCA80_Armbian_27.02_trixie_linux-${kver}_wifi_usb_bt.img"
+    [ -n "$OUT_NAME" ] || OUT_NAME="FIREROUTER_Armbian_27.02_trixie_linux-${kver}_wifi_usb_bt.img"
 }
 
 # ---------------------------------------------------------------------------
@@ -224,69 +317,42 @@ resolve_base_image() {
 # ---------------------------------------------------------------------------
 apply_dts_and_build_dtb() {
     if [ -z "$WORKTREE" ]; then
-        WORKTREE="$ARMBIAN_DIR/cache/sources/linux-kernel-worktree/6.12__sunxi__armhf"
+        WORKTREE="$ARMBIAN_DIR/cache/sources/linux-kernel-worktree/$KERNEL_WORKTREE_GLOB"
         if [ ! -d "$WORKTREE" ]; then
             local cand
             cand="$(ls -d "$ARMBIAN_DIR"/cache/sources/linux-kernel-worktree/6.12__sunxi__* 2>/dev/null | head -1 || true)"
             [ -n "$cand" ] && WORKTREE="$cand"
         fi
     fi
-    [ -d "$WORKTREE" ] || die "找不到内核源码树（$ARMBIAN_DIR/cache/sources/linux-kernel-worktree/6.12__sunxi__armhf）；请先运行一次 --rebuild-base"
+    [ -d "$WORKTREE" ] || die "找不到内核源码树（$ARMBIAN_DIR/cache/sources/linux-kernel-worktree/$KERNEL_WORKTREE_GLOB）；请先运行一次 --rebuild-base"
     local dts="$WORKTREE/$DTS_REL"
     DTB="$WORKTREE/$DTB_REL"
     [ -f "$dts" ] || die "找不到 DTS: $dts"
-    [ -f "$PATCH_FILE" ] || die "找不到 DTS 补丁: $PATCH_FILE"
-    [ -f "$KERNEL_PATCH" ] || die "找不到内核补丁: $KERNEL_PATCH"
     [ -f "$WORKTREE/.config" ] || die "内核源码树缺少 .config（需先完成一次 Armbian 编译）: $WORKTREE"
 
-    log "[2/7] 应用 A80 显示/HDMI 内核补丁并编译 zImage"
-    local rel p base
-    if ! grep -qE 'allwinner,sun9i-a80-display-(engine|backend)' "$WORKTREE/drivers/soc/sunxi/sunxi_mbus.c" && \
-       grep -q 'allwinner,sun9i-a80-dw-hdmi' "$WORKTREE/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c" && \
-       grep -q 'hdmi@3d00000' "$WORKTREE/arch/arm/boot/dts/allwinner/sun9i-a80.dtsi"; then
-        info "内核源码已包含 A80 显示/HDMI 补丁，跳过打补丁"
-    else
-        for rel in \
-            drivers/soc/sunxi/sunxi_mbus.c \
-            drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c \
-            arch/arm/boot/dts/allwinner/sun9i-a80.dtsi; do
-            p="$WORKTREE/$rel"
-            [ -f "$p" ] || die "找不到内核源码文件: $p"
-            base="$p.orig-cca80"
-            [ -f "$base" ] || cp -a "$p" "$base"
-            cp -a "$base" "$p"
-        done
-        patch --batch --forward -p1 -d "$WORKTREE" < "$KERNEL_PATCH" || die "内核补丁应用失败: $KERNEL_PATCH"
-        if grep -qE 'allwinner,sun9i-a80-display-(engine|backend)' "$WORKTREE/drivers/soc/sunxi/sunxi_mbus.c"; then
-            die "内核补丁未移除 A80 display-engine/backend 的 MBUS 偏移"
-        fi
-        grep -q 'allwinner,sun9i-a80-dw-hdmi' "$WORKTREE/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c" \
-            || die "内核补丁未加入 sun9i-a80-dw-hdmi 驱动匹配"
-        grep -q 'hdmi@3d00000' "$WORKTREE/arch/arm/boot/dts/allwinner/sun9i-a80.dtsi" \
-            || die "内核补丁未加入 A80 HDMI 节点"
+    log "[2/7] 编译内核（board=$BOARD_ID target=$KERNEL_BUILD_TARGET）"
+    if declare -F board_apply_kernel_patch >/dev/null 2>&1; then
+        info "应用板级内核补丁（board=$BOARD_ID）"
+        board_apply_kernel_patch "$WORKTREE" || die "板级内核补丁应用失败（board=$BOARD_ID）"
     fi
-    make -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
-        zImage >/tmp/cca80-zimage-make.log 2>&1 || { tail -80 /tmp/cca80-zimage-make.log; die "zImage 编译失败"; }
-    KERNEL_IMAGE="$WORKTREE/arch/arm/boot/zImage"
-    [ -s "$KERNEL_IMAGE" ] || die "zImage 编译产物不存在: $KERNEL_IMAGE"
-    KERNEL_RELEASE="$(make -s -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" kernelrelease)"
+    make -C "$WORKTREE" ARCH="$KERNEL_ARCH" CROSS_COMPILE="$KERNEL_CROSS_COMPILE" LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
+        "$KERNEL_BUILD_TARGET" >/tmp/firerouter-kernel-make.log 2>&1 || { tail -80 /tmp/firerouter-kernel-make.log; die "$KERNEL_BUILD_TARGET 编译失败"; }
+    KERNEL_IMAGE="$WORKTREE/$KERNEL_IMAGE_REL"
+    [ -s "$KERNEL_IMAGE" ] || die "内核编译产物不存在: $KERNEL_IMAGE"
+    KERNEL_RELEASE="$(make -s -C "$WORKTREE" ARCH="$KERNEL_ARCH" CROSS_COMPILE="$KERNEL_CROSS_COMPILE" LOCALVERSION="$KERNEL_LOCALVERSION" kernelrelease)"
     [ -n "$KERNEL_RELEASE" ] || die "无法获取内核 release"
     KERNEL_MD5="$(md5sum "$KERNEL_IMAGE" | awk '{print $1}')"
     KERNEL_SIZE="$(stat -c %s "$KERNEL_IMAGE")"
-    info "zImage: $KERNEL_SIZE 字节, md5=$KERNEL_MD5, release=$KERNEL_RELEASE"
+    info "内核镜像: $KERNEL_SIZE 字节, md5=$KERNEL_MD5, release=$KERNEL_RELEASE"
 
-    log "[2/7] DTS 补丁 + 编译 sun9i-a80-cubieboard4.dtb"
-    if grep -q 'uart2_pg_pins' "$dts" && grep -q 'hdmi-connector' "$dts" && grep -q 'hdmi_out_con' "$dts"; then
-        info "DTS 已包含 USB/蓝牙/HDMI 改动，跳过打补丁"
-    else
-        info "应用补丁: $PATCH_FILE"
-        [ -f "$dts.orig-armbian" ] || cp -a "$dts" "$dts.orig-armbian"
-        cp -a "$dts.orig-armbian" "$dts"
-        patch --batch --forward -p0 -d "$(dirname "$dts")" < "$PATCH_FILE" || die "DTS 补丁应用失败"
+    log "[2/7] DTS 补丁 + 编译 $DTB_NAME"
+    if declare -F board_apply_dts_patch >/dev/null 2>&1; then
+        info "应用板级 DTS 补丁（board=$BOARD_ID）"
+        board_apply_dts_patch "$dts" || die "DTS 补丁应用失败（board=$BOARD_ID）"
     fi
     rm -f "$DTB"
-    make -C "$WORKTREE" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
-        allwinner/"$DTB_NAME" >/tmp/cca80-dtb-make.log 2>&1 || { cat /tmp/cca80-dtb-make.log; die "DTB 编译失败"; }
+    make -C "$WORKTREE" ARCH="$KERNEL_ARCH" CROSS_COMPILE="$KERNEL_CROSS_COMPILE" LOCALVERSION="$KERNEL_LOCALVERSION" -j"$(nproc)" \
+        "$DTB_MAKE_TARGET" >/tmp/firerouter-dtb-make.log 2>&1 || { cat /tmp/firerouter-dtb-make.log; die "DTB 编译失败"; }
     [ -s "$DTB" ] || die "DTB 编译产物不存在: $DTB"
     DTB_MD5="$(md5sum "$DTB" | awk '{print $1}')"
     DTB_SIZE="$(stat -c %s "$DTB")"
@@ -324,14 +390,14 @@ compose_image() {
     cp --sparse=auto "$BASE_IMG" "$WORK_IMG"
     truncate -s 2G "$WORK_IMG"
     local target_end=$(( $(stat -c %s "$WORK_IMG") / 512 - 1 - 2048 ))   # 末尾留 1MiB
-    local plog=/tmp/cca80-parted-grow.log
+    local plog=/tmp/firerouter-parted-grow.log
     if ! printf 'Yes\n' | parted ---pretend-input-tty "$WORK_IMG" resizepart 1 "${target_end}s" >"$plog" 2>&1; then
         cat "$plog"; die "parted 扩展分区失败"
     fi
     attach_loop "$WORK_IMG"
     run_fsck "${LOOP}p1"
-    resize2fs "${LOOP}p1" >/tmp/cca80-resize-grow.log 2>&1 || { cat /tmp/cca80-resize-grow.log; die "resize2fs 扩展失败"; }
-    info "$(grep -E 'The filesystem on|blocks long' /tmp/cca80-resize-grow.log | tail -1 || tail -1 /tmp/cca80-resize-grow.log)"
+    resize2fs "${LOOP}p1" >/tmp/firerouter-resize-grow.log 2>&1 || { cat /tmp/firerouter-resize-grow.log; die "resize2fs 扩展失败"; }
+    info "$(grep -E 'The filesystem on|blocks long' /tmp/firerouter-resize-grow.log | tail -1 || tail -1 /tmp/firerouter-resize-grow.log)"
 
     # --- 4. 挂载、替换 DTB、chroot 安装软件包 ---
     log "[4/7] 挂载镜像并注入 DTB + chroot 安装软件包"
@@ -378,7 +444,7 @@ exit 101
 EOF
     chmod +x "$MNT/usr/sbin/policy-rc.d"
 
-    chroot "$MNT" /usr/bin/dpkg --version >/dev/null 2>&1 || die "chroot 内 qemu-arm 执行 dpkg 失败，请检查 binfmt_misc/qemu-arm"
+    chroot "$MNT" /usr/bin/dpkg --version >/dev/null 2>&1 || die "chroot 内 ${QEMU_BINARY} 执行 dpkg 失败，请检查 binfmt_misc/${QEMU_BINARY}"
     local envp="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive LANG=C LC_ALL=C"
 
     info "apt-get update && apt-get install: ${PACKAGES[*]}"
@@ -386,22 +452,26 @@ EOF
         "apt-get update -qq && apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold ${PACKAGES[*]}" \
         || die "chroot 内 apt 安装软件包失败"
 
-    # 4.3 启用 bluetooth.service（失败则手工建 symlink 兜底）
-    if ! chroot "$MNT" /usr/bin/env -i $envp /bin/systemctl enable bluetooth >/tmp/cca80-systemctl.log 2>&1; then
-        warn "systemctl enable bluetooth 返回非 0，手工创建 symlink"
-        mkdir -p "$MNT/etc/systemd/system/bluetooth.target.wants"
-        ln -sf /usr/lib/systemd/system/bluetooth.service "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service"
-        ln -sf /usr/lib/systemd/system/bluetooth.service "$MNT/etc/systemd/system/dbus-org.bluez.service"
+    # 4.3 启用 bluetooth.service（仅 profile.features.bluetooth=true）
+    if [ "$FEATURE_BLUETOOTH" = "1" ]; then
+        if ! chroot "$MNT" /usr/bin/env -i $envp /bin/systemctl enable bluetooth >/tmp/firerouter-systemctl.log 2>&1; then
+            warn "systemctl enable bluetooth 返回非 0，手工创建 symlink"
+            mkdir -p "$MNT/etc/systemd/system/bluetooth.target.wants"
+            ln -sf /usr/lib/systemd/system/bluetooth.service "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service"
+            ln -sf /usr/lib/systemd/system/bluetooth.service "$MNT/etc/systemd/system/dbus-org.bluez.service"
+        fi
+        # 注意: 镜像内该文件是符号链接，不能用 [ -e ] 从宿主机判（绝对路径会指向宿主机根）
+        if [ ! -L "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service" ] && \
+           [ ! -e "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service" ]; then
+            die "bluetooth.service 未能 enable"
+        fi
+        [ -f "$MNT/usr/lib/systemd/system/bluetooth.service" ] || die "镜像内缺少 bluetooth.service 单元文件"
     fi
-    # 注意: 镜像内该文件是符号链接，不能用 [ -e ] 从宿主机判（绝对路径会指向宿主机根）
-    if [ ! -L "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service" ] && \
-       [ ! -e "$MNT/etc/systemd/system/bluetooth.target.wants/bluetooth.service" ]; then
-        die "bluetooth.service 未能 enable"
-    fi
-    [ -f "$MNT/usr/lib/systemd/system/bluetooth.service" ] || die "镜像内缺少 bluetooth.service 单元文件"
 
     # 4.4 镜像内验证
-    chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bluez | grep -q 'install ok installed' || die "bluez 未安装成功"
+    if [ "$FEATURE_BLUETOOTH" = "1" ]; then
+        chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bluez | grep -q 'install ok installed' || die "bluez 未安装成功"
+    fi
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' bridge-utils | grep -q 'install ok installed' || die "bridge-utils 未安装成功"
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' samba | grep -q 'install ok installed' || die "samba 未安装成功"
     chroot "$MNT" /usr/bin/env -i $envp /usr/bin/dpkg-query -W -f='${Status}' samba-common-bin | grep -q 'install ok installed' || die "samba-common-bin 未安装成功"
@@ -410,8 +480,8 @@ EOF
     [ -x "$MNT/usr/sbin/pdbedit" ] || [ -x "$MNT/usr/bin/pdbedit" ] || die "镜像内缺少 pdbedit（/usr/sbin 或 /usr/bin）"
     [ -x "$MNT/usr/bin/testparm" ] || [ -x "$MNT/usr/sbin/testparm" ] || die "镜像内缺少 testparm"
     [ -x "$MNT/usr/sbin/brctl" ] || die "镜像内缺少 /usr/sbin/brctl"
-    [ -f "$MNT/etc/netplan/20-wifi-cca80.yaml" ] || warn "未找到 /etc/netplan/20-wifi-cca80.yaml（基线镜像应已内置）"
-    info "bluez 已安装, bluetooth.service 已 enable, bridge-utils(brctl) 已安装, samba/samba-common-bin 已安装；基线预置 authorized_keys 将由 bake 清理"
+    [ -f "$MNT/etc/netplan/20-wifi.yaml" ] || warn "未找到 /etc/netplan/20-wifi.yaml（基线镜像应已内置）"
+    info "bridge-utils(brctl) 已安装, samba/samba-common-bin 已安装；bluez=$FEATURE_BLUETOOTH；基线预置 authorized_keys 将由 bake 清理"
 
     # 4.45 预装 panel / firerouterIoT / relayd（替换基线 WiFi netplan，写入服务与配置）
     log "[4.6/7] 预装 firerouter panel / firerouterIoT / relayd"
@@ -446,7 +516,7 @@ EOF
     # --- 5. 收缩文件系统与分区 ---
     log "[5/7] e2fsck + resize2fs -M + 收缩分区"
     run_fsck "${LOOP}p1"
-    resize2fs -M "${LOOP}p1" >/tmp/cca80-resize-shrink.log 2>&1 || { cat /tmp/cca80-resize-shrink.log; die "resize2fs -M 失败"; }
+    resize2fs -M "${LOOP}p1" >/tmp/firerouter-resize-shrink.log 2>&1 || { cat /tmp/firerouter-resize-shrink.log; die "resize2fs -M 失败"; }
     local blocks bsize
     blocks="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block count:/{gsub(/ /,"",$2); print $2}')"
     bsize="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block size:/{gsub(/ /,"",$2); print $2}')"
@@ -459,7 +529,7 @@ EOF
     pstart="$(parted -s "$WORK_IMG" unit s print | awk '$1=="1"{gsub(/s/,"",$2); print $2}')"
     [ -n "$pstart" ] || die "无法解析分区 1 起始扇区"
     end=$(( pstart + blocks * (bsize / 512) - 1 ))
-    local plog2=/tmp/cca80-parted-shrink.log
+    local plog2=/tmp/firerouter-parted-shrink.log
     if ! printf 'Yes\n' | parted ---pretend-input-tty "$WORK_IMG" resizepart 1 "${end}s" >"$plog2" 2>&1; then
         cat "$plog2"; die "parted 收缩分区失败"
     fi
@@ -473,8 +543,8 @@ EOF
     local i; for i in $(seq 1 25); do [ -b "${LOOP}p1" ] && break; sleep 0.2; done
     [ -b "${LOOP}p1" ] || die "只读校验时 loop 分区节点未出现"
     local rc=0
-    e2fsck -fn "${LOOP}p1" >/tmp/cca80-fsck-final.log 2>&1 || rc=$?
-    if [ "$rc" -ne 0 ]; then cat /tmp/cca80-fsck-final.log; die "成品 e2fsck -fn 校验失败 (rc=$rc)"; fi
+    e2fsck -fn "${LOOP}p1" >/tmp/firerouter-fsck-final.log 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then cat /tmp/firerouter-fsck-final.log; die "成品 e2fsck -fn 校验失败 (rc=$rc)"; fi
     local blocks2; blocks2="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block count:/{gsub(/ /,"",$2); print $2}')"
     [ "$blocks2" = "$EXPECT_BLOCKS" ] || die "成品 block 数不一致: $blocks2 != $EXPECT_BLOCKS"
     local fsize psize
@@ -512,8 +582,8 @@ deliver_image() {
     local kernel_name="${base}.kernel.tar.gz" kernel_sha="" kernel_size="" kernel_rel=""
     local boot_name="${base}.boot.img.gz" boot_sha="" boot_size=""
 
-    if [ "${CCA80_SKIP_OTA_GZ:-0}" = "1" ]; then
-        warn "CCA80_SKIP_OTA_GZ=1：跳过生成 OTA 升级包（.img.gz 及组件包）"
+    if [ "${FIREROUTER_SKIP_OTA_GZ:-0}" = "1" ]; then
+        warn "FIREROUTER_SKIP_OTA_GZ=1：跳过生成 OTA 升级包（.img.gz 及组件包）"
     else
         # 7.1 整盘镜像 .img.gz（兼容旧全量 OTA）
         log "[7/7] 生成 OTA 整盘升级包 $gz_name（gzip -1，约 1–2 分钟）"
@@ -529,7 +599,7 @@ deliver_image() {
 
         # 7.2 挂载新镜像 p1（只读）以生成 rootfs / kernel / boot 组件包
         log "[7/7] 生成 OTA 组件包：仅 rootfs / 仅 kernel / 仅 bootloader"
-        local art_mnt="/mnt/cca80-ota-artifacts"
+        local art_mnt="/mnt/firerouter-ota-artifacts"
         local manifest_dir="$OUT_DIR/.ota-manifest.$$"
         local loop_ok=0
         mkdir -p "$art_mnt" "$manifest_dir"
@@ -562,7 +632,7 @@ deliver_image() {
                    [ -f "$art_mnt/boot/initrd.img-$kernel_rel" ] && \
                    [ -d "$art_mnt/boot/dtb-$kernel_rel" ] && \
                    [ -d "$art_mnt/lib/modules/$kernel_rel" ]; then
-                    printf '{\n  "format": 1,\n  "kind": "kernel",\n  "board": "cubieboard4",\n  "kernel_release": "%s"\n}\n' "$kernel_rel" > "$manifest_dir/manifest.json"
+                    printf '{\n  "format": 1,\n  "kind": "kernel",\n  "board": "$BOARD_ID",\n  "kernel_release": "%s"\n}\n' "$kernel_rel" > "$manifest_dir/manifest.json"
                     local kernel_tmp="$OUT_DIR/.${kernel_name}.tmp.$$"
                     if (
                         tar -cf - -C "$manifest_dir" manifest.json \
@@ -596,21 +666,25 @@ deliver_image() {
         fi
         rm -rf "$manifest_dir"
 
-        # 7.3 仅 bootloader：raw sector 16..8191（保留 sector 0 的 MBR 分区表）
-        local boot_tmp="$OUT_DIR/.${boot_name}.tmp.$$"
-        if dd if="$OUT_DIR/$OUT_NAME" bs=512 skip=16 count=8176 status=none | gzip -1 > "$boot_tmp" && [ -s "$boot_tmp" ]; then
-            mv -f "$boot_tmp" "$OUT_DIR/$boot_name"
-            boot_sha="$(make_artifact_sha "$boot_name")"
-            boot_size="$(stat -c %s "$OUT_DIR/$boot_name")"
+        # 7.3 仅 bootloader：按 board profile/image.env 提供的 raw 扇区范围生成（0 表示跳过）
+        if [ "$OTA_BOOT_COUNT_SECTORS" -gt 0 ]; then
+            local boot_tmp="$OUT_DIR/.${boot_name}.tmp.$$"
+            if dd if="$OUT_DIR/$OUT_NAME" bs=512 skip="$OTA_BOOT_SKIP_SECTORS" count="$OTA_BOOT_COUNT_SECTORS" status=none | gzip -1 > "$boot_tmp" && [ -s "$boot_tmp" ]; then
+                mv -f "$boot_tmp" "$OUT_DIR/$boot_name"
+                boot_sha="$(make_artifact_sha "$boot_name")"
+                boot_size="$(stat -c %s "$OUT_DIR/$boot_name")"
+            else
+                rm -f "$boot_tmp"
+                warn "生成 ${boot_name} 失败"
+            fi
         else
-            rm -f "$boot_tmp"
-            warn "生成 ${boot_name} 失败"
+            warn "board $BOARD_ID 未配置 OTA_BOOT_COUNT_SECTORS，跳过仅 bootloader 组件包"
         fi
     fi
 
     echo
     echo "=================================================================="
-    echo " CC-A80 Armbian 烧录镜像构建完成"
+    echo " FireRouter Armbian 烧录镜像构建完成 (board=$BOARD_ID)"
     echo "------------------------------------------------------------------"
     echo " 镜像    : $OUT_DIR/$OUT_NAME"
     echo " sha256  : $OUT_DIR/$OUT_NAME.sha256"
@@ -618,7 +692,7 @@ deliver_image() {
     echo " md5     : $md5"
     echo " sha256  : $sha"
     echo " DTB     : $DTB_MD5 ($DTB_SIZE 字节)"
-    echo " 内核    : $(basename "$BASE_IMG" | sed -E 's/.*legacy_([0-9.]+)_minimal\.img/\1/') (基线 $(basename "$BASE_IMG"))"
+    echo " 内核    : $KERNEL_RELEASE (基线 $(basename "$BASE_IMG"))"
     echo " 软件包  : ${PACKAGES[*]}"
     echo " 应用    : firerouter panel + firerouterIoT + relayd（已预装并设为开机自启）"
     echo " OTA     : initramfs 多模式升级钩子 + /ota 页面（整盘/仅 rootfs/仅 kernel/仅 bootloader）"

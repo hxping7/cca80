@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"cca80-iot/internal/adapter"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/adapter"
+	"firerouter-iot/internal/model"
 )
 
 func testConfig() Config {

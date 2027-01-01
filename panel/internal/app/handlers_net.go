@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/netcfg"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/netcfg"
 )
 
 func (a *App) handleNetOverview(w http.ResponseWriter, r *http.Request) {

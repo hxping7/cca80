@@ -1,7 +1,7 @@
 {
   "http_bind": "127.0.0.1",
   "http_port": 8090,
-  "data_dir": "/var/lib/cca80-iot",
+  "data_dir": "/var/lib/firerouter/iot",
   "log_level": "info",
   "mqtt_bind": "0.0.0.0",
   "mqtt_port": 1883,
@@ -9,7 +9,7 @@
   "ble": {
     "enabled": true,
     "hci": "hci0",
-    "helper_path": "/usr/local/libexec/cca80-iot-helper",
+    "helper_path": "/usr/local/libexec/firerouter-iot-helper",
     "sudo_path": "sudo",
     "scan_duration_sec": 8,
     "periodic_scan": true,

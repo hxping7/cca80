@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/store"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/store"
 )
 
 func newTestService(t *testing.T) *Service {

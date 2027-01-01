@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"cca80-panel/internal/deviceprofile"
-	"cca80-panel/internal/networkcfg"
+	"firerouter-panel/internal/deviceprofile"
+	"firerouter-panel/internal/networkcfg"
 )
 
 const (
-	settingsFile    = "/etc/cca80-panel/network.json"
-	dhcpEnvFile     = "/etc/default/cca80-dhcp"
-	dnsmasqConfFile = "/etc/cca80/setup-dnsmasq.conf"
-	setupDoneFile   = "/var/lib/cca80-panel/setup-done"
+	settingsFile    = "/etc/firerouter/panel/network.json"
+	dhcpEnvFile     = "/etc/firerouter/dhcp.env"
+	dnsmasqConfFile = "/etc/firerouter/setup-dnsmasq.conf"
+	setupDoneFile   = "/var/lib/firerouter/panel/setup-done"
 )
 
 func activeProfile() *deviceprofile.Profile {
@@ -464,7 +464,7 @@ func cmdDHCPSet(args []string) int {
 	}
 
 	// 备份可能被修改的三个文件，失败时回滚。
-	backupDir, err := os.MkdirTemp("", "cca80-dhcp-backup-")
+	backupDir, err := os.MkdirTemp("", "firerouter-dhcp-backup-")
 	if err != nil {
 		return writeErr("backup_failed", err.Error())
 	}
@@ -475,7 +475,7 @@ func cmdDHCPSet(args []string) int {
 		}
 	}
 	backup("network.json", settingsFile)
-	backup("cca80-dhcp", dhcpEnvFile)
+	backup("firerouter-dhcp", dhcpEnvFile)
 	backup("setup-dnsmasq.conf", dnsmasqConfFile)
 	restore := func() {
 		restoreOne := func(name, path string) {
@@ -487,7 +487,7 @@ func cmdDHCPSet(args []string) int {
 			}
 		}
 		restoreOne("network.json", settingsFile)
-		restoreOne("cca80-dhcp", dhcpEnvFile)
+		restoreOne("firerouter-dhcp", dhcpEnvFile)
 		restoreOne("setup-dnsmasq.conf", dnsmasqConfFile)
 	}
 
@@ -496,7 +496,7 @@ func cmdDHCPSet(args []string) int {
 	}
 	// 先用临时文件校验 dnsmasq 语法，再写入正式配置。
 	if _, lookErr := exec.LookPath("dnsmasq"); lookErr == nil {
-		tmpConf, terr := os.CreateTemp("", "cca80-dnsmasq-*.conf")
+		tmpConf, terr := os.CreateTemp("", "firerouter-dnsmasq-*.conf")
 		if terr == nil {
 			tmpPath := tmpConf.Name()
 			_, _ = tmpConf.WriteString(networkcfg.RenderDNSMasq(p, norm))

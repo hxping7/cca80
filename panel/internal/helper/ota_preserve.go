@@ -29,7 +29,7 @@ import (
 const (
 	otaPreserveVersion       = 1
 	otaPreserveMaxBytes      = int64(256) << 20 // 配置归档未压缩上限（防止异常大文件吃尽 RAM）
-	otaRestoreResultRel      = "var/lib/cca80-ota/restore-result.json"
+	otaRestoreResultRel      = "var/lib/firerouter/ota/restore-result.json"
 	otaAccountFileMaxBytes   = int64(4) << 20
 	otaSnapshotManifestEntry = "manifest.json"
 )
@@ -38,9 +38,9 @@ const (
 var otaPreserveReplaceDirs = []string{
 	"etc/netplan",
 	"etc/systemd/network",
-	"etc/cca80-iot",
-	"etc/cca80-panel/proxy",
-	"var/lib/cca80-iot",
+	"etc/firerouter/iot",
+	"etc/firerouter/panel/proxy",
+	"var/lib/firerouter/iot",
 	"var/lib/samba/private",
 	"var/lib/bluetooth",
 	"root/.ssh",
@@ -48,26 +48,46 @@ var otaPreserveReplaceDirs = []string{
 
 // 单文件/单符号链接保留的配置项（存在才打包，缺失则保持新镜像默认）。
 var otaPreserveFiles = []string{
-	"etc/default/cca80-relayd",
-	"etc/default/cca80-dhcp",
-	"etc/cca80/setup-dnsmasq.conf",
-	"etc/cca80/hostapd.conf",
-	"etc/cca80-panel/network.json",
-	"etc/cca80-shares/config.json",
+	"etc/firerouter/relayd.env",
+	"etc/firerouter/dhcp.env",
+	"etc/firerouter/setup-dnsmasq.conf",
+	"etc/firerouter/hostapd.conf",
+	"etc/firerouter/panel/network.json",
+	"etc/firerouter/shares/config.json",
 	"etc/samba/smb.conf",
-	"etc/ssh/sshd_config.d/10-cca80-panel.conf",
-	"etc/systemd/system/multi-user.target.wants/cca80-ap.service",
+	"etc/ssh/sshd_config.d/10-firerouter-panel.conf",
+	"etc/systemd/system/multi-user.target.wants/firerouter-ap.service",
 	"etc/hostname",
 	"etc/hosts",
 	"etc/timezone",
 	"etc/localtime",
-	"var/lib/cca80-panel/data.json",
-	"var/lib/cca80-panel/setup-done",
-	"etc/systemd/system/cca80-proxy.service",
-	"etc/systemd/system/multi-user.target.wants/cca80-proxy.service",
+	"var/lib/firerouter/panel/data.json",
+	"var/lib/firerouter/panel/setup-done",
+	"etc/systemd/system/firerouter-proxy.service",
+	"etc/systemd/system/multi-user.target.wants/firerouter-proxy.service",
 	// 用户自行安装的代理核心（面板不负责下载安装；缺失则忽略）。
 	"usr/local/bin/sing-box",
 	"usr/local/bin/xray",
+}
+
+// 旧 CC-A80 命名空间到 FireRouter 命名空间的映射：当旧 rootfs 上仍只有旧路径时，
+// 快照按新路径归档，从而保证“先热部署新版 helper 再从旧系统发起 OTA”同样不丢配置。
+var otaLegacyPreserveMap = map[string]string{
+	"etc/firerouter/iot":                                                  "etc/cca80-iot",
+	"etc/firerouter/panel/proxy":                                          "etc/cca80-panel/proxy",
+	"var/lib/firerouter/iot":                                              "var/lib/cca80-iot",
+	"etc/firerouter/relayd.env":                                           "etc/default/cca80-relayd",
+	"etc/firerouter/dhcp.env":                                             "etc/default/cca80-dhcp",
+	"etc/firerouter/setup-dnsmasq.conf":                                   "etc/cca80/setup-dnsmasq.conf",
+	"etc/firerouter/hostapd.conf":                                         "etc/cca80/hostapd.conf",
+	"etc/firerouter/panel/network.json":                                   "etc/cca80-panel/network.json",
+	"etc/firerouter/shares/config.json":                                   "etc/cca80-shares/config.json",
+	"etc/ssh/sshd_config.d/10-firerouter-panel.conf":                      "etc/ssh/sshd_config.d/10-cca80-panel.conf",
+	"etc/systemd/system/multi-user.target.wants/firerouter-ap.service":    "etc/systemd/system/multi-user.target.wants/cca80-ap.service",
+	"var/lib/firerouter/panel/data.json":                                  "var/lib/cca80-panel/data.json",
+	"var/lib/firerouter/panel/setup-done":                                 "var/lib/cca80-panel/setup-done",
+	"etc/systemd/system/firerouter-proxy.service":                         "etc/systemd/system/cca80-proxy.service",
+	"etc/systemd/system/multi-user.target.wants/firerouter-proxy.service": "etc/systemd/system/multi-user.target.wants/cca80-proxy.service",
 }
 
 // 账号数据库：不整文件覆盖，恢复时与旧系统做“追加 + root 口令沿用”合并。
@@ -83,7 +103,7 @@ type otaPreserveManifest struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// OtaRestoreResult 是写入新系统 /var/lib/cca80-ota/restore-result.json 的结果，
+// OtaRestoreResult 是写入新系统 /var/lib/firerouter/ota/restore-result.json 的结果，
 // 同时由 helper ota-status 读取后在面板上展示“上次升级”状态。
 // Mode 取 full / rootfs / kernel / boot，用于区分整盘、rootfs、内核与 bootloader 升级。
 type OtaRestoreResult struct {
@@ -189,35 +209,55 @@ func otaSnapshotConfig(root, out string) (otaSnapshotStats, error) {
 			}
 			return stats, fmt.Errorf("读取 %s 失败: %w", rel, err)
 		}
-		if err := otaAddTarPath(tw, root, rel, fi, &stats, &budget, false); err != nil {
+		if err := otaAddTarPath(tw, root, rel, rel, fi, &stats, &budget, false, false); err != nil {
 			return stats, err
 		}
 	}
-	// 2) 整目录配置。
-	for _, rel := range otaPreserveReplaceDirs {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
+	// 解析快照源路径：旧命名空间存在时优先按新路径归档（热部署新版 helper 后旧 rootfs 兼容）。
+	resolveSource := func(newRel string) (string, os.FileInfo, bool, error) {
+		if legacyRel, ok := otaLegacyPreserveMap[newRel]; ok {
+			abs := filepath.Join(root, filepath.FromSlash(legacyRel))
+			fi, err := os.Lstat(abs)
+			if err == nil {
+				return legacyRel, fi, true, nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return "", nil, false, fmt.Errorf("读取 %s 失败: %w", legacyRel, err)
+			}
+		}
+		abs := filepath.Join(root, filepath.FromSlash(newRel))
 		fi, err := os.Lstat(abs)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				continue
+				return "", nil, false, nil
 			}
-			return stats, fmt.Errorf("读取 %s 失败: %w", rel, err)
+			return "", nil, false, fmt.Errorf("读取 %s 失败: %w", newRel, err)
 		}
-		if err := otaAddTarPath(tw, root, rel, fi, &stats, &budget, true); err != nil {
+		return newRel, fi, false, nil
+	}
+	// 2) 整目录配置。
+	for _, rel := range otaPreserveReplaceDirs {
+		srcRel, fi, legacyMapped, err := resolveSource(rel)
+		if err != nil {
+			return stats, err
+		}
+		if fi == nil {
+			continue
+		}
+		if err := otaAddTarPath(tw, root, srcRel, rel, fi, &stats, &budget, true, legacyMapped); err != nil {
 			return stats, err
 		}
 	}
 	// 3) 单文件配置。
 	for _, rel := range otaPreserveFiles {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
-		fi, err := os.Lstat(abs)
+		srcRel, fi, legacyMapped, err := resolveSource(rel)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return stats, fmt.Errorf("读取 %s 失败: %w", rel, err)
+			return stats, err
 		}
-		if err := otaAddTarPath(tw, root, rel, fi, &stats, &budget, true); err != nil {
+		if fi == nil {
+			continue
+		}
+		if err := otaAddTarPath(tw, root, srcRel, rel, fi, &stats, &budget, true, legacyMapped); err != nil {
 			return stats, err
 		}
 	}
@@ -238,14 +278,14 @@ func otaSnapshotConfig(root, out string) (otaSnapshotStats, error) {
 	return stats, nil
 }
 
-func otaAddTarPath(tw *tar.Writer, root, rel string, fi os.FileInfo, stats *otaSnapshotStats, budget *int64, allowSkip bool) error {
-	abs := filepath.Join(root, filepath.FromSlash(rel))
+func otaAddTarPath(tw *tar.Writer, root, srcRel, arcRel string, fi os.FileInfo, stats *otaSnapshotStats, budget *int64, allowSkip, legacyMapped bool) error {
+	abs := filepath.Join(root, filepath.FromSlash(srcRel))
 	uid, gid := otaFileOwner(fi)
 	mode := int64(fi.Mode().Perm())
 	switch {
 	case fi.IsDir():
 		hdr := &tar.Header{
-			Name:     rel + "/",
+			Name:     arcRel + "/",
 			Mode:     mode,
 			Typeflag: tar.TypeDir,
 			ModTime:  fi.ModTime().UTC(),
@@ -257,16 +297,17 @@ func otaAddTarPath(tw *tar.Writer, root, rel string, fi os.FileInfo, stats *otaS
 		}
 		entries, err := os.ReadDir(abs)
 		if err != nil {
-			return fmt.Errorf("读取目录 %s 失败: %w", rel, err)
+			return fmt.Errorf("读取目录 %s 失败: %w", arcRel, err)
 		}
 		for _, e := range entries {
-			childRel := rel + "/" + e.Name()
+			childSrcRel := srcRel + "/" + e.Name()
+			childArcRel := arcRel + "/" + e.Name()
 			childAbs := filepath.Join(abs, e.Name())
 			cfi, err := os.Lstat(childAbs)
 			if err != nil {
-				return fmt.Errorf("读取 %s 失败: %w", childRel, err)
+				return fmt.Errorf("读取 %s 失败: %w", childArcRel, err)
 			}
-			if err := otaAddTarPath(tw, root, childRel, cfi, stats, budget, allowSkip); err != nil {
+			if err := otaAddTarPath(tw, root, childSrcRel, childArcRel, cfi, stats, budget, allowSkip, legacyMapped); err != nil {
 				return err
 			}
 		}
@@ -276,8 +317,11 @@ func otaAddTarPath(tw *tar.Writer, root, rel string, fi os.FileInfo, stats *otaS
 		if err != nil {
 			return err
 		}
+		if legacyMapped {
+			link = strings.ReplaceAll(link, "cca80", "firerouter")
+		}
 		hdr := &tar.Header{
-			Name:     rel,
+			Name:     arcRel,
 			Mode:     mode,
 			Typeflag: tar.TypeSymlink,
 			Linkname: link,
@@ -288,16 +332,16 @@ func otaAddTarPath(tw *tar.Writer, root, rel string, fi os.FileInfo, stats *otaS
 		return tw.WriteHeader(hdr)
 	case fi.Mode().IsRegular():
 		if allowSkip && fi.Size() > *budget {
-			stats.Warnings = append(stats.Warnings, fmt.Sprintf("跳过超出配置归档上限的文件 %s（%d 字节）", rel, fi.Size()))
+			stats.Warnings = append(stats.Warnings, fmt.Sprintf("跳过超出配置归档上限的文件 %s（%d 字节）", arcRel, fi.Size()))
 			return nil
 		}
 		f, err := os.Open(abs)
 		if err != nil {
-			return fmt.Errorf("打开 %s 失败: %w", rel, err)
+			return fmt.Errorf("打开 %s 失败: %w", arcRel, err)
 		}
 		defer f.Close()
 		hdr := &tar.Header{
-			Name:     rel,
+			Name:     arcRel,
 			Mode:     mode,
 			Size:     fi.Size(),
 			Typeflag: tar.TypeReg,
@@ -313,14 +357,14 @@ func otaAddTarPath(tw *tar.Writer, root, rel string, fi os.FileInfo, stats *otaS
 			return err
 		}
 		if n != fi.Size() {
-			return fmt.Errorf("%s 读取长度不一致", rel)
+			return fmt.Errorf("%s 读取长度不一致", arcRel)
 		}
 		*budget -= fi.Size()
 		stats.Files++
 		stats.Bytes += fi.Size()
 		return nil
 	default:
-		stats.Warnings = append(stats.Warnings, "跳过不支持的文件类型 "+rel)
+		stats.Warnings = append(stats.Warnings, "跳过不支持的文件类型 "+arcRel)
 		return nil
 	}
 }

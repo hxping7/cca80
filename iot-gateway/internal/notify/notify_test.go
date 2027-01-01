@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 func enabledSettings(webhook, ntfyURL, topic, token string, timeoutSec int) model.NotifySettings {
@@ -60,7 +60,7 @@ func TestSendWebhookOK(t *testing.T) {
 	if gotBody["title"] != "高温" || gotBody["message"] != "30°C" {
 		t.Errorf("body title/message = %v/%v", gotBody["title"], gotBody["message"])
 	}
-	if gotBody["source"] != "cca80-iot" {
+	if gotBody["source"] != "firerouter-iot" {
 		t.Errorf("source = %v", gotBody["source"])
 	}
 	if gotBody["rule_id"] != "rule-1" || gotBody["ts"].(float64) != 1700000000000 {

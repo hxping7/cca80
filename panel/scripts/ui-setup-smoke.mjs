@@ -15,7 +15,7 @@ const outDir = process.env.OUT_DIR || join(process.cwd(), 'dist');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 mkdirSync(outDir, { recursive: true });
 
-const panel = await h.startPanel({ adminPassword: 'cca80-admin', extraEnv: { CCA80_FAKE_WIFI_CONFIGURED: '0' } });
+const panel = await h.startPanel({ adminPassword: 'firerouter-admin', extraEnv: { FIREROUTER_FAKE_WIFI_CONFIGURED: '0' } });
 if (!panel.healthy) { console.error('panel failed to start', panel.dump()); process.exit(1); }
 const base = panel.baseUrl;
 
@@ -28,15 +28,15 @@ const check = (name, ok, detail = '') => {
 try {
   const loginResp = await fetch(base + '/api/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: 'cca80-admin' }),
+    body: JSON.stringify({ username: 'admin', password: 'firerouter-admin' }),
   });
   const login = await loginResp.json();
   if (!login.token) throw new Error('login precondition failed: ' + JSON.stringify(login));
-  const stResp = await fetch(base + '/api/setup/status', { headers: { Cookie: 'cca80_session=' + login.token } });
+  const stResp = await fetch(base + '/api/setup/status', { headers: { Cookie: 'firerouter_session=' + login.token } });
   const st = await stResp.json();
   check('fake-helper first boot: /api/setup/status setup_required=true', stResp.status === 200 && st.setup_required === true && st.wifi_configured === false, JSON.stringify(st).slice(0, 220));
 
-  const cdpPort = Number(process.env.CCA80_CDP_PORT || (9800 + Math.floor(Math.random() * 300)));
+  const cdpPort = Number(process.env.FIREROUTER_CDP_PORT || (9800 + Math.floor(Math.random() * 300)));
   const profile = mkdtempSync(join(tmpdir(), 'cca80-ui-setup-'));
   const proc = spawn(chrome, [
     '--headless=new', '--disable-gpu', '--no-sandbox', `--remote-debugging-port=${cdpPort}`,
@@ -88,7 +88,7 @@ try {
     await evalJs(`(() => {
       const setVal = (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
       setVal(document.querySelector('input[type=text]'), 'admin');
-      setVal(document.querySelector('input[type=password]'), 'cca80-admin');
+      setVal(document.querySelector('input[type=password]'), 'firerouter-admin');
       document.querySelector('.login-btn').click();
     })()`);
     const onSetup = await waitFor(`location.pathname === '/setup' && !!document.querySelector('[data-setup-step="password"]')`);
@@ -102,7 +102,7 @@ try {
       return {
         step1: !!document.querySelector('[data-setup-step="password"]'),
         skip: !!document.querySelector('[data-setup-pwd-skip]') && document.querySelector('[data-setup-pwd-skip]').innerText.includes('跳过'),
-        defaultHint: txt.includes('admin') && txt.includes('cca80-admin'),
+        defaultHint: txt.includes('admin') && txt.includes('firerouter-admin'),
         guide: txt.includes('首次使用只需三步'),
         title: document.title,
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -144,16 +144,16 @@ try {
     check('direct reload /setup with session renders wizard (no login bounce)', reloaded.ok && reloaded.path === '/setup', JSON.stringify(reloaded));
 
     // ---- AP（有线网口上行 + WiFi AP）模式下的“连接网络”分支与网络页 ----
-    const apPanel = await h.startPanel({ adminPassword: 'cca80-admin', extraEnv: { CCA80_FAKE_NETWORK_MODE: 'wired_ap' } });
+    const apPanel = await h.startPanel({ adminPassword: 'firerouter-admin', extraEnv: { FIREROUTER_FAKE_NETWORK_MODE: 'wired_ap' } });
     try {
       const apLoginResp = await fetch(apPanel.baseUrl + '/api/auth/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'cca80-admin' }),
+        body: JSON.stringify({ username: 'admin', password: 'firerouter-admin' }),
       });
       const apLogin = await apLoginResp.json();
       if (!apLogin.token) throw new Error('ap panel login failed: ' + JSON.stringify(apLogin));
       await send('Network.enable');
-      await send('Network.setCookie', { name: 'cca80_session', value: apLogin.token, url: apPanel.baseUrl });
+      await send('Network.setCookie', { name: 'firerouter_session', value: apLogin.token, url: apPanel.baseUrl });
       await send('Page.navigate', { url: apPanel.baseUrl + '/setup' });
       const apReady = await waitFor(`!!document.querySelector('[data-setup-step="wifi"]')`);
       const apState = await evalJs(`(() => {
@@ -176,7 +176,7 @@ try {
       })()`);
       check('AP mode: step 2 selects wired_ap, shows capability cards + AP form, next enabled',
         apReady && apState.step2 && apState.modeCard && apState.apSelected && apState.apForm && apState.apInputs &&
-        apState.apSsidValue === 'CCA80-AP' && apState.hasModeText && apState.hasApStaNote && apState.hasRouterNote && apState.nextEnabled && !apState.overflow,
+        apState.apSsidValue === 'FireRouter-AP' && apState.hasModeText && apState.hasApStaNote && apState.hasRouterNote && apState.nextEnabled && !apState.overflow,
         JSON.stringify(apState));
       await shot('ui-setup-step2-ap.png');
       await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -187,11 +187,11 @@ try {
       await sleep(200);
       await evalJs(`document.querySelector('[data-setup-next]')?.click()`);
       const apDone = await waitFor(`!!document.querySelector('[data-setup-step="done"]')`);
-      const apDoneState = await evalJs(`(() => { const txt = document.body ? document.body.innerText : ''; return { done: !!document.querySelector('[data-setup-step="done"]'), hasApSsid: txt.includes('CCA80-AP'), hasMode: txt.includes('有线网口上行 + WiFi AP'), finish: !!document.querySelector('[data-setup-finish]') && !document.querySelector('[data-setup-finish]').disabled }; })()`);
+      const apDoneState = await evalJs(`(() => { const txt = document.body ? document.body.innerText : ''; return { done: !!document.querySelector('[data-setup-step="done"]'), hasApSsid: txt.includes('FireRouter-AP'), hasMode: txt.includes('有线网口上行 + WiFi AP'), finish: !!document.querySelector('[data-setup-finish]') && !document.querySelector('[data-setup-finish]').disabled }; })()`);
       check('AP mode: next leads to done step summarizing AP mode', apDone && apDoneState.done && apDoneState.hasApSsid && apDoneState.hasMode && apDoneState.finish, JSON.stringify(apDoneState));
       // 标记初始化完成，避免路由守卫把 /network 重定向回 /setup。
       await fetch(apPanel.baseUrl + '/api/setup/complete', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'cca80_session=' + apLogin.token }, body: '{}',
+        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'firerouter_session=' + apLogin.token }, body: '{}',
       });
       await send('Page.navigate', { url: apPanel.baseUrl + '/network' });
       const netCard = await waitFor(`!!document.querySelector('[data-net-mode-card]')`);

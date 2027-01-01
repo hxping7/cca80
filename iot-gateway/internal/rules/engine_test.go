@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"cca80-iot/internal/bus"
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/bus"
+	"firerouter-iot/internal/model"
 )
 
 // ---------- fakes ----------

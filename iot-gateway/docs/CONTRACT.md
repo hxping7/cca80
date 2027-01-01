@@ -1,4 +1,4 @@
-# cca80-iot 接口契约（CONTRACT）
+# firerouter-iot 接口契约（CONTRACT）
 
 > 版本 v0.1（2026-12-25）。本文件是后端、前端、适配器、测试与验收的**唯一接口事实来源**。
 > 数据模型定义见 `internal/model/model.go`（JSON tag 即 HTTP 字段名）。
@@ -7,21 +7,21 @@
 
 | 项 | 值 |
 |---|---|
-| 项目 | `cca80-iot`，Go module `cca80-iot`（Go 1.27，`CGO_ENABLED=0`，linux/arm/v7） |
-| 二进制 | `/opt/cca80-iot/cca80-iot` |
-| 服务 | `cca80-iot.service`（User=`cca80-iot`，Group=`cca80-iot`，附加组 `bluetooth firerouter-sso`；后者用于读 `/etc/firerouter/sso.key`，见 §1.2） |
-| 数据目录 | `/var/lib/cca80-iot/`（SQLite `iot.db`，首次密码 `initial-admin-password.txt`） |
-| 引导配置 | `/etc/cca80-iot/config.json`（可缺省；环境变量覆盖，见 `internal/config`）。`http_bind` 默认 `127.0.0.1`（`deploy/config.example.json` 同）；`sso_key_file` 默认 `/etc/firerouter/sso.key`（环境变量 `CCA80_IOT_SSO_KEY_FILE` 覆盖） |
+| 项目 | `firerouter-iot`，Go module `firerouter-iot`（Go 1.27，`CGO_ENABLED=0`，linux/arm/v7） |
+| 二进制 | `/opt/firerouter/iot/firerouter-iot` |
+| 服务 | `firerouter-iot.service`（User=`firerouter-iot`，Group=`firerouter-iot`，附加组 `bluetooth firerouter-sso`；后者用于读 `/etc/firerouter/sso.key`，见 §1.2） |
+| 数据目录 | `/var/lib/firerouter/iot/`（SQLite `iot.db`，首次密码 `initial-admin-password.txt`） |
+| 引导配置 | `/etc/firerouter/iot/config.json`（可缺省；环境变量覆盖，见 `internal/config`）。`http_bind` 默认 `127.0.0.1`（`deploy/config.example.json` 同）；`sso_key_file` 默认 `/etc/firerouter/sso.key`（环境变量 `FIREROUTER_IOT_SSO_KEY_FILE` 覆盖） |
 | 控制台（唯一入口，经面板 80） | `http://192.168.1.253/iot/#/login` —— 管理面板（80）反向代理把 `/iot/*` **原样**转发到 `127.0.0.1:8090`；本服务**只在 `/iot/` 下挂载**控制台与 `/iot/api/**`（见 §1.1） |
 | HTTP 监听（后台回环端口，不对外） | `127.0.0.1:8090`（`http_bind: 127.0.0.1`）——仅回环，只是面板 80 反代的上游；`http://192.168.1.253:8090` 从 LAN **连接被拒绝**。**8090 上没有独立控制台**：根路径 `/`、根级静态资源与根级 `/api/**` 一律 404 JSON（不再提供网页/登录页，根级 API 已统一收敛到 `/iot/api/**`） |
 | MQTT | `0.0.0.0:1883`（对设备接入开放；可配置，运行时设置存 SQLite） |
-| 受限 root helper | `/usr/local/libexec/cca80-iot-helper`（仅 BLE 恢复相关子命令；sudoers 白名单） |
+| 受限 root helper | `/usr/local/libexec/firerouter-iot-helper`（仅 BLE 恢复相关子命令；sudoers 白名单） |
 
 启动日志必须打印：版本、HTTP 地址（板端应为 `http=http://127.0.0.1:8090`）、挂载前缀（`mount=/iot/`）、MQTT 地址（`mqtt=0.0.0.0:1883`）、数据目录、首次管理员密码位置（不打印密码本身，首次生成时写入文件）。
 
 ### 1.1 `/iot/` 唯一挂载点（80 端口统一入口）+ 回环 HTTP 绑定 + 无根路径控制台
 
-管理面板占用 80 端口，IoT 控制台**唯一入口**为 `http://192.168.1.253/iot/#/login`。后台 `cca80-iot` 的 HTTP 监听收敛为**仅回环 `127.0.0.1:8090`**（`http_bind` 默认值 `127.0.0.1`；旧默认 `0.0.0.0` 已废弃），不对 LAN 暴露——`http://192.168.1.253:8090/...` 连接被拒绝；端口号仍为 `8090`（面板反代上游）；MQTT 仍 `0.0.0.0:1883` 供设备接入，未改绑定/端口。
+管理面板占用 80 端口，IoT 控制台**唯一入口**为 `http://192.168.1.253/iot/#/login`。后台 `firerouter-iot` 的 HTTP 监听收敛为**仅回环 `127.0.0.1:8090`**（`http_bind` 默认值 `127.0.0.1`；旧默认 `0.0.0.0` 已废弃），不对 LAN 暴露——`http://192.168.1.253:8090/...` 连接被拒绝；端口号仍为 `8090`（面板反代上游）；MQTT 仍 `0.0.0.0:1883` 供设备接入，未改绑定/端口。
 
 **8090 上的独立控制台已彻底移除**：网关只挂载 `/iot/`（控制台 + `/iot/api/**`）；根路径 `/`、根级静态资源与根级 `/api/**` 一律返回 **404 JSON**（不返回 HTML、不显示登录页）。根级 API 已统一收敛到 `/iot/api/**`，不存在根级 `/api/...`。
 
@@ -36,9 +36,9 @@
 - **非 `/iot/` 路径一律 404 JSON**（`Server.Handler()` 中 `stripMountPrefix` 未命中即返回）：
   - 覆盖 `/`、`/index.html`、`/styles.css`、`/js/app.js`、`/favicon.svg`、`/manifest.webmanifest`、SPA 路径（`/devices` `/devices/abc` …）、根级 `/api/**`（`/api/healthz`、`/api/auth/login`、`/api/devices`、`/api/auth/me`、`/api/events/stream` …）、近邻前缀（`/iotx`、`/iot-gateway/...`、`/iot2/`、`/IOT/`）
   - 响应：`404`、`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，body `{"error":{"code":"not_found","message":"资源不存在：控制台与接口仅挂载在 /iot/ 下（唯一入口 http://<board>/iot/）"}}`；**不返回 HTML、不带 CSP、不显示登录页、不 `Set-Cookie`**；任意方法（GET/HEAD/OPTIONS/POST/PUT/DELETE）一致
-  - 单测里的 handler 级用例通过包内 `Server.subHandler()`（内部路由表的根视图）直接驱动各 handler；`Server.Handler()` 是唯一对外入口，`cmd/cca80-iot` 的 `http.Server.Handler` 即它
-- Cookie `cca80iot_session` 的 `Path=/`（`/iot/` 登录签发、`/iot/api/**` 携带）；会话/令牌存于同一 SQLite，重启服务后仍有效。
-- **绑定与迁移**：`internal/config.Default()` 与 `deploy/config.example.json` 的 `http_bind` 为 `127.0.0.1`（空值回退也是 `127.0.0.1`）。`deploy/install-board.sh` 升级时若既有 `/etc/cca80-iot/config.json` 的 `http_bind` 不是 `127.0.0.1`：先备份为 `config.json.bak-<UTC 时间戳>`（保留原权限），仅改写该字段值（其余字节不变，`mqtt_bind`/端口/BLE/数据库/管理员密码均不动），JSON 校验通过才落盘，并打印 `migrated http_bind ...`。启动后会核对监听：`8090` 必须是 `127.0.0.1:8090`、`1883` 必须是 `*:1883`/`0.0.0.0:1883`，否则打印 WARN。本地开发/单测可在配置文件或 `CCA80_IOT_HTTP_BIND` 中显式覆盖（例如 `CCA80_IOT_HTTP_BIND=0.0.0.0`）。
+  - 单测里的 handler 级用例通过包内 `Server.subHandler()`（内部路由表的根视图）直接驱动各 handler；`Server.Handler()` 是唯一对外入口，`cmd/firerouter-iot` 的 `http.Server.Handler` 即它
+- Cookie `firerouteriot_session` 的 `Path=/`（`/iot/` 登录签发、`/iot/api/**` 携带）；会话/令牌存于同一 SQLite，重启服务后仍有效。
+- **绑定与迁移**：`internal/config.Default()` 与 `deploy/config.example.json` 的 `http_bind` 为 `127.0.0.1`（空值回退也是 `127.0.0.1`）。`deploy/install-board.sh` 升级时若既有 `/etc/firerouter/iot/config.json` 的 `http_bind` 不是 `127.0.0.1`：先备份为 `config.json.bak-<UTC 时间戳>`（保留原权限），仅改写该字段值（其余字节不变，`mqtt_bind`/端口/BLE/数据库/管理员密码均不动），JSON 校验通过才落盘，并打印 `migrated http_bind ...`。启动后会核对监听：`8090` 必须是 `127.0.0.1:8090`、`1883` 必须是 `*:1883`/`0.0.0.0:1883`，否则打印 WARN。本地开发/单测可在配置文件或 `FIREROUTER_IOT_HTTP_BIND` 中显式覆盖（例如 `FIREROUTER_IOT_HTTP_BIND=0.0.0.0`）。
 - 反向代理要求（面板加在 80 端口，2026-12-25 已上线）：`location /iot/ { proxy_pass http://127.0.0.1:8090; }`（location 带 `/iot/`、proxy_pass **不带** URI，原样转发 `/iot/...`）；`/iot` 的 301 由后端返回（也可由面板 `location = /iot { return 301 /iot/; }`）。SSE 长连接需 `proxy_buffering off;` 与足够大的 `proxy_read_timeout`（响应已带 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`）。请求体上限 ≥ 1m。去掉前缀再转发（`proxy_pass http://127.0.0.1:8090/;`）不推荐（去掉后上游收到的 `/api/...` 会 404）。面板对 `127.0.0.1:8090` 的连接是板端本机连接，符合回环绑定。
 
 **前端（`web/static`，无构建步骤）**：
@@ -48,7 +48,7 @@
 - 验收（`scripts/accept-live.ps1`）默认 `-Base http://192.168.1.253/iot`：公网/LAN 侧只经面板 80 的 `/iot/` 访问控制台与 `/iot/api`；`192.168.1.253:8090` 必须连接被拒绝；板端回环 `127.0.0.1:8090` 的 `/` 与根级静态/根级 `/api` 必须 **404 JSON（非 HTML）**、`/iot/` 与 `/iot/api/healthz` 200、`/iot?x=1` → 301 `/iot/?x=1`，只经 SSH 本机检查（A2 回环探针 + F 段）。
 - SPA 路由全部为 hash 路由（`#/login` `#/devices` …），切换页面不改变 `location.pathname`，前缀判定始终稳定。
 
-### 1.2 SSO 单登录契约（面板 80 反代 ↔ cca80-iot）—— 2026-12-26 起
+### 1.2 SSO 单登录契约（面板 80 反代 ↔ firerouter-iot）—— 2026-12-26 起
 
 **目标**：IoT 控制台统一经面板 80 的 `/iot/` 访问，**只保留 FireRouter 面板登录**；面板登录一次后 `/iot/` 直接进入控制台，不再出现 IoT 登录页（§14 已确定 IoT 控制台唯一入口就是 `/iot/`，本节的 SSO 是同一入口上的单点登录）。后台 IoT API 仍是 `127.0.0.1:8090`，不变。
 
@@ -58,10 +58,10 @@
 |---|---|
 | 目录 | `/etc/firerouter/`，`root:root`，`0755` |
 | 密钥文件 | `/etc/firerouter/sso.key`，`root:firerouter-sso`，`0640`，内容 **64 位小写 hex**（32 字节随机数 + 可选换行；读取方须 `TrimSpace` 去首尾空白） |
-| 系统组 | `firerouter-sso`（`groupadd --system`），成员 `cca80`（面板）、`cca80-iot`（网关） |
-| systemd | `cca80-iot.service`：`SupplementaryGroups=bluetooth firerouter-sso`（顺序/组缺失时 systemd 拒绝启动；`setup-sso-key.sh` 在 unit 启动前建组） |
+| 系统组 | `firerouter-sso`（`groupadd --system`），成员 `cca80`（面板）、`firerouter-iot`（网关） |
+| systemd | `firerouter-iot.service`：`SupplementaryGroups=bluetooth firerouter-sso`（顺序/组缺失时 systemd 拒绝启动；`setup-sso-key.sh` 在 unit 启动前建组） |
 | 幂等 | 目录/组/成员缺失才创建；**已存在的非空密钥文件逐字节复用、绝不覆盖**（仅在权限不符时就地修正 owner/mode，格式异常只 WARN 不改内容）；仅当文件缺失或为空时生成新密钥（原子 `mktemp`+`mv`） |
-| 覆盖（测试） | `SSO_KEY_FILE`（脚本；默认 `/etc/firerouter/sso.key`，其 `dirname` 即 0755 目录）、`SSO_GROUP`、`SSO_USERS`；网关进程侧 `CCA80_IOT_SSO_KEY_FILE` 或 `config.json` 的 `sso_key_file`；`deploy.ps1 -SsoKeyFile` 透传 `SSO_KEY_FILE` 给板端脚本 |
+| 覆盖（测试） | `SSO_KEY_FILE`（脚本；默认 `/etc/firerouter/sso.key`，其 `dirname` 即 0755 目录）、`SSO_GROUP`、`SSO_USERS`；网关进程侧 `FIREROUTER_IOT_SSO_KEY_FILE` 或 `config.json` 的 `sso_key_file`；`deploy.ps1 -SsoKeyFile` 透传 `SSO_KEY_FILE` 给板端脚本 |
 | 密钥不落日志 | 脚本只打印 `KEY_SHA256=<sha256(文件)>`（连同 owner/mode/bytes），不打印密钥本体；验收脚本同样只打 sha256/长度/权限 |
 
 **（2）请求头与校验（面板 → IoT，`internal/api/sso.go`）**
@@ -70,7 +70,7 @@
   - `X-FireRouter-User: <username>`（面板会话用户名，UTF-8，≤128 字节，不含 CR/LF/TAB）
   - `X-FireRouter-Auth: lowercase_hex(HMAC-SHA256(key, username))`（64 位小写 hex；`key` = `sso.key` 去首尾空白后的字节；`username` = `X-FireRouter-User` 去首尾空白后的 UTF-8 字节）
 - IoT 仅在**同时满足**时接受 SSO：① 请求 `RemoteAddr` 为回环（`127.0.0.0/8`、`::1`、`::ffff:127.0.0.1`）；② `X-FireRouter-Auth` 长度 64 且 `hmac.Equal` 常量时间等于 `HMAC-SHA256(key, X-FireRouter-User)`；否则视作无 SSO。（面板 nginx 连 `127.0.0.1:8090`，故来自面板的请求恒为回环；外部源地址不可能直连 8090。）
-- **SSO 优先**：校验通过即以 SSO 会话身份处理，**优先于**客户端可能残留的 `Authorization: Bearer` / `cca80iot_session` Cookie（旧 token 无效/过期也不挡 SSO，直接忽略）；映射为 IoT 现有 `admin` 账号，视为已认证且**不受 `must_change_password` 阻断**。
+- **SSO 优先**：校验通过即以 SSO 会话身份处理，**优先于**客户端可能残留的 `Authorization: Bearer` / `firerouteriot_session` Cookie（旧 token 无效/过期也不挡 SSO，直接忽略）；映射为 IoT 现有 `admin` 账号，视为已认证且**不受 `must_change_password` 阻断**。
 - 无 SSO 或校验失败：完全保持原有 IoT 认证（Bearer / Cookie / SSE `?token=`）与 `401 {"error":{"code":"unauthorized","message":"请先登录"}}` 行为；`POST /iot/api/auth/login` 等全部保留（板端回环 fallback、单测、面板未上线前）。
 - **写操作仍需 `X-CSRF`**：SSO 会话不走 Bearer 豁免（`ViaBearer=false`），所有非 GET 的 `/iot/api/*` 必须带 `X-CSRF: 1`，否则 `403 {"error":{"code":"csrf_failed"}}`。面板反代必须原样透传 `X-CSRF`。
 - 密钥热加载：按文件 mtime/size 重新读取；密钥轮换/删除无需重启服务（删除后 SSO 立即失效，回退 IoT token 认证）。
@@ -101,22 +101,22 @@
 
 **（6）验收（`scripts/accept-live.ps1` H 段，2026-12-26 起 96 项）**
 
-- 板端：`/etc/firerouter` `root:root 755`、`sso.key` `root:firerouter-sso 640`、65 字节、64 hex、`KEY_SHA256`；`firerouter-sso` 含 `cca80`、`cca80-iot`；unit `SupplementaryGroups=bluetooth firerouter-sso`；`runuser -u cca80-iot` 可读、`nobody` 不可读。
+- 板端：`/etc/firerouter` `root:root 755`、`sso.key` `root:firerouter-sso 640`、65 字节、64 hex、`KEY_SHA256`；`firerouter-sso` 含 `cca80`、`firerouter-iot`；unit `SupplementaryGroups=bluetooth firerouter-sso`；`runuser -u firerouter-iot` 可读、`nobody` 不可读。
 - 板端回环 `127.0.0.1:8090/iot/api/auth/me`：正确 HMAC（python3 独立计算）→ `200` 且 `"sso":true`、`"username":"admin"`，`/iot/api/devices` 200；伪造 hex、错用户、缺头 → `401 unauthorized`。SSO `POST /iot/api/auth/password` 无 `X-CSRF` → `403 csrf_failed`，带 `X-CSRF:1` → `403 sso_managed`；SSO logout → 200。`/iot/api/auth/login` 密码 fallback（无 SSO 头）仍 200，`me.sso=false`。
 - 工作站侧：`http://192.168.1.253:8090/...` 连接被拒（带或不带 SSO 头均如此，回环限制）；经面板 80 的 `/iot/` 旧 fallback 登录仍可用（面板 SSO 未上线前）。
 
 ## 2. 鉴权
 
-- 初始账号：`admin`。首次启动若 DB 无用户：若环境变量 `CCA80_IOT_ADMIN_PASSWORD` 非空则使用之，否则随机生成 16 位密码并写入 `<data_dir>/initial-admin-password.txt`（0600）。
+- 初始账号：`admin`。首次启动若 DB 无用户：若环境变量 `FIREROUTER_IOT_ADMIN_PASSWORD` 非空则使用之，否则随机生成 16 位密码并写入 `<data_dir>/initial-admin-password.txt`（0600）。
 - 首次登录后 `must_change_password=true`：在改密前，除 `GET /api/auth/me`、`POST /api/auth/password`、`POST /api/auth/logout` 外的所有 `/api/*` 返回 `403 {"error":{"code":"password_change_required","message":"首次登录请先修改密码"}}`。
-- 登录成功：设置 Cookie `cca80iot_session=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`，响应体同时返回 `token`（供脚本 `Authorization: Bearer <token>` 使用；SSE 可用 `?token=<token>`）。
+- 登录成功：设置 Cookie `firerouteriot_session=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`，响应体同时返回 `token`（供脚本 `Authorization: Bearer <token>` 使用；SSE 可用 `?token=<token>`）。
 - 会话持久化在 SQLite（存 token 的 SHA-256），重启服务后仍有效，12h 过期，改密后吊销其他会话。
 - 写操作 CSRF：使用 Cookie 鉴权的非 GET 请求必须带请求头 `X-CSRF: 1`；同时 Content-Type 为 `application/json`（登录、改密同样适用）。Bearer 鉴权不需要该头。
 - 登录失败限速：同一 IP 连续 5 次失败后锁定 60 秒（429 `too_many_attempts`）。
 - 错误响应统一：`{"error":{"code":"<snake_code>","message":"<中文说明>","details":{...可选}}}`。
 - 所有 `/api/*`（对外实际路径为 `/iot/api/*`，下同；根级 `/api/*` 已取消，返回 404 JSON）除 `GET /iot/api/healthz`、`POST /iot/api/auth/login` 外均需鉴权（未登录 401 `unauthorized`）。
 - 敏感操作（登录、改密、设备增删改、命令下发、规则增删改/手动执行、MQTT 账号增删改、设置修改、BLE 恢复/扫描/导入）写 `audit_logs`（GET `/api/audit` 可查）。
-- **鉴权优先级（2026-12-26 起）**：① 面板代理 SSO 头（仅回环 RemoteAddr + HMAC 合法；见 §1.2）→ 映射 `admin`，不受 `must_change_password` 阻断，非 GET 仍需 `X-CSRF: 1`；② 若 SSO 不存在/校验失败，按原规则 Bearer / `cca80iot_session` Cookie / SSE `?token=`。SSO 有效时旧的无效 Bearer/Cookie 被忽略，不产生 401。SSO 模式下 `POST /iot/api/auth/password` 返回 403 `sso_managed`；`POST /iot/api/auth/logout` 返回 `{"ok":true,"sso":true}` 且不影响任何 IoT 会话。
+- **鉴权优先级（2026-12-26 起）**：① 面板代理 SSO 头（仅回环 RemoteAddr + HMAC 合法；见 §1.2）→ 映射 `admin`，不受 `must_change_password` 阻断，非 GET 仍需 `X-CSRF: 1`；② 若 SSO 不存在/校验失败，按原规则 Bearer / `firerouteriot_session` Cookie / SSE `?token=`。SSO 有效时旧的无效 Bearer/Cookie 被忽略，不产生 401。SSO 模式下 `POST /iot/api/auth/password` 返回 403 `sso_managed`；`POST /iot/api/auth/logout` 返回 `{"ok":true,"sso":true}` 且不影响任何 IoT 会话。
 
 ## 3. HTTP API
 
@@ -141,12 +141,12 @@
   "cpu_temp_c":45.5,
   "rss_mb":12.3,"rss_peak_mb":18.4,"heap_mb":6.1,"sys_mb":9.0,"goroutines":42,"num_gc":12,
   "disk":{"total_mb":7000,"used_mb":1400,"avail_mb":5600,"use_percent":20},
-  "data_dir":"/var/lib/cca80-iot","data_dir_mb":1.2,"db_mb":0.8,"wal_mb":0.1,
+  "data_dir":"/var/lib/firerouter/iot","data_dir_mb":1.2,"db_mb":0.8,"wal_mb":0.1,
   "counts":{"devices":3,"online":2,"rules":2,"enabled_rules":2,"mqtt_users":2,"ble_devices":4},
   "bus":{"subscribers":1,"published":100,"dropped":0,"last_event":1766},
   "mqtt":{"enabled":true,"running":true,"bind":"0.0.0.0","port":1883,"clients":1,"subscriptions":2,"msgs_received":10,"msgs_sent":4,"error":""},
   "ble":{"available":false,"state":"unavailable","controller":"hci0","error":"..."},
-  "services":{"relayd":"active","cca80-panel":"active","bluetooth":"active","systemd-networkd":"active"}
+  "services":{"relayd":"active","firerouter-panel":"active","bluetooth":"active","systemd-networkd":"active"}
 }
 ```
 - `GET /api/audit?limit=50` → `{"items":[AuditLog...]}`（倒序）
@@ -247,7 +247,7 @@
 - `GET /api/settings` → `Settings`（model.Settings）
 - `PUT /api/settings`：body 为部分 Settings（按字段深合并；`mqtt`/`notify`/`retention`/`ble` 子对象内给出哪个字段改哪个），数组/标量整体替换；`ntfy_token` 传 `"__keep__"` 表示不变 → 200 `{"ok":true,"settings":Settings,"mqtt_restarted":false}`；校验失败 400 `invalid_settings`。
 - `POST /api/notify/test` `{"channel":"","title":"测试","message":"hello"}` → 200 `{"ok":bool,"results":[NotifyResult...]}`
-- webhook 载荷：`POST <webhook_url>` JSON `{"title","message","source":"cca80-iot","rule_id","ts"}`；ntfy：`POST <ntfy_url>/<ntfy_topic>`，body=message，Header `Title: <title>`、`Authorization: Bearer <token>`（有 token 时）、`Tags: iot`。超时 `timeout_sec`（默认 8s）。
+- webhook 载荷：`POST <webhook_url>` JSON `{"title","message","source":"firerouter-iot","rule_id","ts"}`；ntfy：`POST <ntfy_url>/<ntfy_topic>`，body=message，Header `Title: <title>`、`Authorization: Bearer <token>`（有 token 时）、`Tags: iot`。超时 `timeout_sec`（默认 8s）。
 
 ### 3.7 实时推送（SSE）
 
@@ -317,7 +317,7 @@ func (a *Adapter) ReadGATT(ctx context.Context, address string) (*GATTResult, er
 - 通过 BlueZ D-Bus（`org.bluez`：`org.freedesktop.DBus.ObjectManager`、`org.bluez.Adapter1`、`org.bluez.Device1`、`org.bluez.GattService1`、`org.bluez.GattCharacteristic1`）实现；D-Bus 不可用/控制器不存在/DOWN 时 `Status.Available=false` 并给出真实 `error`/`reason_code`。
 - 恢复：优先 `sudo -n <HelperPath> ble-recover`（受控 root helper，仅做 rfkill unblock / hciconfig up / systemctl restart bluetooth / serdev 重绑重载 hci_uart）；helper 缺失/失败则按步直接尝试非特权步骤并如实记录；冷却 `RecoverCooldownSec`。**绝不调用 reboot/poweroff/网络命令**。
 - Fake 模式（`Config.Fake=true`）：内置 2 个模拟 BLE 设备（电池+温湿度），支持扫描/读数/不可用状态模拟；用于单测与本地仿真。单测要求覆盖率 ≥70%（含解析、假后端、可用性逻辑），真实 D-Bus 路径通过 docker/板端实测记录。
-- 另交付 `cmd/bleprobe/main.go`：独立诊断 CLI（`bleprobe -status|-recover|-scan -sec 8|-read <mac>`，可交叉编译 arm 后在板端运行）与 `deploy/cca80-iot-helper`（POSIX sh root helper：`ble-recover` / `ble-status`）。
+- 另交付 `cmd/bleprobe/main.go`：独立诊断 CLI（`bleprobe -status|-recover|-scan -sec 8|-read <mac>`，可交叉编译 arm 后在板端运行）与 `deploy/firerouter-iot-helper`（POSIX sh root helper：`ble-recover` / `ble-status`）。
 
 ### 5.2 `internal/mqttbroker`（内置 Broker + MQTT/WiFi 适配器）
 
@@ -395,6 +395,6 @@ func ValidateRule(r *model.Rule) error
 
 ## 7. 端口与文件清单
 
-- 仓库：`E:\work\cca80\iot-gateway`；文档：`docs/`；验收证据：`docs/evidence/`；脚本：`scripts/`（`build.ps1`、`deploy.ps1`、`accept-live.ps1`）；部署物：`deploy/`（`cca80-iot.service`、`cca80-iot-helper`、`cca80-iot.sudoers`、`install-board.sh`、`setup-sso-key.sh`、`config.example.json`）。
-- 板端 SSO 产物（§1.2）：`/etc/firerouter/`（root:root 0755）、`/etc/firerouter/sso.key`（root:firerouter-sso 0640）、组 `firerouter-sso`（cca80、cca80-iot）。
-- **禁止**改动：`E:\work\cca80\panel`、板端 `/etc/netplan`、`/etc/systemd/network`、`relayd` 单元/脚本、`cca80-panel.service`、管理 IP `192.168.1.253`；**禁止**重启/断电板子。
+- 仓库：`E:\work\cca80\iot-gateway`；文档：`docs/`；验收证据：`docs/evidence/`；脚本：`scripts/`（`build.ps1`、`deploy.ps1`、`accept-live.ps1`）；部署物：`deploy/`（`firerouter-iot.service`、`firerouter-iot-helper`、`firerouter-iot.sudoers`、`install-board.sh`、`setup-sso-key.sh`、`config.example.json`）。
+- 板端 SSO 产物（§1.2）：`/etc/firerouter/`（root:root 0755）、`/etc/firerouter/sso.key`（root:firerouter-sso 0640）、组 `firerouter-sso`（cca80、firerouter-iot）。
+- **禁止**改动：`E:\work\cca80\panel`、板端 `/etc/netplan`、`/etc/systemd/network`、`relayd` 单元/脚本、`firerouter-panel.service`、管理 IP `192.168.1.253`；**禁止**重启/断电板子。

@@ -3,7 +3,7 @@
 // 用户在面板「共享管理」中只配置一次：同一批用户（用户名/密码）和共享目录
 // （名称/路径/只读或读写权限）同时供 Samba（SMB）与 WebDAV 使用。
 // 本包不接触真实系统；Linux 下的文件/用户/服务操作在 internal/helper/share_linux.go，
-// WebDAV 服务在 cmd/cca80-webdav。
+// WebDAV 服务在 cmd/firerouter-webdav。
 package sharecfg
 
 import (
@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	ConfigDir            = "/etc/cca80-shares"
-	ConfigPath           = "/etc/cca80-shares/config.json"
+	ConfigDir            = "/etc/firerouter/shares"
+	ConfigPath           = "/etc/firerouter/shares/config.json"
 	SambaConfigPath      = "/etc/samba/smb.conf"
 	SambaBackupSubdir    = "shares"
 	DefaultWebDAVPort    = 8081
@@ -38,7 +38,7 @@ const (
 	MaxShareNameLen      = 32
 	MaxPathBytes         = 512
 	MaxCommentRunes      = 120
-	WebDAVUnit           = "cca80-webdav.service"
+	WebDAVUnit           = "firerouter-webdav.service"
 	SambaUnit            = "smbd.service"
 	passwordIterations   = 100000
 	minUsernameLen       = 2
@@ -74,7 +74,7 @@ type Share struct {
 	UpdatedAt string            `json:"updated_at,omitempty"`
 }
 
-// Config 是 /etc/cca80-shares/config.json 的完整结构（仅 root 可读）。
+// Config 是 /etc/firerouter/shares/config.json 的完整结构（仅 root 可读）。
 type Config struct {
 	Version   int      `json:"version"`
 	Settings  Settings `json:"settings"`
@@ -125,7 +125,7 @@ var (
 	aclAccess   = map[string]bool{"ro": true, "rw": true}
 	// 禁止作为共享用户名的系统/服务账户（同时禁止 systemd-* 前缀）。
 	reservedUsernames = map[string]bool{
-		"root": true, "admin": true, "administrator": true, "cca80": true, "cca80-iot": true,
+		"root": true, "admin": true, "administrator": true, "cca80": true, "cca80-iot": true, "firerouter": true, "firerouter-iot": true,
 		"nobody": true, "nogroup": true, "daemon": true, "bin": true, "sys": true, "sync": true,
 		"games": true, "man": true, "lp": true, "mail": true, "news": true, "uucp": true,
 		"proxy": true, "www-data": true, "backup": true, "list": true, "irc": true, "gnats": true,
@@ -137,8 +137,8 @@ var (
 	// 不允许作为共享路径的顶层目录（以及其下所有子路径）。
 	deniedPathRoots = []string{
 		"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run",
-		"/sbin", "/sys", "/usr", "/var/log", "/var/lib/cca80-panel", "/var/lib/cca80-ota",
-		"/var/lib/cca80-iot", "/opt/cca80-panel",
+		"/sbin", "/sys", "/usr", "/var/log", "/var/lib/firerouter/panel", "/var/lib/firerouter/ota",
+		"/var/lib/firerouter/iot", "/opt/firerouter/panel", "/var/lib/cca80-panel", "/var/lib/cca80-ota", "/var/lib/cca80-iot", "/opt/cca80-panel",
 	}
 )
 

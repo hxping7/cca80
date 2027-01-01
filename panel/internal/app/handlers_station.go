@@ -5,7 +5,7 @@ import (
 	"html/template"
 	"net/http"
 
-	"cca80-panel/internal/music"
+	"firerouter-panel/internal/music"
 )
 
 func writeStationError(w http.ResponseWriter, err error) {

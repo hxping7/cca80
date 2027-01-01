@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"cca80-iot/internal/model"
+	"firerouter-iot/internal/model"
 )
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

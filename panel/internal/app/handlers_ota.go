@@ -3,16 +3,16 @@ package app
 import (
 	"context"
 	"errors"
+	"firerouter-panel/internal/envcompat"
 	"io"
 	"log"
 	"mime"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
-	"cca80-panel/internal/helperclient"
-	"cca80-panel/internal/ota"
+	"firerouter-panel/internal/helperclient"
+	"firerouter-panel/internal/ota"
 )
 
 func writeOtaError(w http.ResponseWriter, err error) {
@@ -47,6 +47,12 @@ func (a *App) handleOtaStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, st)
+}
+
+// handleOtaUploadProgress 返回当前上传/板端解压校验进度；轻量只读内存状态，不调用 helper。
+func (a *App) handleOtaUploadProgress(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, a.ota.Progress())
 }
 
 func (a *App) handleOtaUpload(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +149,7 @@ type otaFlashReq struct {
 }
 
 func (a *App) flashRebootDelay() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("CCA80_OTA_REBOOT_DELAY_MS")); raw != "" {
+	if raw := strings.TrimSpace(envcompat.Get("FIREROUTER_OTA_REBOOT_DELAY_MS")); raw != "" {
 		if d, err := time.ParseDuration(raw + "ms"); err == nil && d >= 0 && d <= 30*time.Second {
 			return d
 		}

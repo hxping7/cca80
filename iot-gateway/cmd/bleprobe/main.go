@@ -21,7 +21,7 @@ import (
 	"os"
 	"time"
 
-	"cca80-iot/internal/ble"
+	"firerouter-iot/internal/ble"
 )
 
 func main() {
@@ -43,7 +43,7 @@ func main() {
 	flag.StringVar(&hci, "addr", "hci0", "HCI controller name")
 	flag.BoolVar(&fake, "fake", false, "use the fake simulation backend")
 	flag.IntVar(&sec, "sec", 8, "scan duration in seconds")
-	flag.StringVar(&helperPath, "helper", "/usr/local/libexec/cca80-iot-helper", "recovery helper path")
+	flag.StringVar(&helperPath, "helper", "/usr/local/libexec/firerouter-iot-helper", "recovery helper path")
 	flag.StringVar(&sudoPath, "sudo", "sudo", "sudo binary path")
 	flag.Parse()
 
