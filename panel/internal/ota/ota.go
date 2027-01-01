@@ -106,6 +106,8 @@ type RestoreResult struct {
 	Time           string   `json:"time"`
 	RestoredFiles  int      `json:"restored_files"`
 	AccountsMerged bool     `json:"accounts_merged"`
+	DataPreserved  bool     `json:"data_preserved,omitempty"`
+	DataMount      string   `json:"data_mount,omitempty"`
 	Warnings       []string `json:"warnings,omitempty"`
 	Error          string   `json:"error,omitempty"`
 }

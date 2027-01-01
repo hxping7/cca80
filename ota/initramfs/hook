@@ -19,7 +19,18 @@ esac
 # /bin/gzip supports -dc; the stock initramfs only bundles gunzip.
 copy_exec /usr/bin/gzip /bin
 copy_exec /usr/bin/sha256sum /bin
-# Static Go binary; ota-snapshot/ota-restore use only syscalls, no shell tools.
+# Static Go binary; ota-snapshot/ota-restore/ota-data-* use only syscalls, no shell tools.
 copy_exec /usr/local/libexec/firerouter-panel-helper /bin
+# 首次升级无损迁移用户数据到独立 p2：离线缩小旧 p1 并格式化 p2。
+for tool in /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/mke2fs /usr/sbin/tune2fs; do
+    if [ -x "$tool" ]; then
+        copy_exec "$tool" /bin
+    fi
+done
+# mke2fs 读取 /etc/mke2fs.conf 决定 ext4 默认特性；缺失时部分版本会退回极简特性或报错。
+if [ -r /etc/mke2fs.conf ]; then
+    mkdir -p "$DESTDIR/etc"
+    cp -a /etc/mke2fs.conf "$DESTDIR/etc/mke2fs.conf"
+fi
 
 exit 0

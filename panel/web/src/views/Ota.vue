@@ -36,7 +36,7 @@
       <div class="alert-title">⚠ 已写入待执行标记：下次重启将执行「{{ stagedKind.label }}」</div>
       <div>
         重启后系统不会挂载当前根文件系统，而是由 initramfs 按升级类型执行写入并再次重启。
-        <template v-if="stagedKind.overwritesRootfs">当前模式会替换 rootfs 并自动快照/恢复用户配置；共享文件、站点附件、音乐音频等数据文件不保留。</template>
+        <template v-if="stagedKind.overwritesRootfs">当前模式会替换 rootfs 并自动快照/恢复用户配置；共享文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区，升级后原路径自动恢复，用户数据无损保留。</template>
         <template v-else>当前模式不会覆盖 rootfs 与用户配置，配置与数据文件保持不变。</template>
         如不想升级，请在重启前点击「解除写入标记」。
       </div>
@@ -85,7 +85,7 @@
       <section class="card">
         <div class="card-title">第一步：上传升级包</div>
         <div class="alert warn ota-risk">
-          <b>单分区升级（无 A/B 回滚）：</b>支持多种升级方式：整盘镜像 / 仅 rootfs / 仅 kernel / 仅 bootloader。整盘与仅 rootfs 会替换 rootfs（U-Boot/SPL：整盘模式会更新，仅 rootfs 模式保留）并自动快照/恢复用户配置；仅 kernel 与仅 bootloader 不覆盖 rootfs 与用户配置。升级期间断电或镜像异常可能导致无法启动，需要 FEL/串口重新烧录。整盘/rootfs 模式<b>不保留共享目录文件、站点附件、音乐音频等数据文件</b>；请确认固件来源可靠并保持供电稳定。
+          <b>单分区升级（无 A/B 回滚）：</b>支持多种升级方式：整盘镜像 / 仅 rootfs / 仅 kernel / 仅 bootloader。整盘与仅 rootfs 会替换 rootfs（U-Boot/SPL：整盘模式会更新，仅 rootfs 模式保留）并自动快照/恢复用户配置；仅 kernel 与仅 bootloader 不覆盖 rootfs 与用户配置。升级期间断电或镜像异常可能导致无法启动，需要 FEL/串口重新烧录。整盘/rootfs 模式会把<b>共享目录文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区（p2）并无损保留</b>：首次从旧单分区布局升级会离线缩小旧 rootfs 并把数据迁入 p2，后续升级直接复用，新系统启动时自动挂回原路径；该流程依赖板端已部署新版 OTA initramfs 与 helper（旧版首次升级前需先更新一次）。请确认固件来源可靠并保持供电稳定。
         </div>
         <div class="ota-modes">
           <div class="ota-mode-item"><b>整盘</b><span class="mono">.img.gz</span>：整个 eMMC（U-Boot/SPL + MBR + rootfs），自动保留配置</div>
@@ -260,7 +260,7 @@ const KIND_META = {
     flowText: '点击「写入 eMMC 并重启…」后：系统会先把当前用户配置快照到内存，写入升级标记并在约 1–2 秒后重启；initramfs 把固件流式写入整个 eMMC 后，再挂载新系统并把配置恢复进去，最后自动重启。全程约 2–5 分钟，期间严禁断电。',
     modalBullets: [
       '系统将重启进入 initramfs，把解压后的镜像写入整个 eMMC（单分区，无 A/B 回滚分区）。',
-      '写入前会自动把当前用户配置快照到内存，写入后恢复到新系统：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留；共享文件、站点附件、音乐音频等数据文件不保留。',
+      '写入前会自动把当前用户配置快照到内存，写入后恢复到新系统：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留。共享文件、站点附件、音乐音频、备份与代理运行数据会保存在独立数据分区（p2）并无损保留：首次升级会离线缩小旧 rootfs 并把数据迁入 p2，之后升级直接复用，新系统启动时自动挂回原路径。该无损流程依赖板端新版 OTA initramfs/helper。',
       '配置保留依赖板端已安装新版 OTA initramfs（含配置快照/恢复）；从旧版本首次升级前请先部署一次新版 initramfs，否则会恢复默认配置。',
       '写入过程约 2–4 分钟，严禁断电、断电重启或拔掉电源；写入完成后会自动重启。',
       '重启期间面板/SSH 会断开，WiFi 不会广播；属于正常现象，请等待设备重新上线。',
@@ -277,7 +277,7 @@ const KIND_META = {
     flowText: '点击「写入 rootfs 分区并重启…」后：系统先把当前用户配置快照到内存，写入升级标记并在约 1–2 秒后重启；initramfs 仅把镜像写入 p1 rootfs 分区，不触碰 raw bootloader（U-Boot/SPL）与 MBR 分区表，再挂载新 rootfs 并把配置恢复进去，最后自动重启。全程约 2–5 分钟，期间严禁断电。',
     modalBullets: [
       '系统将重启进入 initramfs，只把 .rootfs.img.gz 解压写入 p1 rootfs 分区；raw bootloader（U-Boot/SPL）与 MBR 分区表保持不变（单分区布局，无 A/B 回滚分区）。',
-      '写入前会自动把当前用户配置快照到内存，写入后恢复到新 rootfs：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留；共享文件、站点附件、音乐音频等数据文件不保留。',
+      '写入前会自动把当前用户配置快照到内存，写入后恢复到新 rootfs：WiFi、管理 IP、面板账号、SSH 公钥/端口、共享配置与账号、IoT、代理、NatHub、蓝牙配对、站点与音乐设置等保留。共享文件、站点附件、音乐音频、备份与代理运行数据保存在独立数据分区（p2）并无损保留：首次升级会离线缩小旧 rootfs 并把数据迁入 p2，之后升级直接复用，新系统启动时自动挂回原路径。该无损流程依赖板端新版 OTA initramfs/helper。',
       '配置保留依赖板端已安装新版 OTA initramfs（含配置快照/恢复）；从旧版本首次升级前请先部署一次新版 initramfs，否则会恢复默认配置。',
       '写入过程约 2–4 分钟，严禁断电、断电重启或拔掉电源；写入完成后会自动重启。',
       '重启期间面板/SSH 会断开，WiFi 不会广播；属于正常现象，请等待设备重新上线。',
@@ -407,8 +407,8 @@ function restoreTitle(r) {
   if (r.status === 'ok') {
     if (mode === 'kernel') return '✅ 上次升级：内核已更新' + (r.kernel_release ? '（' + r.kernel_release + '）' : '')
     if (mode === 'boot') return '✅ 上次升级：bootloader 已更新'
-    if (mode === 'rootfs') return '✅ 上次升级：rootfs 已更新，用户配置已保留'
-    return '✅ 上次升级：用户配置已保留'
+    if (mode === 'rootfs') return r.data_preserved ? '✅ 上次升级：rootfs 已更新，用户配置与数据已保留' : '✅ 上次升级：rootfs 已更新，用户配置已保留'
+    return r.data_preserved ? '✅ 上次升级：用户配置与数据已无损保留' : '✅ 上次升级：用户配置已保留'
   }
   if (mode === 'kernel') return '⚠ 上次升级：内核更新失败（已回滚旧内核）'
   if (mode === 'boot') return '⚠ 上次升级：bootloader 更新失败（已尝试保留旧 bootloader）'
@@ -426,7 +426,10 @@ function restoreDetail(r) {
       return '已更新 raw bootloader 区域（sector 16..8191），MBR 分区表、rootfs 与用户配置均未改动。时间：' + t
     }
     const prefix = mode === 'rootfs' ? '新 rootfs 已写入，并' : ''
-    return prefix + '已从升级前系统恢复 ' + r.restored_files + ' 项配置（WiFi/管理 IP/面板账号/SSH/共享/IoT/代理/蓝牙/站点与音乐设置等）。恢复时间：' + t
+    const dataNote = r.data_preserved
+      ? '；共享文件、站点附件、音乐音频、备份、代理运行数据已无损保留在独立数据分区 ' + (r.data_mount || '/mnt/firerouter-data') + ' 并自动挂回原路径'
+      : ''
+    return prefix + '已从升级前系统恢复 ' + r.restored_files + ' 项配置（WiFi/管理 IP/面板账号/SSH/共享/IoT/代理/蓝牙/站点与音乐设置等）' + dataNote + '。恢复时间：' + t
   }
   if (mode === 'kernel' || mode === 'boot') {
     return '旧系统/旧内核/旧 bootloader 已保留，设备按原系统启动；失败原因：' + (r.error || '未知错误') + '。时间：' + t

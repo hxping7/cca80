@@ -152,6 +152,10 @@ if [ -d /etc/cca80-panel ] || [ -d /var/lib/cca80-panel ] || [ -d /etc/cca80-sha
     fail "legacy migration failed: $(cat /tmp/firerouter-migrate-legacy.json 2>/dev/null || true)"
   fi
 fi
+# 迁移后旧 cca80 数据文件属主仍是旧 uid/gid；新面板以 firerouter 用户运行，递归修正属主。
+if [ -d "$DATA_DIR" ]; then
+  chown -R firerouter:firerouter "$DATA_DIR" 2>/dev/null || true
+fi
 
 log "installing env file (preserving existing settings)"
 if [ ! -f "$ENV_FILE" ]; then
@@ -196,6 +200,13 @@ if [ -f "$OTA_HOOK_SRC" ] && [ -f "$OTA_SCRIPT_SRC" ]; then
   [ -f /etc/initramfs-tools/hooks/firerouter-ota ] && cp -a /etc/initramfs-tools/hooks/firerouter-ota "$BACKUP_DIR/ota-hook" || true
   install -m 0755 -o root -g root "$OTA_HOOK_SRC" /etc/initramfs-tools/hooks/firerouter-ota
   install -m 0755 -o root -g root "$OTA_SCRIPT_SRC" /etc/initramfs-tools/scripts/local-top/firerouter-ota
+  # 移除旧 CC-A80 命名时代的 OTA initramfs 钩子/脚本，避免旧脚本残留进 initrd。
+  for legacy_ota in /etc/initramfs-tools/hooks/cca80-ota /etc/initramfs-tools/scripts/local-top/cca80-ota; do
+    if [ -f "$legacy_ota" ]; then
+      cp -a "$legacy_ota" "$BACKUP_DIR/legacy-$(basename "$legacy_ota")-$(basename "$(dirname "$legacy_ota")")" || true
+      rm -f "$legacy_ota"
+    fi
+  done
   if ! update-initramfs -u -k all; then
     fail "update-initramfs failed while installing config-preserving OTA hook/script"
   fi

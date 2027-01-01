@@ -56,7 +56,7 @@ func TestSshDispatchAllowed(t *testing.T) {
 
 // TestOtaDispatchAllowed 回归：OTA 子命令必须通过 Run() 外层白名单，不能返回 unknown_command。
 func TestOtaDispatchAllowed(t *testing.T) {
-	for _, cmd := range []string{"ota-status", "ota-arm", "ota-disarm", "ota-reboot", "ota-snapshot", "ota-restore", "ota-kernel-apply", "ota-boot-apply"} {
+	for _, cmd := range []string{"ota-status", "ota-arm", "ota-disarm", "ota-reboot", "ota-snapshot", "ota-restore", "ota-kernel-apply", "ota-boot-apply", "ota-data-info", "ota-data-usage", "ota-data-copy", "ota-data-partition"} {
 		old := os.Stdout
 		r, w, err := os.Pipe()
 		if err != nil {

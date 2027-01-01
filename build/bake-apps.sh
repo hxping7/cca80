@@ -378,11 +378,17 @@ fi
 # ---------------------------------------------------------------------------
 log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum/helper）"
 # initramfs 里是 klibc mount：不传 -t 不会自动探测文件系统，只会打印 usage 并返回 1。
-# 回归断言：remove_flag/只读挂载/恢复挂载三处都必须显式带 -t ext4 -o ...noload。
+# 回归断言：remove_flag/只读挂载/恢复挂载/数据分区迁移与恢复等六处都必须显式带 -t ext4 -o ...noload。
 ota_mount_checks="$(grep -c -- '-t ext4 -o .*noload' "$OTA_SCRIPT" || true)"
-[ "$ota_mount_checks" -eq 3 ] || die "OTA initramfs 脚本必须三处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
+[ "$ota_mount_checks" -eq 6 ] || die "OTA initramfs 脚本必须六处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
 grep -Fq 'ota-snapshot' "$OTA_SCRIPT" && grep -Fq 'ota-restore' "$OTA_SCRIPT" || die "OTA initramfs 脚本缺少配置快照/恢复调用"
+for need in ota-data-info ota-data-partition ota-data-copy; do
+    grep -Fq "$need" "$OTA_SCRIPT" || die "OTA initramfs 脚本缺少用户数据无损迁移调用: $need"
+done
 grep -Fq 'copy_exec /usr/local/libexec/firerouter-panel-helper /bin' "$OTA_HOOK" || die "OTA initramfs hook 未拷入 firerouter-panel-helper"
+for tool in e2fsck resize2fs mke2fs tune2fs; do
+    grep -Fq "/usr/sbin/$tool" "$OTA_HOOK" || die "OTA initramfs hook 未拷入数据分区迁移工具: $tool"
+done
 install -m 0755 "$OTA_HOOK" "$MNT/etc/initramfs-tools/hooks/firerouter-ota"
 install -m 0755 "$OTA_SCRIPT" "$MNT/etc/initramfs-tools/scripts/local-top/firerouter-ota"
 rm -f "$MNT/etc/firerouter/ota/initrd-ready"
@@ -437,12 +443,12 @@ def has_tool(base):
 missing = []
 if 'scripts/local-top/firerouter-ota' not in names:
     missing.append('scripts/local-top/firerouter-ota')
-for tool in ('gzip', 'sha256sum', 'umount', 'dd', 'firerouter-panel-helper'):
+for tool in ('gzip', 'sha256sum', 'umount', 'dd', 'firerouter-panel-helper', 'e2fsck', 'resize2fs', 'mke2fs', 'tune2fs'):
     if not has_tool(tool):
         missing.append(tool)
 if missing:
     sys.exit('uInitrd missing OTA components: ' + ','.join(sorted(missing)))
-print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd+firerouter-panel-helper (entries=%d)' % len(names))
+print('initramfs OTA 组件校验通过: script+gzip+sha256sum+umount+dd+firerouter-panel-helper+e2fsck+resize2fs+mke2fs+tune2fs (entries=%d)' % len(names))
 PY
 fi
 # 确保脚本可执行（hook 由 initramfs-tools 执行；local-top 由 init 脚本执行）。

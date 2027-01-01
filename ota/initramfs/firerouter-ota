@@ -19,7 +19,8 @@
 # utilities are available: there is NO rm/tr/chmod, and klibc dd supports
 # numeric bs only (seek/conv=notrunc are supported and used for boot writes
 # only through helper; see ota-boot-apply). Keep to: sh builtins, cat, mkdir,
-# mount, umount, dd, sync, sleep, mv, plus copied gzip/sha256sum and helper.
+# mount, umount, dd, sync, sleep, mv, plus copied gzip/sha256sum,
+# mke2fs/tune2fs/e2fsck/resize2fs (first-time data partition migration) and helper.
 #
 # Environment overrides exist only to make the script testable on a loop
 # device in a development VM; the initramfs never sets them.
@@ -68,12 +69,24 @@ if [ -z "$DEV" ]; then
     fi
     log_begin_msg "firerouter OTA: detected eMMC device $DEV"
 fi
-PART="${DEV}p1"
+PART="${FIREROUTER_OTA_PART:-${DEV}p1}"
+PART2="${FIREROUTER_OTA_PART2:-${DEV}p2}"
 SRC_DIR="${FIREROUTER_OTA_SRC_DIR:-/mnt/firerouter-ota-src}"
+DATA_DIR="${FIREROUTER_OTA_DATA_DIR:-/mnt/firerouter-ota-data}"
+DATA_INFO_FILE="${FIREROUTER_OTA_DATA_INFO_FILE:-/run/firerouter-ota-data-info}"
 RAM_FILE="${FIREROUTER_OTA_RAM_FILE:-/firerouter-ota-firmware.bin}"
 CFG_FILE="${FIREROUTER_OTA_CFG_FILE:-/firerouter-ota-config.tar.gz}"
 RC_FILE="${FIREROUTER_OTA_RC_FILE:-/run/firerouter-ota-gzip.rc}"
 FLAG_REL="/etc/firerouter/ota/pending"
+# 旧 CC-A80 命名布局兼容：热部署新版 initrd 但尚未迁移面板时，仍能找到旧 OTA 标记/暂存包。
+FLAG_LEGACY_REL="/etc/cca80-ota/pending"
+FLAG_PATH_REL="$FLAG_REL"
+STAGED_DIR_REL="/var/lib/firerouter/ota"
+STAGED_LEGACY_DIR_REL="/var/lib/cca80-ota"
+# 独立用户数据分区：MBR p2，ext4 卷标（<=16 字节，与 helper ota_data.go 保持一致）。
+# pending 卷标表示首次迁移中途失败，旧 p1 数据仍是权威副本，可重新格式化重来。
+DATA_LABEL_READY="firerouter-data"
+DATA_LABEL_PENDING="firerouter-pend"
 
 if [ -n "${FIREROUTER_OTA_HELPER:-}" ]; then
     HELPER="$FIREROUTER_OTA_HELPER"
@@ -105,6 +118,36 @@ if [ -x /bin/mount ]; then MOUNT=/bin/mount; else MOUNT=/usr/bin/mount; fi
 if [ -x /bin/umount ]; then UMOUNT=/bin/umount; else UMOUNT=/usr/bin/umount; fi
 if [ -x /bin/mv ]; then MV=/bin/mv; else MV=/usr/bin/mv; fi
 
+# 数据分区迁移工具（由 initramfs hook copy_exec 带入；测试时可用环境变量覆盖）。
+if [ -n "${FIREROUTER_OTA_MKE2FS:-}" ]; then
+    MKE2FS="$FIREROUTER_OTA_MKE2FS"
+elif [ -x /bin/mke2fs ]; then MKE2FS=/bin/mke2fs
+elif [ -x /usr/sbin/mke2fs ]; then MKE2FS=/usr/sbin/mke2fs
+elif [ -x /sbin/mke2fs ]; then MKE2FS=/sbin/mke2fs
+else MKE2FS=""
+fi
+if [ -n "${FIREROUTER_OTA_TUNE2FS:-}" ]; then
+    TUNE2FS="$FIREROUTER_OTA_TUNE2FS"
+elif [ -x /bin/tune2fs ]; then TUNE2FS=/bin/tune2fs
+elif [ -x /usr/sbin/tune2fs ]; then TUNE2FS=/usr/sbin/tune2fs
+elif [ -x /sbin/tune2fs ]; then TUNE2FS=/sbin/tune2fs
+else TUNE2FS=""
+fi
+if [ -n "${FIREROUTER_OTA_E2FSCK:-}" ]; then
+    E2FSCK="$FIREROUTER_OTA_E2FSCK"
+elif [ -x /bin/e2fsck ]; then E2FSCK=/bin/e2fsck
+elif [ -x /usr/sbin/e2fsck ]; then E2FSCK=/usr/sbin/e2fsck
+elif [ -x /sbin/e2fsck ]; then E2FSCK=/sbin/e2fsck
+else E2FSCK=""
+fi
+if [ -n "${FIREROUTER_OTA_RESIZE2FS:-}" ]; then
+    RESIZE2FS="$FIREROUTER_OTA_RESIZE2FS"
+elif [ -x /bin/resize2fs ]; then RESIZE2FS=/bin/resize2fs
+elif [ -x /usr/sbin/resize2fs ]; then RESIZE2FS=/usr/sbin/resize2fs
+elif [ -x /sbin/resize2fs ]; then RESIZE2FS=/sbin/resize2fs
+else RESIZE2FS=""
+fi
+
 # Remove the pending flag without rm(1): rename it aside on the old rootfs,
 # falling back to truncating it (which the next boot treats as no pending).
 remove_flag() {
@@ -112,7 +155,7 @@ remove_flag() {
     : > "$CFG_FILE" 2>/dev/null
     mkdir -p "$SRC_DIR" 2>/dev/null
     if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
-        "$MV" -f "$SRC_DIR$FLAG_REL" "$SRC_DIR${FLAG_REL}.failed" 2>/dev/null || : > "$SRC_DIR$FLAG_REL" 2>/dev/null
+        "$MV" -f "$SRC_DIR$FLAG_PATH_REL" "$SRC_DIR${FLAG_PATH_REL}.failed" 2>/dev/null || : > "$SRC_DIR$FLAG_PATH_REL" 2>/dev/null
         sync
         "$UMOUNT" "$SRC_DIR" 2>/dev/null
     fi
@@ -128,6 +171,239 @@ mount_rw() {
         i=$((i + 1))
     done
     return 1
+}
+
+umount_retry() {
+    i=0
+    while [ "$i" -lt 10 ]; do
+        if "$UMOUNT" "$1" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.5
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# 读取 helper ota-data-info --format kv 到 $DATA_INFO_FILE 并解析到 D_* 变量。
+# 返回非零表示探测失败（含 unknown 布局由调用方拒绝处理）。
+data_info_refresh() {
+    : > "$DATA_INFO_FILE" 2>/dev/null
+    if ! "$HELPER" ota-data-info --dev "$DEV" --format kv > "$DATA_INFO_FILE" 2>/dev/null; then
+        return 1
+    fi
+    D_STATE=""
+    D_START=""
+    D_END=""
+    D_UUID=""
+    D_LABEL=""
+    D_P1_START=""
+    D_P1_SECTORS=""
+    D_P1_END=""
+    D_P1_BLOCK_SIZE=""
+    D_RESIZE_REQUIRED=""
+    D_RESIZE_BLOCKS=""
+    D_DISK_SECTORS=""
+    D_P2_CAPACITY=""
+    while IFS='=' read -r k v; do
+        case "$k" in
+            state) D_STATE="$v" ;;
+            start) D_START="$v" ;;
+            end) D_END="$v" ;;
+            uuid) D_UUID="$v" ;;
+            label) D_LABEL="$v" ;;
+            p1_start) D_P1_START="$v" ;;
+            p1_sectors) D_P1_SECTORS="$v" ;;
+            p1_end) D_P1_END="$v" ;;
+            p1_block_size) D_P1_BLOCK_SIZE="$v" ;;
+            resize_required) D_RESIZE_REQUIRED="$v" ;;
+            resize_blocks) D_RESIZE_BLOCKS="$v" ;;
+            disk_sectors) D_DISK_SECTORS="$v" ;;
+            p2_capacity_bytes) D_P2_CAPACITY="$v" ;;
+        esac
+    done < "$DATA_INFO_FILE"
+    [ -n "$D_STATE" ]
+}
+
+is_uint() {
+    case "$1" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+# 确保 eMMC 上有可用的数据分区 p2（卷标 firerouter-data），首次从旧单分区布局升级时：
+#   1. 旧布局 p1 占过 p2 起点：先离线 e2fsck + resize2fs 把旧 p1 ext4 缩小到 p2 之前；
+#   2. helper 改写 MBR（缩短 p1 + 写 p2）并 BLKRRPART；
+#   3. 新 p2 先格式化为 pending 卷标，挂载 p1 ro + p2 rw 复制用户数据，卸载后改卷标 ready。
+# 任何一步失败都返回非零；调用方在 dd 覆盖 p1 之前中止，旧系统与数据保持可用。
+# 成功后设置全局 DATA_UUID / DATA_START / DATA_END；已有 ready p2 时直接复用，不重复拷贝。
+prepare_data_partition() {
+    DATA_UUID=""
+    DATA_START=""
+    DATA_END=""
+    if ! data_info_refresh; then
+        log_failure_msg "firerouter OTA: cannot inspect data partition layout"
+        return 1
+    fi
+    case "$D_STATE" in
+        ready)
+            if [ -z "$D_UUID" ] || ! is_uint "$D_START" || ! is_uint "$D_END" || [ "$D_START" -eq 0 ] || [ "$D_END" -le "$D_START" ]; then
+                log_failure_msg "firerouter OTA: ready data partition has invalid metadata"
+                return 1
+            fi
+            DATA_UUID="$D_UUID"
+            DATA_START="$D_START"
+            DATA_END="$D_END"
+            log_begin_msg "firerouter OTA: existing user data partition p2 ($DATA_START..$DATA_END, uuid $DATA_UUID) will be preserved"
+            return 0
+            ;;
+        absent|pending)
+            ;;
+        *)
+            log_failure_msg "firerouter OTA: unknown partition layout on $DEV (state=$D_STATE); refusing to modify"
+            return 1
+            ;;
+    esac
+
+    if ! is_uint "$D_START" || ! is_uint "$D_END" || ! is_uint "$D_P1_START" || ! is_uint "$D_P1_END" || [ "$D_START" -eq 0 ] || [ "$D_END" -le "$D_START" ]; then
+        log_failure_msg "firerouter OTA: invalid data/p1 sector metadata"
+        return 1
+    fi
+    if [ "$D_P1_END" -ge "$D_START" ] && [ "$D_STATE" = "pending" ]; then
+        log_failure_msg "firerouter OTA: pending p2 overlaps p1; refusing to reformat"
+        return 1
+    fi
+
+    SHRINK_NEEDED="false"
+    if [ "$D_STATE" = "absent" ]; then
+        if [ "$D_RESIZE_REQUIRED" = "true" ]; then
+            SHRINK_NEEDED="true"
+            if ! is_uint "$D_RESIZE_BLOCKS" || [ "$D_RESIZE_BLOCKS" -eq 0 ]; then
+                log_failure_msg "firerouter OTA: invalid resize block count"
+                return 1
+            fi
+        elif [ "$D_P1_END" -ge "$D_START" ]; then
+            log_failure_msg "firerouter OTA: p1 overlaps data partition but helper did not request resize"
+            return 1
+        fi
+    fi
+
+    if [ -z "$MKE2FS" ] || [ ! -x "$MKE2FS" ] || [ -z "$TUNE2FS" ] || [ ! -x "$TUNE2FS" ]; then
+        log_failure_msg "firerouter OTA: mke2fs/tune2fs missing in initramfs; cannot prepare data partition"
+        return 1
+    fi
+    if [ "$SHRINK_NEEDED" = "true" ]; then
+        if [ -z "$E2FSCK" ] || [ ! -x "$E2FSCK" ] || [ -z "$RESIZE2FS" ] || [ ! -x "$RESIZE2FS" ]; then
+            log_failure_msg "firerouter OTA: e2fsck/resize2fs missing in initramfs; cannot shrink old rootfs"
+            return 1
+        fi
+    fi
+
+    if [ "$SHRINK_NEEDED" = "true" ]; then
+        log_begin_msg "firerouter OTA: shrinking old rootfs $PART offline to $D_RESIZE_BLOCKS blocks"
+        "$E2FSCK" -f -y "$PART" >/dev/null 2>&1
+        E2_RC=$?
+        if [ "$E2_RC" -ne 0 ] && [ "$E2_RC" -ne 1 ]; then
+            log_failure_msg "firerouter OTA: e2fsck failed on old rootfs (rc=$E2_RC); aborting before any disk change"
+            return 1
+        fi
+        if ! "$RESIZE2FS" "$PART" "$D_RESIZE_BLOCKS" >/dev/null 2>&1; then
+            log_failure_msg "firerouter OTA: resize2fs failed on old rootfs; aborting before MBR change"
+            return 1
+        fi
+        sync
+    fi
+
+    if [ "$D_STATE" = "pending" ]; then
+        # 上次迁移中途失败：p1 仍是权威数据副本，重新格式化 p2 从头复制。
+        log_begin_msg "firerouter OTA: redoing unfinished user data migration (p2 pending)"
+        SHRINK_ARG="false"
+    elif [ "$SHRINK_NEEDED" = "true" ]; then
+        SHRINK_ARG="true"
+    else
+        SHRINK_ARG="false"
+    fi
+    if ! "$HELPER" ota-data-partition --dev "$DEV" --start "$D_START" --end "$D_END" --shrink-p1 "$SHRINK_ARG" > "$DATA_INFO_FILE.part" 2>/dev/null; then
+        log_failure_msg "firerouter OTA: helper failed to write data partition table"
+        return 1
+    fi
+    sync
+
+    i=0
+    while [ ! -b "$PART2" ] && [ "$i" -lt 30 ]; do
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if [ ! -b "$PART2" ]; then
+        log_failure_msg "firerouter OTA: data partition node $PART2 did not appear"
+        return 1
+    fi
+
+    log_begin_msg "firerouter OTA: formatting user data partition $PART2"
+    if ! "$MKE2FS" -t ext4 -F -q -L "$DATA_LABEL_PENDING" "$PART2" >/dev/null 2>&1; then
+        log_failure_msg "firerouter OTA: mke2fs failed on $PART2"
+        return 1
+    fi
+    sync
+
+    if ! data_info_refresh; then
+        log_failure_msg "firerouter OTA: cannot inspect newly formatted data partition"
+        return 1
+    fi
+    if [ "$D_STATE" != "pending" ] || [ -z "$D_UUID" ]; then
+        log_failure_msg "firerouter OTA: new data partition not recognized (state=$D_STATE label=$D_LABEL)"
+        return 1
+    fi
+    DATA_UUID="$D_UUID"
+
+    log_begin_msg "firerouter OTA: migrating user data from old rootfs to p2 (files/attachments/music/backups/proxy runtime)"
+    mkdir -p "$SRC_DIR" "$DATA_DIR"
+    if ! "$MOUNT" -t ext4 -o ro,noload "$PART" "$SRC_DIR"; then
+        log_failure_msg "firerouter OTA: cannot mount old rootfs read-only for data migration"
+        return 1
+    fi
+    if ! "$MOUNT" -t ext4 -o rw,noload "$PART2" "$DATA_DIR"; then
+        log_failure_msg "firerouter OTA: cannot mount new data partition rw"
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+        return 1
+    fi
+    if ! "$HELPER" ota-data-copy --root "$SRC_DIR" --data "$DATA_DIR"; then
+        log_failure_msg "firerouter OTA: user data copy to p2 failed; aborting before flashing"
+        sync
+        "$UMOUNT" "$DATA_DIR" 2>/dev/null
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+        return 1
+    fi
+    sync
+    if ! umount_retry "$DATA_DIR"; then
+        log_failure_msg "firerouter OTA: cannot unmount $DATA_DIR after data migration"
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+        return 1
+    fi
+    if ! umount_retry "$SRC_DIR"; then
+        log_failure_msg "firerouter OTA: cannot unmount old rootfs after data migration"
+        return 1
+    fi
+
+    if ! "$TUNE2FS" -L "$DATA_LABEL_READY" "$PART2" >/dev/null 2>&1; then
+        log_failure_msg "firerouter OTA: cannot mark data partition ready"
+        return 1
+    fi
+    sync
+    if ! data_info_refresh; then
+        log_failure_msg "firerouter OTA: cannot verify data partition after migration"
+        return 1
+    fi
+    if [ "$D_STATE" != "ready" ] || [ -z "$D_UUID" ]; then
+        log_failure_msg "firerouter OTA: data partition verification failed (state=$D_STATE label=$D_LABEL)"
+        return 1
+    fi
+    DATA_UUID="$D_UUID"
+    DATA_START="$D_START"
+    DATA_END="$D_END"
+    log_begin_msg "firerouter OTA: user data partition ready (uuid $DATA_UUID, sectors $DATA_START..$DATA_END)"
+    return 0
 }
 
 log_begin_msg "firerouter OTA: checking for pending upgrade"
@@ -148,11 +424,16 @@ if ! "$MOUNT" -t ext4 -o ro,noload "$PART" "$SRC_DIR"; then
     exit 0
 fi
 
-if [ ! -f "$SRC_DIR$FLAG_REL" ]; then
+if [ -f "$SRC_DIR$FLAG_REL" ]; then
+    FLAG_PATH_REL="$FLAG_REL"
+elif [ -f "$SRC_DIR$FLAG_LEGACY_REL" ]; then
+    FLAG_PATH_REL="$FLAG_LEGACY_REL"
+    log_begin_msg "firerouter OTA: using legacy pending flag $FLAG_LEGACY_REL"
+else
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     exit 0
 fi
-if [ ! -s "$SRC_DIR$FLAG_REL" ]; then
+if [ ! -s "$SRC_DIR$FLAG_PATH_REL" ]; then
     # Truncated flag from a previous failed cleanup -> treat as disarmed.
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     exit 0
@@ -175,7 +456,7 @@ while IFS='=' read -r k v; do
         img_sha256) EXP_IMG_SHA="$v" ;;
         img_size) EXP_IMG_SIZE="$v" ;;
     esac
-done < "$SRC_DIR$FLAG_REL"
+done < "$SRC_DIR$FLAG_PATH_REL"
 
 case "$KIND" in
     "") KIND="full" ;;
@@ -218,22 +499,28 @@ if [ "${#EXP_SHA}" -ne 64 ] || [ "${#EXP_IMG_SHA}" -ne 64 ] || [ -z "$EXP_IMG_SI
 fi
 
 case "$KIND" in
-    full)   IMG_REL="/var/lib/firerouter/ota/firmware.img.gz" ;;
-    rootfs) IMG_REL="/var/lib/firerouter/ota/rootfs.img.gz" ;;
-    kernel) IMG_REL="/var/lib/firerouter/ota/kernel.tar.gz" ;;
-    boot)   IMG_REL="/var/lib/firerouter/ota/boot.img.gz" ;;
+    full)   IMG_NAME="firmware.img.gz" ;;
+    rootfs) IMG_NAME="rootfs.img.gz" ;;
+    kernel) IMG_NAME="kernel.tar.gz" ;;
+    boot)   IMG_NAME="boot.img.gz" ;;
 esac
-
-if [ ! -f "$SRC_DIR$IMG_REL" ]; then
-    log_failure_msg "firerouter OTA: staged $KIND package missing ($IMG_REL), removing flag"
+IMG_REL="$STAGED_DIR_REL/$IMG_NAME"
+IMG_LEGACY_REL="$STAGED_LEGACY_DIR_REL/$IMG_NAME"
+if [ -f "$SRC_DIR$IMG_REL" ]; then
+    IMG_SRC_REL="$IMG_REL"
+elif [ -f "$SRC_DIR$IMG_LEGACY_REL" ]; then
+    IMG_SRC_REL="$IMG_LEGACY_REL"
+    log_begin_msg "firerouter OTA: using legacy staged package $IMG_LEGACY_REL"
+else
+    log_failure_msg "firerouter OTA: staged $KIND package missing ($IMG_REL / $IMG_LEGACY_REL), removing flag"
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     remove_flag
     exit 0
 fi
 
-log_begin_msg "firerouter OTA: copying staged $KIND package to RAM"
+log_begin_msg "firerouter OTA: copying staged $KIND package to RAM ($IMG_SRC_REL)"
 : > "$RAM_FILE"
-if ! cat "$SRC_DIR$IMG_REL" > "$RAM_FILE"; then
+if ! cat "$SRC_DIR$IMG_SRC_REL" > "$RAM_FILE"; then
     log_failure_msg "firerouter OTA: failed to copy package to RAM, removing flag"
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     remove_flag
@@ -265,6 +552,16 @@ if [ "$KIND" = "full" ] || [ "$KIND" = "rootfs" ]; then
     GOT_SHA="${1:-}"
     if [ "$GOT_SHA" != "$EXP_SHA" ]; then
         log_failure_msg "firerouter OTA: package sha256 mismatch (got $GOT_SHA, want $EXP_SHA), removing flag"
+        remove_flag
+        exit 0
+    fi
+
+    # 用户数据无损：准备独立数据分区 p2 并把旧 rootfs 的用户数据迁入。必须在
+    # sha256 校验通过之后、dd 覆盖 p1 之前完成；失败则中止升级，旧系统仍可启动。
+    if ! prepare_data_partition; then
+        log_failure_msg "firerouter OTA: user data partition preparation failed; aborting $KIND upgrade (old system intact)"
+        "$UMOUNT" "$DATA_DIR" 2>/dev/null
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
         remove_flag
         exit 0
     fi
@@ -302,16 +599,73 @@ if [ "$KIND" = "full" ] || [ "$KIND" = "rootfs" ]; then
         exec /bin/sh
     fi
 
-    log_begin_msg "firerouter OTA: restoring user configuration into new rootfs ($KIND)"
-    mkdir -p "$SRC_DIR"
-    if mount_rw; then
-        if ! "$HELPER" ota-restore --root "$SRC_DIR" --in "$CFG_FILE" --mode "$KIND"; then
-            log_failure_msg "firerouter OTA: config restore failed; new system will boot with defaults"
-            echo "firerouter-ota: CONFIG RESTORE FAILED" > /dev/console 2>/dev/null
-        else
-            log_begin_msg "firerouter OTA: user configuration restored"
-        fi
+    # full 镜像自带新 MBR（只含 p1），会覆盖掉 p2 分区表项；数据分区本体在 3 GiB
+    # 之后，dd 只写到镜像末尾 2 GiB，未触及 p2 数据块，这里只需把 p2 条目补回 MBR。
+    if [ "$KIND" = "full" ]; then
+        log_begin_msg "firerouter OTA: restoring data partition entry in MBR"
+        MBR_OK=0
+        n=0
+        while [ "$n" -lt 3 ]; do
+            if "$HELPER" ota-data-partition --dev "$DEV" --start "$DATA_START" --end "$DATA_END" --shrink-p1 false >/dev/null 2>&1; then
+                MBR_OK=1
+                break
+            fi
+            sleep 0.5
+            n=$((n + 1))
+        done
         sync
+        if [ "$MBR_OK" != "1" ]; then
+            log_failure_msg "firerouter OTA: failed to restore p2 entry in MBR; refusing to boot"
+            echo "firerouter-ota: DATA PARTITION TABLE RESTORE FAILED" > /dev/console 2>/dev/null
+            sleep 2
+            if [ "${FIREROUTER_OTA_TEST_MODE:-0}" = "1" ]; then
+                echo "FIREROUTER_OTA_TEST_FAILED"
+                exit 1
+            fi
+            exec /bin/sh
+        fi
+        i=0
+        while [ ! -b "$PART2" ] && [ "$i" -lt 30 ]; do
+            sleep 0.5
+            i=$((i + 1))
+        done
+    fi
+
+    log_begin_msg "firerouter OTA: restoring user configuration into new rootfs ($KIND)"
+    mkdir -p "$SRC_DIR" "$DATA_DIR"
+    if mount_rw; then
+        DATA_MNT_OK=0
+        if [ -b "$PART2" ]; then
+            i=0
+            while [ "$i" -lt 20 ]; do
+                if "$MOUNT" -t ext4 -o rw,noload "$PART2" "$DATA_DIR"; then
+                    DATA_MNT_OK=1
+                    break
+                fi
+                sleep 0.5
+                i=$((i + 1))
+            done
+        fi
+        if [ "$DATA_MNT_OK" = "1" ]; then
+            if ! "$HELPER" ota-restore --root "$SRC_DIR" --in "$CFG_FILE" --mode "$KIND" --data-mnt "$DATA_DIR" --data-uuid "$DATA_UUID"; then
+                log_failure_msg "firerouter OTA: config/data restore failed; new system will boot with defaults"
+                echo "firerouter-ota: CONFIG RESTORE FAILED" > /dev/console 2>/dev/null
+            else
+                log_begin_msg "firerouter OTA: user configuration restored and user data partition linked (uuid $DATA_UUID)"
+            fi
+            sync
+            umount_retry "$DATA_DIR" >/dev/null 2>&1 || "$UMOUNT" "$DATA_DIR" 2>/dev/null
+        else
+            log_failure_msg "firerouter OTA: cannot mount user data partition p2; restoring config only (data stays on p2, uuid $DATA_UUID)"
+            echo "firerouter-ota: DATA PARTITION MOUNT FAILED, CONFIG ONLY" > /dev/console 2>/dev/null
+            if ! "$HELPER" ota-restore --root "$SRC_DIR" --in "$CFG_FILE" --mode "$KIND"; then
+                log_failure_msg "firerouter OTA: config restore failed; new system will boot with defaults"
+                echo "firerouter-ota: CONFIG RESTORE FAILED" > /dev/console 2>/dev/null
+            else
+                log_begin_msg "firerouter OTA: user configuration restored (without data partition link)"
+            fi
+            sync
+        fi
         "$UMOUNT" "$SRC_DIR" 2>/dev/null
     else
         log_failure_msg "firerouter OTA: cannot mount new rootfs for config restore; new system will boot with defaults"
@@ -368,7 +722,7 @@ else
     fi
     # rootfs was not replaced, so the pending flag still exists on p1; move it
     # aside while p1 is mounted rw so the next boot will not replay this update.
-    "$MV" -f "$SRC_DIR$FLAG_REL" "$SRC_DIR${FLAG_REL}.done" 2>/dev/null || : > "$SRC_DIR$FLAG_REL" 2>/dev/null
+    "$MV" -f "$SRC_DIR$FLAG_PATH_REL" "$SRC_DIR${FLAG_PATH_REL}.done" 2>/dev/null || : > "$SRC_DIR$FLAG_PATH_REL" 2>/dev/null
     sync
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     : > "$RAM_FILE" 2>/dev/null

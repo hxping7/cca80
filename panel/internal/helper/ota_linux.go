@@ -258,7 +258,9 @@ func cmdOtaRestore(args []string) int {
 	if mode != otaKindFull && mode != otaKindRootfs {
 		mode = otaKindFull
 	}
-	res := otaRestoreConfigMode(root, in, mode)
+	dataMnt, _ := flagString(args, "data-mnt")
+	dataUUID, _ := flagString(args, "data-uuid")
+	res := otaRestoreConfigModeData(root, in, mode, dataMnt, dataUUID)
 	writeJSON(map[string]any{
 		"ok":     res.Status == "ok",
 		"result": res,

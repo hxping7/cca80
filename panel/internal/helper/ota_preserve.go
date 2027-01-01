@@ -113,6 +113,8 @@ type OtaRestoreResult struct {
 	Time           string   `json:"time"`
 	RestoredFiles  int      `json:"restored_files"`
 	AccountsMerged bool     `json:"accounts_merged"`
+	DataPreserved  bool     `json:"data_preserved,omitempty"`
+	DataMount      string   `json:"data_mount,omitempty"`
 	Warnings       []string `json:"warnings,omitempty"`
 	Error          string   `json:"error,omitempty"`
 }
@@ -383,6 +385,10 @@ func OtaRestoreConfig(root, in string) OtaRestoreResult {
 }
 
 func otaRestoreConfigMode(root, in, mode string) OtaRestoreResult {
+	return otaRestoreConfigModeData(root, in, mode, "", "")
+}
+
+func otaRestoreConfigModeData(root, in, mode, dataMnt, dataUUID string) OtaRestoreResult {
 	if mode == "" {
 		mode = otaKindFull
 	}
@@ -563,6 +569,16 @@ func otaRestoreConfigMode(root, in, mode string) OtaRestoreResult {
 		}
 		res.AccountsMerged = true
 		res.RestoredFiles++
+	}
+
+	// 用户数据分区接入：写入 fstab 与 bind mount 目录，并把面板数据目录属主切到新系统用户。
+	// 数据文件本体在升级全程保留在 p2，不经过 RAM，也不受 p1 覆写影响。
+	if dataMnt != "" || dataUUID != "" {
+		if dataMnt == "" || dataUUID == "" {
+			addFailure("数据分区参数不完整（需同时提供挂载点与 UUID）")
+		} else if err := otaLinkDataPartition(root, dataMnt, dataUUID, &res); err != nil {
+			addFailure("接入用户数据分区失败: " + err.Error())
+		}
 	}
 
 	if len(failures) > 0 {

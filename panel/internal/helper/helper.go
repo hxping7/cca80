@@ -25,6 +25,7 @@ func Run(argv []string) int {
 		"proxy-start", "proxy-stop", "proxy-status", "audio-status",
 		"ota-status", "ota-arm", "ota-disarm", "ota-reboot",
 		"ota-snapshot", "ota-restore", "ota-kernel-apply", "ota-boot-apply",
+		"ota-data-info", "ota-data-usage", "ota-data-copy", "ota-data-partition",
 		"ssh-status", "ssh-config-set", "ssh-authorized-add", "ssh-authorized-remove",
 		"ssh-service", "ssh-root-password",
 		"share-init", "share-status", "share-settings-set", "share-user-set", "share-user-delete",
