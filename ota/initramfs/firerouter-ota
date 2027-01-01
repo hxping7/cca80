@@ -163,7 +163,7 @@ remove_flag() {
     : > "$RAM_FILE" 2>/dev/null
     : > "$CFG_FILE" 2>/dev/null
     mkdir -p "$SRC_DIR" 2>/dev/null
-    if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
+    if "$MOUNT" -t ext4 -o rw "$PART" "$SRC_DIR"; then
         # 把本次 initramfs 阶段的诊断日志落到旧系统，重启后可在
         # /var/lib/firerouter/ota/last-failure.log 查看失败在哪一步。
         if [ -r "$DIAG_FILE" ]; then
@@ -185,7 +185,7 @@ remove_flag() {
 mount_rw() {
     i=0
     while [ "$i" -lt 10 ]; do
-        if "$MOUNT" -t ext4 -o rw,noload "$PART" "$SRC_DIR"; then
+        if "$MOUNT" -t ext4 -o rw "$PART" "$SRC_DIR"; then
             return 0
         fi
         sleep 0.5
@@ -416,11 +416,11 @@ prepare_data_partition() {
 
     log_begin_msg "firerouter OTA: migrating user data from old rootfs to p2 (files/attachments/music/backups/proxy runtime)"
     mkdir -p "$SRC_DIR" "$DATA_DIR"
-    if ! "$MOUNT" -t ext4 -o ro,noload "$PART" "$SRC_DIR"; then
+    if ! "$MOUNT" -t ext4 -o ro "$PART" "$SRC_DIR"; then
         ota_fail "firerouter OTA: cannot mount old rootfs read-only for data migration"
         return 1
     fi
-    if ! "$MOUNT" -t ext4 -o rw,noload "$PART2" "$DATA_DIR"; then
+    if ! "$MOUNT" -t ext4 -o rw "$PART2" "$DATA_DIR"; then
         ota_fail "firerouter OTA: cannot mount new data partition rw"
         "$UMOUNT" "$SRC_DIR" 2>/dev/null
         return 1
@@ -478,7 +478,7 @@ if [ ! -b "$PART" ]; then
 fi
 
 mkdir -p "$SRC_DIR"
-if ! "$MOUNT" -t ext4 -o ro,noload "$PART" "$SRC_DIR"; then
+if ! "$MOUNT" -t ext4 -o ro "$PART" "$SRC_DIR"; then
     ota_fail "firerouter OTA: cannot mount $PART read-only (ext4), skip"
     exit 0
 fi
@@ -709,7 +709,7 @@ if [ "$KIND" = "full" ] || [ "$KIND" = "rootfs" ]; then
         if [ -b "$PART2" ]; then
             i=0
             while [ "$i" -lt 20 ]; do
-                if "$MOUNT" -t ext4 -o rw,noload "$PART2" "$DATA_DIR"; then
+                if "$MOUNT" -t ext4 -o rw "$PART2" "$DATA_DIR"; then
                     DATA_MNT_OK=1
                     break
                 fi
