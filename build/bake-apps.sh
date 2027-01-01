@@ -378,9 +378,13 @@ fi
 # ---------------------------------------------------------------------------
 log "安装 OTA initramfs 钩子与写入脚本，并重建 initramfs（含 gzip/sha256sum/helper）"
 # initramfs 里是 klibc mount：不传 -t 不会自动探测文件系统，只会打印 usage 并返回 1。
-# 回归断言：remove_flag/只读挂载/恢复挂载/数据分区迁移与恢复等六处都必须显式带 -t ext4 -o ...noload。
-ota_mount_checks="$(grep -c -- '-t ext4 -o .*noload' "$OTA_SCRIPT" || true)"
-[ "$ota_mount_checks" -eq 6 ] || die "OTA initramfs 脚本必须六处显式使用 -t ext4 -o ...noload（当前 $ota_mount_checks 处）"
+# 回归断言：remove_flag/只读挂载/恢复挂载/数据分区迁移与恢复等六处都必须显式带 -t ext4 -o。
+# 不得使用 noload：断电后旧 rootfs 的 ext4 journal 可能需要内核回放，加 noload 会挂载失败并阻断升级。
+ota_mount_checks="$(grep -c -- '-t ext4 -o ' "$OTA_SCRIPT" || true)"
+[ "$ota_mount_checks" -eq 6 ] || die "OTA initramfs 脚本必须六处显式使用 -t ext4 -o（当前 $ota_mount_checks 处）"
+if grep -q -- 'noload' "$OTA_SCRIPT"; then
+    die "OTA initramfs 脚本禁止使用 noload：断电后需允许内核回放 ext4 journal"
+fi
 grep -Fq 'ota-snapshot' "$OTA_SCRIPT" && grep -Fq 'ota-restore' "$OTA_SCRIPT" || die "OTA initramfs 脚本缺少配置快照/恢复调用"
 for need in ota-data-info ota-data-partition ota-data-copy; do
     grep -Fq "$need" "$OTA_SCRIPT" || die "OTA initramfs 脚本缺少用户数据无损迁移调用: $need"
