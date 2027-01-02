@@ -55,7 +55,7 @@ boards/<id>/
 
 ```powershell
 # 应用（ARM 二进制 + 编译期 profile 注入；默认 cubieboard4）
-powershell -File panel\scripts\build.ps1 -Board <id> -Version 1.0.0
+powershell -File panel\scripts\build.ps1 -Board <id> -Version 1.0.2
 pwsh -File iot-gateway\scripts\build.ps1 -Board <id>
 
 # 镜像（WSL root；可用 FIREROUTER_BUILD_CACHE 指定 Armbian 缓存目录）

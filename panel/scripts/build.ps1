@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.0.0",
+  [string]$Version = "1.0.2",
   [string]$Board = $(if ($env:FIREROUTER_BOARD) { $env:FIREROUTER_BOARD } else { "cubieboard4" }),
   [string]$ProfilePath = $env:FIREROUTER_BOARD_PROFILE,
   [switch]$SkipFrontend,

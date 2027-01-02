@@ -139,17 +139,17 @@ panel/
 
 ```powershell
 # 一键构建（前端 → Windows 测试二进制 → linux/arm/v7 面板、helper 与 firerouter-webdav → 部署 staging）
-powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\build.ps1 -Version 1.0.0 -Board cubieboard4
+powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\build.ps1 -Version 1.0.2 -Board cubieboard4
 ```
 
 或手动：
 
 ```bash
 cd web && npm install && npm run build && cd ..
-CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version=1.0.0" -o dist/firerouter-panel ./cmd/firerouter-panel
+CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version=1.0.2" -o dist/firerouter-panel ./cmd/firerouter-panel
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o dist/firerouter-panel-helper ./cmd/firerouter-panel-helper
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o dist/firerouter-webdav ./cmd/firerouter-webdav
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=1.0.0" -o dist/firerouter-panel.exe ./cmd/firerouter-panel
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=1.0.2" -o dist/firerouter-panel.exe ./cmd/firerouter-panel
 ```
 
 ## 测试
@@ -216,7 +216,7 @@ SSH 配置/清除预置公钥一轮（2026-12-27 凌晨，未部署到开发板�
 前置：WSL Ubuntu-22.04 中 `root@<当前管理 IP>` 免密 SSH 可用（部署前可通过 `$env:FIREROUTER_HOST` 或 `deploy.ps1 -TargetHost` 覆盖，默认 `192.168.1.253`）；板端已运行 relayd 且 `br0` 持有当前管理 CIDR（从 `/etc/systemd/network/10-netplan-br0.network.d/10-mgmt-label.conf` 或 `/etc/firerouter/relayd.env` 动态读取，不再写死 `.253`）。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\deploy.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File E:\work\cca80\panel\scripts\deploy.ps1 -Version 1.0.2
 # 或跳过重构建： scripts\deploy.ps1 -SkipBuild
 # 改了管理 IP 后： $env:FIREROUTER_HOST = "192.168.10.253"; scripts\deploy.ps1 -SkipBuild
 # 或： scripts\deploy.ps1 -SkipBuild -TargetHost 192.168.10.253
