@@ -183,6 +183,10 @@ install -d -m 0755 -o root -g root /opt/firerouter/panel /etc/firerouter/panel /
 install -d -m 0750 -o firerouter -g firerouter "$DATA_DIR" "$DATA_DIR/site" "$DATA_DIR/site/files" "$DATA_DIR/music" \
   "$DATA_DIR/proxy" "$DATA_DIR/proxy/configs" "$DATA_DIR/proxy/runtime" "$DATA_DIR/backups" \
   /var/lib/firerouter/ota
+# 独立数据分区 p2 上的 OTA 暂存目录：面板大固件包优先上传到这里，避免写满 2 GiB 的 p1 rootfs。
+if grep -qs ' /mnt/firerouter-data ' /proc/mounts; then
+  install -d -m 0750 -o firerouter -g firerouter /mnt/firerouter-data/ota
+fi
 # 统一共享管理配置目录与默认共享根目录（已有用户配置不会被覆盖，share-init 幂等）
 install -d -m 0750 -o root -g root /etc/firerouter/shares
 install -d -m 0775 -o root -g root /srv/shares

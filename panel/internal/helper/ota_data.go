@@ -29,9 +29,10 @@ const (
 	// ext4 卷标上限 16 字节（s_volume_name），两个卷标都必须 <=16 字符。
 	otaDataLabel            = "firerouter-data" // 15 chars
 	otaDataPendingLabel     = "firerouter-pend" // 15 chars
-	otaDataDefaultStartSect = uint64(6291456) // 3 GiB / 512：高于 2 GiB 镜像区并留 1 GiB 余量
-	otaDataTailReserveSect  = uint64(2048)    // eMMC 末尾保留 1 MiB
+	otaDataDefaultStartSect = uint64(6291456)   // 3 GiB / 512：高于 2 GiB 镜像区并留 1 GiB 余量
+	otaDataTailReserveSect  = uint64(2048)      // eMMC 末尾保留 1 MiB
 	otaDataMountPoint       = "/mnt/firerouter-data"
+	otaDataStagingRel       = "ota" // p2 上的 OTA 上传包暂存目录（面板/helper/initramfs 约定）
 	otaDataFstabBegin       = "# >>> firerouter-data (managed by OTA)"
 	otaDataFstabEnd         = "# <<< firerouter-data"
 )
@@ -405,6 +406,20 @@ func otaLinkDataPartition(root, dataMnt, fsUUID string, res *OtaRestoreResult) e
 			if ownerName != "" && (gname == ownerName || ownerName == "firerouter") {
 				gid = g
 			}
+		}
+	}
+
+	// p2 上的 OTA 暂存目录：面板上传大固件包优先落到这里，避免占用 2 GiB 的 p1。
+	stageAbs := filepath.Join(dataMnt, filepath.FromSlash(otaDataStagingRel))
+	if err := os.MkdirAll(stageAbs, 0o750); err != nil {
+		return fmt.Errorf("创建 OTA 暂存目录 %s 失败: %w", otaDataStagingRel, err)
+	}
+	if err := os.Chmod(stageAbs, 0o750); err != nil {
+		return fmt.Errorf("设置 OTA 暂存目录权限失败: %w", err)
+	}
+	if ownerName != "" {
+		if err := otaApplyOwner(stageAbs, uid, gid, false); err != nil {
+			return fmt.Errorf("设置 OTA 暂存目录属主失败: %w", err)
 		}
 	}
 

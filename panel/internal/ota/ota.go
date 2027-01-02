@@ -29,8 +29,10 @@ import (
 )
 
 const (
-	// DefaultDir 是板端暂存目录（与 root helper / initramfs 脚本约定一致）。
+	// DefaultDir 是 p1 rootfs 上的兼容暂存目录（与旧 root helper / initramfs 约定一致）。
 	DefaultDir = "/var/lib/firerouter/ota"
+	// DataStagingDir 是独立数据分区 p2 上的首选暂存目录（空间充足且重启后保留）。
+	DataStagingDir = "/mnt/firerouter-data/ota"
 	// StagedFileName 是整盘固件暂存文件名。
 	StagedFileName = "firmware.img.gz"
 	// MetaFileName 是暂存固件元数据文件名。
@@ -169,7 +171,7 @@ type Service struct {
 func New(hc *helperclient.Client) *Service {
 	dir := strings.TrimSpace(envcompat.Get("FIREROUTER_OTA_DIR"))
 	if dir == "" {
-		dir = DefaultDir
+		dir = resolveStagingDir(DataStagingDir, DefaultDir)
 	}
 	minBytes := MinImageBytes
 	if raw := strings.TrimSpace(envcompat.Get("FIREROUTER_OTA_MIN_IMAGE_BYTES")); raw != "" {
@@ -178,6 +180,20 @@ func New(hc *helperclient.Client) *Service {
 		}
 	}
 	return NewWithOptions(hc, dir, minBytes, MaxImageBytes)
+}
+
+// resolveStagingDir 优先选择可写的独立数据分区暂存目录，否则回退到 p1 兼容目录。
+func resolveStagingDir(preferred, fallback string) string {
+	if fi, err := os.Stat(preferred); err == nil && fi.IsDir() {
+		f, err := os.CreateTemp(preferred, ".rw-probe-*")
+		if err == nil {
+			name := f.Name()
+			_ = f.Close()
+			_ = os.Remove(name)
+			return preferred
+		}
+	}
+	return fallback
 }
 
 // NewWithOptions 允许测试指定目录与镜像尺寸上下限。
@@ -430,7 +446,7 @@ func (s *Service) StageUpload(ctx context.Context, src io.Reader, filename, expe
 		}
 		if hs.FreeBytes > 0 && hs.FreeBytes < need+FreeSpaceReserve {
 			return nil, otaErr(http.StatusInsufficientStorage, "insufficient_space",
-				fmt.Sprintf("eMMC 剩余空间不足：可用 %d MB，需要约 %d MB", hs.FreeBytes>>20, (need+FreeSpaceReserve)>>20))
+				fmt.Sprintf("OTA 暂存空间不足：可用 %d MB，需要约 %d MB", hs.FreeBytes>>20, (need+FreeSpaceReserve)>>20))
 		}
 	}
 

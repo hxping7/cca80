@@ -44,7 +44,7 @@ func cmdOtaStatus() int {
 
 // otaFreeBytes 返回 OTA 暂存目录所在文件系统的可用空间；目录不存在时回退到 /var/lib。
 func otaFreeBytes() int64 {
-	path := otaDir
+	path := otaStagingDir()
 	if _, err := os.Stat(path); err != nil {
 		path = "/var/lib"
 	}

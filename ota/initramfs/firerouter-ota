@@ -82,6 +82,7 @@ PART="${FIREROUTER_OTA_PART:-${DEV}p1}"
 PART2="${FIREROUTER_OTA_PART2:-${DEV}p2}"
 SRC_DIR="${FIREROUTER_OTA_SRC_DIR:-/mnt/firerouter-ota-src}"
 DATA_DIR="${FIREROUTER_OTA_DATA_DIR:-/mnt/firerouter-ota-data}"
+STAGE_DIR="${FIREROUTER_OTA_STAGE_DIR:-/mnt/firerouter-ota-stage}"
 DATA_INFO_FILE="${FIREROUTER_OTA_DATA_INFO_FILE:-/run/firerouter-ota-data-info}"
 RAM_FILE="${FIREROUTER_OTA_RAM_FILE:-/firerouter-ota-firmware.bin}"
 CFG_FILE="${FIREROUTER_OTA_CFG_FILE:-/firerouter-ota-config.tar.gz}"
@@ -566,26 +567,63 @@ case "$KIND" in
 esac
 IMG_REL="$STAGED_DIR_REL/$IMG_NAME"
 IMG_LEGACY_REL="$STAGED_LEGACY_DIR_REL/$IMG_NAME"
-if [ -f "$SRC_DIR$IMG_REL" ]; then
-    IMG_SRC_REL="$IMG_REL"
-elif [ -f "$SRC_DIR$IMG_LEGACY_REL" ]; then
-    IMG_SRC_REL="$IMG_LEGACY_REL"
-    log_begin_msg "firerouter OTA: using legacy staged package $IMG_LEGACY_REL"
+STAGED_FROM_P2=0
+IMG_SRC_REL=""
+IMG_P2_PATH=""
+# 上传包优先读取独立数据分区 p2 的 /ota/<filename>（p1 rootfs 仅 2 GiB，大包放不下）；
+# 目录不存在（旧布局/首次迁移）或文件缺失时回退到 p1 的旧暂存路径。
+if [ -b "$PART2" ]; then
+    mkdir -p "$STAGE_DIR" 2>/dev/null
+    if "$MOUNT" -t ext4 -o ro "$PART2" "$STAGE_DIR" 2>/dev/null; then
+        if [ -s "$STAGE_DIR/ota/$IMG_NAME" ]; then
+            STAGED_FROM_P2=1
+            IMG_P2_PATH="$STAGE_DIR/ota/$IMG_NAME"
+            IMG_SRC_REL="/ota/$IMG_NAME (p2)"
+            log_begin_msg "firerouter OTA: using staged $KIND package from data partition p2"
+        else
+            "$UMOUNT" "$STAGE_DIR" 2>/dev/null
+        fi
+    fi
+fi
+if [ "$STAGED_FROM_P2" != "1" ]; then
+    if [ -f "$SRC_DIR$IMG_REL" ]; then
+        IMG_SRC_REL="$IMG_REL"
+    elif [ -f "$SRC_DIR$IMG_LEGACY_REL" ]; then
+        IMG_SRC_REL="$IMG_LEGACY_REL"
+        log_begin_msg "firerouter OTA: using legacy staged package $IMG_LEGACY_REL"
+    else
+        ota_fail "firerouter OTA: staged $KIND package missing ($IMG_REL / $IMG_LEGACY_REL / p2:/ota/$IMG_NAME), removing flag"
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+        remove_flag
+        exit 0
+    fi
+fi
+ota_diag "staged image selected: $IMG_SRC_REL from_p2=$STAGED_FROM_P2"
+
+log_begin_msg "firerouter OTA: copying staged $KIND package to RAM ($IMG_SRC_REL)"
+: > "$RAM_FILE"
+if [ "$STAGED_FROM_P2" = "1" ]; then
+    COPY_SRC="$IMG_P2_PATH"
 else
-    ota_fail "firerouter OTA: staged $KIND package missing ($IMG_REL / $IMG_LEGACY_REL), removing flag"
+    COPY_SRC="$SRC_DIR$IMG_SRC_REL"
+fi
+if ! cat "$COPY_SRC" > "$RAM_FILE"; then
+    ota_fail "firerouter OTA: failed to copy package to RAM, removing flag"
+    if [ "$STAGED_FROM_P2" = "1" ]; then
+        "$UMOUNT" "$STAGE_DIR" 2>/dev/null
+    fi
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     remove_flag
     exit 0
 fi
-ota_diag "staged image selected: $IMG_SRC_REL"
-
-log_begin_msg "firerouter OTA: copying staged $KIND package to RAM ($IMG_SRC_REL)"
-: > "$RAM_FILE"
-if ! cat "$SRC_DIR$IMG_SRC_REL" > "$RAM_FILE"; then
-    ota_fail "firerouter OTA: failed to copy package to RAM, removing flag"
-    "$UMOUNT" "$SRC_DIR" 2>/dev/null
-    remove_flag
-    exit 0
+if [ "$STAGED_FROM_P2" = "1" ]; then
+    if ! umount_retry "$STAGE_DIR"; then
+        ota_fail "firerouter OTA: cannot unmount p2 staging mount; aborting before any disk change"
+        "$UMOUNT" "$SRC_DIR" 2>/dev/null
+        remove_flag
+        exit 0
+    fi
+    ota_diag "p2 staging unmounted after copy"
 fi
 ota_diag "package copied to RAM"
 
@@ -724,6 +762,10 @@ if [ "$KIND" = "full" ] || [ "$KIND" = "rootfs" ]; then
             else
                 log_begin_msg "firerouter OTA: user configuration restored and user data partition linked (uuid $DATA_UUID)"
             fi
+            if [ "$STAGED_FROM_P2" = "1" ]; then
+                [ -f "$DATA_DIR/ota/$IMG_NAME" ] && : > "$DATA_DIR/ota/$IMG_NAME" 2>/dev/null
+                [ -f "$DATA_DIR/ota/meta.json" ] && : > "$DATA_DIR/ota/meta.json" 2>/dev/null
+            fi
             sync
             umount_retry "$DATA_DIR" >/dev/null 2>&1 || "$UMOUNT" "$DATA_DIR" 2>/dev/null
         else
@@ -794,6 +836,15 @@ else
     # rootfs was not replaced, so the pending flag still exists on p1; move it
     # aside while p1 is mounted rw so the next boot will not replay this update.
     "$MV" -f "$SRC_DIR$FLAG_PATH_REL" "$SRC_DIR${FLAG_PATH_REL}.done" 2>/dev/null || : > "$SRC_DIR$FLAG_PATH_REL" 2>/dev/null
+    if [ "$STAGED_FROM_P2" = "1" ]; then
+        mkdir -p "$DATA_DIR"
+        if "$MOUNT" -t ext4 -o rw "$PART2" "$DATA_DIR" 2>/dev/null; then
+            [ -f "$DATA_DIR/ota/$IMG_NAME" ] && : > "$DATA_DIR/ota/$IMG_NAME" 2>/dev/null
+            [ -f "$DATA_DIR/ota/meta.json" ] && : > "$DATA_DIR/ota/meta.json" 2>/dev/null
+            sync
+            "$UMOUNT" "$DATA_DIR" 2>/dev/null
+        fi
+    fi
     sync
     "$UMOUNT" "$SRC_DIR" 2>/dev/null
     : > "$RAM_FILE" 2>/dev/null

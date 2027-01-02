@@ -10,6 +10,7 @@ import (
 // OTA 固定路径（与 initramfs 的 ota/initramfs/firerouter-ota 脚本保持一致）。
 const (
 	otaDir               = "/var/lib/firerouter/ota"
+	otaDataStagingDir    = "/mnt/firerouter-data/ota"
 	otaStagedFile        = otaDir + "/firmware.img.gz"
 	otaStagedFileRootfs  = otaDir + "/rootfs.img.gz"
 	otaStagedFileKernel  = otaDir + "/kernel.tar.gz"
@@ -105,17 +106,35 @@ func otaKindValid(kind string) bool {
 	return false
 }
 
-func otaStagedFileForKind(kind string) string {
+// otaStagingDir 返回当前 OTA 上传包暂存目录。优先使用独立数据分区 p2 上的
+// /mnt/firerouter-data/ota（空间远大于 2 GiB 的 p1 rootfs，且重启后不丢），
+// 目录不存在时回退到 p1 的 /var/lib/firerouter/ota（旧布局/首次迁移兼容）。
+func otaSelectStagingDir(dataDir, fallback string) string {
+	if fi, err := os.Stat(dataDir); err == nil && fi.IsDir() {
+		return dataDir
+	}
+	return fallback
+}
+
+func otaStagingDir() string {
+	return otaSelectStagingDir(otaDataStagingDir, otaDir)
+}
+
+func otaStagedFileForKindAt(dir, kind string) string {
+	name := "firmware.img.gz"
 	switch kind {
 	case otaKindRootfs:
-		return otaStagedFileRootfs
+		name = "rootfs.img.gz"
 	case otaKindKernel:
-		return otaStagedFileKernel
+		name = "kernel.tar.gz"
 	case otaKindBoot:
-		return otaStagedFileBoot
-	default:
-		return otaStagedFile
+		name = "boot.img.gz"
 	}
+	return filepath.Join(dir, name)
+}
+
+func otaStagedFileForKind(kind string) string {
+	return otaStagedFileForKindAt(otaStagingDir(), kind)
 }
 
 func otaValidKernelRelease(rel string) bool {
