@@ -801,7 +801,7 @@ else
 fi
 
 log_end_msg 0
-echo "firerouter-ota: $KIND upgrade complete, rebooting" > /dev/console 2>/dev/null
+echo "firerouter-ota: $KIND upgrade complete, continuing boot into new system" > /dev/console 2>/dev/null
 sync
 
 if [ "${FIREROUTER_OTA_TEST_MODE:-0}" = "1" ]; then
@@ -809,6 +809,8 @@ if [ "${FIREROUTER_OTA_TEST_MODE:-0}" = "1" ]; then
     exit 0
 fi
 
-# reboot -f: skip init scripts that would try to sync/remount the old rootfs
-# (especially for full/rootfs where it was overwritten) and boot immediately.
-reboot -f
+# 不再调用 reboot -f：实测在 CC-A80 的 initramfs 环境里，sunxi-wdt 的 restart handler
+# 不能可靠复位 SoC（内核打印 "reboot: Restarting system" 后板子卡死，必须断电冷启动）。
+# 此时所有挂载均已卸载、新 rootfs/MBR/p2 已写入并 sync；直接返回 initramfs-tools，
+# 由它继续 mountroot + switch_root 启动刚写入的新系统（无需硬件复位，效果等同自动重启）。
+exit 0
