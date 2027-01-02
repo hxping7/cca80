@@ -253,6 +253,33 @@ func parseIwScan(out string) []map[string]any {
 	return filtered
 }
 
+// collectWifiDNS 返回 WiFi STA 接口的真实上游 DNS，避免把 systemd-resolved
+// 本机 stub（/etc/resolv.conf 里的 127.0.0.53）错误展示给用户。
+func collectWifiDNS(iface string) []string {
+	if iface != "" {
+		if out, err := runCmd("resolvectl", "dns", iface); err == nil {
+			if dns := ParseResolvectlDNS(out); len(dns) > 0 {
+				return dns
+			}
+		}
+		if out, err := runCmd("resolvectl", "status", iface); err == nil {
+			if dns := ParseResolvectlStatusDNS(out); len(dns) > 0 {
+				return dns
+			}
+		}
+	}
+	for _, p := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if dns := ParseResolvConfDNS(string(raw)); len(dns) > 0 {
+			return dns
+		}
+	}
+	return nil
+}
+
 func collectWifiStatus(p *deviceprofile.Profile) map[string]any {
 	iface := p.WiFiInterfaceName()
 	status := map[string]any{"interface": iface, "connected": false, "supported": iface != ""}
@@ -308,17 +335,8 @@ func collectWifiStatus(p *deviceprofile.Profile) map[string]any {
 			}
 		}
 	}
-	if raw, err := os.ReadFile("/etc/resolv.conf"); err == nil {
-		var dns []string
-		for _, line := range strings.Split(string(raw), "\n") {
-			f := strings.Fields(line)
-			if len(f) >= 2 && f[0] == "nameserver" {
-				dns = append(dns, f[1])
-			}
-		}
-		if len(dns) > 0 {
-			status["dns"] = dns
-		}
+	if dns := collectWifiDNS(iface); len(dns) > 0 {
+		status["dns"] = dns
 	}
 	return status
 }
