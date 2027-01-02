@@ -298,3 +298,14 @@ powershell -ExecutionPolicy Bypass -File .\build\build-image.ps1
     - `.kernel.tar.gz`：96,716,471 B，sha256 `23b41830b75d94a6fe8182ab7cd3dc3628eb5492e2af0844caab41b29357ee7b`。
     - `.boot.img.gz`：350,541 B，sha256 `1c8fa5c8f5d8800ed234b542ebca21c1659740363b2ba0edf67494b753dce0d1`。
   - 离线挂载校验：内嵌 panel `16b0b07a…`（版本 1.0.2）、helper `d7139e6a…`、webdav `53b73245…`、OTA 脚本 `39ad7320…`；内嵌 `/boot/uInitrd` 16,783,037 B，header CRC `3598503c`、data CRC `6b513c6c`、422 entries、脚本 sha 同源码；全部 `sha256sum -c` 通过。注意：旧 1.0.2 包内嵌旧 initrd/panel（回退 p1 暂存），不要再用旧包升级；需使用本次重建后的包。
+- **1.0.2 镜像首轮裁剪（2027-01-02）**：
+  - 构建流程：`build/build-image.sh` 新增 `trim_rootfs`（bake-apps 之后执行）：移除 `/usr/lib/firmware/{qcom,ath12k,ath11k,rkwifi,intel}` 与根目录 `adsp.b*`；移除 `/usr/share/{doc,man,info,i18n}`、非英文 locale 目录、vim 的 `doc/tutor/lang`。保留 `brcm`（AP6330 WiFi/BT）、bluez、samba、面板/IoT/relayd、内核与模块、`/boot/uInitrd`、OTA 脚本及全部运行依赖。rootfs `du -smx`：1583 MiB -> 996 MiB（减少 587 MiB）。
+  - 分区收缩修复：Ubuntu 22.04 e2fsprogs 1.46.5 的 `resize2fs -M` 对含 `flex_bg` 的 ext4 误报 `already 523008 blocks long. Nothing to do!`，导致镜像一直保持 2 GiB。第 5 步改为按 `Block count - Free blocks + 64 MiB` 留白、按 1 MiB 对齐计算目标块数并执行 `resize2fs -f <device> <target>`；p1 从 523008 blocks 缩到 240640 blocks（940 MiB），镜像文件 989,855,744 B（0.92 GiB）。
+  - OTA 最小镜像下限：`panel/internal/ota/ota.go` 的 `MinImageBytes` 由 1 GiB 下调为 512 MiB（裁剪后镜像 0.92 GiB，低于旧 1 GiB 下限）；`panel/CONTRACT.md`、`panel/README.md` 同步为 512 MiB–4 GiB。面板按 1.0.2 重建：panel `116f2ed9d6f27353b2b3e80c2f028d703a75502e97a704ebd06ce82b000faee7`、helper `36655c7e5b450d828c68a8484ac3817041226ddffc3e6b8872c19faa1cae0c01`、webdav `12359512a73eff787c1b3a5188bb1aa96720daade58377e7aa4fd6587efe76f8`。板端仅热替换新版 panel 并重启 `firerouter-panel` 服务（active，`/healthz` version 1.0.2），未重启系统/未刷机。
+  - 新产物（`E:\work\cca80\armbian\`，`logs/build-image-trim.log`，`BUILD_EXIT=0`；全部 `.sha256` 通过，`.img.gz` `gzip -t` 与解压后 sha256 一致）：
+    - `.img`：**989,855,744 B（0.92 GiB，240640 blocks）**，sha256 `b271029e82523e177e0700be6a082c8229a86747ff21a9e7c32d9560137509e0`，md5 `6bf554315c4cd3c4716a5ea63eef2ee9`。
+    - `.img.gz`（整盘 OTA 上传包）：**387,961,925 B（原 807,278,654 B，缩小约 52%）**，sha256 `0619df75891aca2fa3f689813a82ec57863da1937eed1fc0de8aab0e93da6ad1`。
+    - `.rootfs.img.gz`：**387,621,517 B**，sha256 `7387d336d0ad9d882902b0d32e5635c1d79094e85c7fe5d0c2d48cb3cf887b45`。
+    - `.kernel.tar.gz`：**96,719,467 B**，sha256 `0c3d6814b41680504aa3a8352e3cf71cdac56385d3eb91d6fdf06a4f974bdcd9`。
+    - `.boot.img.gz`：**350,541 B**，sha256 `1c8fa5c8f5d8800ed234b542ebca21c1659740363b2ba0edf67494b753dce0d1`。
+  - 校验：`go vet ./...`、`go test -count=1 ./...` 全通过；只读挂载断言 20 个关键文件齐全（brcm 蓝牙/WiFi、samba、brctl、hostapd、dnsmasq、bluetoothd、面板/IoT/relayd、OTA 钩子、内核/DTB/uInitrd）；裁剪目录确认移除；内嵌 `/boot/uInitrd` 16,783,636 B，header CRC `323291d8`、data CRC `99b536f0`、422 entries、内嵌 OTA 脚本 sha256 `39ad7320…` 与源码一致。未刷机/未重启，真机 OTA/启动效果待用户验证。

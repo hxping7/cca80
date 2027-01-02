@@ -381,6 +381,38 @@ run_fsck() {      # e2fsck -f -y，rc<=1 视为成功（1=已修复）
     [ "$rc" -le 1 ] || die "e2fsck 失败 (rc=$rc): $1"
 }
 
+# 裁剪 rootfs 中与 CC-A80 运行无关的内容：
+# - 保留 brcm（板载 AP6330 WiFi/BT）及通用 WiFi/USB/平台固件；
+# - 移除非本板平台的大体积固件（高通 qcom、ath12k/ath11k PCIe WiFi、Rockchip rkwifi、Intel、高通 adsp）；
+# - 移除文档、手册、非英文 locale、i18n 源码、vim 帮助/教程/语言包。
+# 面板/IoT/relayd、内核/模块、/boot 与 OTA 组件均不受影响。
+trim_rootfs() {
+    local root="$1"
+    [ -n "$root" ] && [ -d "$root" ] || die "trim_rootfs: 无效根目录"
+    local before after saved
+    before="$(du -smx "$root" | awk '{print $1}')"
+    local fwdir="$root/usr/lib/firmware"
+    local fw
+    for fw in qcom ath12k ath11k rkwifi intel; do
+        rm -rf "$fwdir/$fw"
+    done
+    # 高通 ADSP 固件（根目录下的 adsp.b*），与 sunxi 音频无关
+    rm -f "$fwdir"/adsp.b*
+    local share="$root/usr/share"
+    rm -rf "$share/doc" "$share/man" "$share/info" "$share/i18n"
+    if [ -d "$share/locale" ]; then
+        # 保留 locale.alias 等根文件及英文目录
+        find "$share/locale" -mindepth 1 -maxdepth 1 -type d \
+            ! -name 'en' ! -name 'en_*' -prune -exec rm -rf {} + 2>/dev/null || true
+    fi
+    if [ -d "$share/vim" ]; then
+        find "$share/vim" -type d \( -name doc -o -name tutor -o -name lang \) -prune -exec rm -rf {} + 2>/dev/null || true
+    fi
+    after="$(du -smx "$root" | awk '{print $1}')"
+    saved=$((before - after))
+    info "rootfs 裁剪: ${before} MiB -> ${after} MiB（减少 ${saved} MiB）"
+}
+
 compose_image() {
     mkdir -p "$WORK_DIR" "$MNT" "$(dirname "$WORK_IMG")"
 
@@ -487,6 +519,10 @@ EOF
     log "[4.6/7] 预装 firerouter panel / firerouterIoT / relayd"
     bash "$SCRIPT_DIR/bake-apps.sh" "$MNT" || die "预装 panel / firerouterIoT / relayd 失败"
 
+    # 4.46 裁剪 rootfs 体积（移除无关平台固件/文档/翻译，保留板载与运行功能）
+    log "[4.6/7] 裁剪 rootfs 体积"
+    trim_rootfs "$MNT"
+
     # 4.5 chroot 内清理
     chroot "$MNT" /usr/bin/env -i $envp /bin/bash -c '
         apt-get clean
@@ -514,15 +550,36 @@ EOF
     info "已卸载镜像"
 
     # --- 5. 收缩文件系统与分区 ---
-    log "[5/7] e2fsck + resize2fs -M + 收缩分区"
+    # 注意：Ubuntu 22.04 的 e2fsprogs 1.46.5 对含 flex_bg 的 ext4 执行 `resize2fs -M`
+    # 会误报 “already N blocks long. Nothing to do!”（估算最小尺寸偏大），导致镜像
+    # 一直保持 2 GiB。这里按 ext4 实际已用块数 + 64 MiB 留白显式计算目标块数并强制收缩。
+    log "[5/7] e2fsck + 收缩 ext4 + 收缩分区"
     run_fsck "${LOOP}p1"
-    resize2fs -M "${LOOP}p1" >/tmp/firerouter-resize-shrink.log 2>&1 || { cat /tmp/firerouter-resize-shrink.log; die "resize2fs -M 失败"; }
-    local blocks bsize
-    blocks="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block count:/{gsub(/ /,"",$2); print $2}')"
+    local blocks_before free_before bsize used target align
+    blocks_before="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block count:/{gsub(/ /,"",$2); print $2}')"
+    free_before="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Free blocks:/{gsub(/ /,"",$2); print $2}')"
     bsize="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block size:/{gsub(/ /,"",$2); print $2}')"
-    [ -n "$blocks" ] && [ -n "$bsize" ] || die "无法读取 ext4 block 数"
+    [ -n "$blocks_before" ] && [ -n "$free_before" ] && [ -n "$bsize" ] || die "无法读取 ext4 块统计"
+    used=$((blocks_before - free_before))
+    align=$(( (1024 * 1024) / bsize ))
+    [ "$align" -ge 1 ] || align=1
+    target=$(( used + (64 * 1024 * 1024) / bsize ))
+    target=$(( (target + align - 1) / align * align ))
+    if [ "$target" -lt "$blocks_before" ]; then
+        if ! resize2fs -f "${LOOP}p1" "$target" >/tmp/firerouter-resize-shrink.log 2>&1; then
+            # 64 MiB 留白不足时退到 128 MiB 再试一次
+            target=$(( used + (128 * 1024 * 1024) / bsize ))
+            target=$(( (target + align - 1) / align * align ))
+            resize2fs -f "${LOOP}p1" "$target" >/tmp/firerouter-resize-shrink.log 2>&1 \
+                || { cat /tmp/firerouter-resize-shrink.log; die "resize2fs 显式收缩失败 (target=${target} blocks)"; }
+        fi
+        run_fsck "${LOOP}p1"
+    fi
+    local blocks
+    blocks="$(dumpe2fs -h "${LOOP}p1" 2>/dev/null | awk -F: '/^Block count:/{gsub(/ /,"",$2); print $2}')"
+    [ -n "$blocks" ] || die "无法读取 ext4 block 数"
     EXPECT_BLOCKS="$blocks"
-    info "收缩后: ${blocks} blocks x ${bsize} B"
+    info "收缩后: ${blocks} blocks (原 ${blocks_before}) x ${bsize} B"
     detach_loop
 
     local pstart end

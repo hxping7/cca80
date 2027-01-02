@@ -51,8 +51,9 @@ const (
 
 	// MaxUploadBytes 是单个压缩固件包的大小上限（1.5 GiB）。
 	MaxUploadBytes int64 = 1536 << 20
-	// MinImageBytes 是解压后镜像的最小尺寸（1 GiB），防止误传小文件。
-	MinImageBytes int64 = 1 << 30
+	// MinImageBytes 是解压后镜像的最小尺寸（512 MiB），防止误传小文件。
+	// 裁剪后的 CC-A80 镜像约 1 GiB 左右（低于原 2 GiB 分区大小），下限保留充足余量。
+	MinImageBytes int64 = 512 << 20
 	// MaxImageBytes 是解压后镜像的最大尺寸（4 GiB）。
 	MaxImageBytes int64 = 4 << 30
 	// MaxKernelBundleBytes 是内核组件包解压后的最大字节数（1 GiB）。
